@@ -149,6 +149,7 @@ class CommandService:
         deltas: list[str] = []
         final = ""
         response_id: str | None = None
+        completed = False
         streamer = hermes_client or self.hermes_client
         async for event in streamer.stream_turn(
             command_text,
@@ -162,9 +163,14 @@ class CommandService:
             elif event.kind == "completed":
                 final = event.text or "".join(deltas)
                 response_id = event.response_id
+                completed = True
             elif event.kind == "failed":
                 raise RuntimeError(event.error or "Command execution failed")
-        return {"reply": final or "".join(deltas), "response_id": response_id}
+            elif event.kind == "cancelled":
+                raise RuntimeError(event.error or "Command execution cancelled")
+        if not completed:
+            raise RuntimeError("Hermes command stream ended before completion")
+        return {"reply": final, "response_id": response_id}
 
     async def close(self) -> None:
         if self._owns_hermes and hasattr(self.hermes_client, "close"):

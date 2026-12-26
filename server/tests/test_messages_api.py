@@ -1,4 +1,6 @@
+import asyncio
 import json
+from contextlib import suppress
 
 import pytest
 from conftest import parse_sse_text
@@ -25,6 +27,21 @@ class FakeHermes:
 
     async def stop(self, response_id):
         self.stopped.append(response_id)
+        return True
+
+
+class BlockingHermes:
+    """Yields one delta then never completes, for disconnect/cancel tests."""
+
+    def __init__(self):
+        self.started = asyncio.Event()
+
+    async def stream_turn(self, text, **kwargs):
+        yield HermesEvent(kind="delta", text="partial")
+        self.started.set()
+        await asyncio.Event().wait()
+
+    async def stop(self, response_id):
         return True
 
 
@@ -116,3 +133,48 @@ async def test_unsupported_attachment_reference_is_rejected(client, auth_headers
         json={"text": "see file", "attachment_ids": ["does-not-exist"]},
     )
     assert r.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_disconnected_sse_client_persists_terminal_error(app):
+    hermes = BlockingHermes()
+    app.state.services.hermes = hermes
+    gen = app.state.services.chat.stream_new_message("hello")
+    first = await gen.__anext__()
+    second = await gen.__anext__()
+    assert first["type"] == "message.user"
+    assert second["type"] == "message.delta"
+    await gen.aclose()
+
+    msgs = await app.state.repo.list_messages()
+    assert [m["role"] for m in msgs] == ["user", "assistant"]
+    assert msgs[-1]["source_type"] == "system"
+    assert "Hermes" in msgs[-1]["content_md"]
+    assert not app.state.services.chat._active
+    events = await app.state.repo.list_events(since=0)
+    assert "chat.error" in [e.type for e in events]
+
+
+@pytest.mark.asyncio
+async def test_cancelled_turn_persists_terminal_error(app):
+    hermes = BlockingHermes()
+    app.state.services.hermes = hermes
+
+    async def consume():
+        async for _ in app.state.services.chat.stream_new_message("hello"):
+            pass
+
+    task = asyncio.create_task(consume())
+    await asyncio.wait_for(hermes.started.wait(), timeout=2)
+    await asyncio.sleep(0)
+    task.cancel()
+    with suppress(asyncio.CancelledError):
+        await task
+
+    msgs = await app.state.repo.list_messages()
+    assert [m["role"] for m in msgs] == ["user", "assistant"]
+    assert msgs[-1]["source_type"] == "system"
+    assert "Hermes" in msgs[-1]["content_md"]
+    assert not app.state.services.chat._active
+    events = await app.state.repo.list_events(since=0)
+    assert "chat.error" in [e.type for e in events]

@@ -87,13 +87,20 @@ class ChatService:
             source_type=source_type,
         )
         yield {"type": "message.user", "message": user_msg}
-        async for item in self.run_turn(
+        turn = self.run_turn(
             user_msg,
             segment,
             quote_ref=quote_ref,
             attachments=attachments or [],
-        ):
-            yield item
+        )
+        try:
+            async for item in turn:
+                yield item
+        finally:
+            # Closing/cancelling the outer SSE generator must propagate
+            # GeneratorExit into run_turn so its terminal error is persisted
+            # before the response finishes (async-for alone does not close it).
+            await turn.aclose()
 
     async def run_turn_in_background(
         self,
@@ -152,6 +159,7 @@ class ChatService:
         error: str | None = None
         response_id: str | None = None
         stopped = False
+        cancelled_exc: BaseException | None = None
 
         try:
             while terminal is None and not stopped:
@@ -260,6 +268,12 @@ class ChatService:
                         error = event.error or "Hermes run cancelled"
                         terminal = "failed"
                     break
+        except (asyncio.CancelledError, GeneratorExit) as exc:
+            # Client disconnect (GeneratorExit) or task cancellation must still
+            # leave a retrievable terminal error message (DESIGN review focus).
+            cancelled_exc = exc
+            terminal = "failed"
+            error = error or "Hermes 调用被中断（客户端连接已断开）"
         finally:
             if not producer_task.done():
                 producer_task.cancel()
@@ -269,8 +283,32 @@ class ChatService:
 
         for item in tool_trace:
             if item["status"] == "running":
-                item["status"] = "stopped" if stopped else "completed"
+                item["status"] = "stopped" if (stopped or cancelled_exc is not None) else "completed"
                 item["finished_at"] = utc_now()
+
+        if cancelled_exc is not None:
+            async def persist_cancellation() -> None:
+                assistant = await self.repo.add_message(
+                    segment["id"],
+                    "assistant",
+                    f"Hermes 调用失败：{error}",
+                    tool_trace=tool_trace,
+                    source_type="system",
+                )
+                await self.services.emit(
+                    "chat.error",
+                    {"message": assistant, "message_id": assistant["id"], "error": error},
+                )
+
+            if isinstance(cancelled_exc, GeneratorExit):
+                # aclose(): no task cancellation is pending, so persist inline.
+                await persist_cancellation()
+            else:
+                # Task cancellation: shield the write so it completes in its own task.
+                persist_task = asyncio.create_task(persist_cancellation())
+                with suppress(asyncio.CancelledError):
+                    await asyncio.shield(persist_task)
+            raise cancelled_exc
 
         if stopped:
             partial = "".join(deltas)
@@ -541,7 +579,7 @@ class Services:
             "body": text[:160],
         }
         event = await self.emit(
-            "chat.message",
+            "chat.proactive",
             {"message_id": message["id"], "message": message},
             notify=notify,
         )

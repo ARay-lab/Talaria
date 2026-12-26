@@ -90,7 +90,7 @@ async def test_mcp_tools_persist_message_and_feed_and_emit_events(app):
     assert msg["source_type"] == "proactive"
 
     events = await app.state.services.repo.list_events(0)
-    assert [e.type for e in events] == ["feed.created", "chat.message"]
+    assert [e.type for e in events] == ["feed.created", "chat.proactive"]
     assert events[0].notify["level"] == "important"
     assert events[1].notify["level"] == "urgent"
     assert events[1].payload["message_id"] == msg["id"]

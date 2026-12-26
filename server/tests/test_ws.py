@@ -45,6 +45,40 @@ def test_websocket_replays_then_streams_and_answers_ping(settings):
             assert live["type"] == "live.two"
 
 
+def test_websocket_replay_pages_through_more_than_one_batch(settings, monkeypatch):
+    from talaria_server.api import ws as ws_api
+
+    monkeypatch.setattr(ws_api, "REPLAY_PAGE_SIZE", 2)
+    app = create_app(settings)
+    with TestClient(app) as tc:
+        ids = []
+        for i in range(5):
+            ev = tc.portal.call(app.state.repo.append_event, f"bulk.{i}", {"i": i})
+            ids.append(ev.event_id)
+        with tc.websocket_connect(
+            "/api/v1/ws?since=0", headers={"Authorization": "Bearer test-token"}
+        ) as ws:
+            replayed = [ws.receive_json()["event_id"] for _ in range(5)]
+            assert replayed == ids
+
+            async def emit():
+                return await app.state.bus.emit(app.state.repo, "live.after", {})
+
+            live = tc.portal.call(emit)
+            assert ws.receive_json()["event_id"] == live.event_id
+
+
+def test_websocket_ignores_malformed_client_frame(settings):
+    app = create_app(settings)
+    with TestClient(app) as tc:
+        with tc.websocket_connect(
+            "/api/v1/ws?since=0", headers={"Authorization": "Bearer test-token"}
+        ) as ws:
+            ws.send_text("not-json")
+            ws.send_json({"type": "ping"})
+            assert ws.receive_json() == {"type": "pong"}
+
+
 def test_websocket_rejects_wrong_token(settings):
     app = create_app(settings)
     with TestClient(app) as tc:

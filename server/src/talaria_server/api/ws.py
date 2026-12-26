@@ -7,6 +7,10 @@ from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
 from .deps import check_ws_auth
 
+# Replay in bounded pages so long offline catch-up is never truncated at a
+# single page limit (a WS reconnect can span thousands of events).
+REPLAY_PAGE_SIZE = 5000
+
 router = APIRouter()
 
 
@@ -36,10 +40,18 @@ async def websocket_events(websocket: WebSocket) -> None:
     async def sender() -> None:
         nonlocal last_event_id
         # Subscribe before replay; filter replay/live overlap by event_id.
-        for event in await repo.list_events(since=since, limit=5000):
-            if event.event_id > last_event_id:
-                await send_json(event.as_dict())
-                last_event_id = event.event_id
+        cursor = since
+        while True:
+            batch = await repo.list_events(since=cursor, limit=REPLAY_PAGE_SIZE)
+            if not batch:
+                break
+            for event in batch:
+                if event.event_id > last_event_id:
+                    await send_json(event.as_dict())
+                    last_event_id = event.event_id
+            cursor = batch[-1].event_id
+            if len(batch) < REPLAY_PAGE_SIZE:
+                break
         while True:
             event = await queue.get()
             if event.event_id > last_event_id:
@@ -48,7 +60,11 @@ async def websocket_events(websocket: WebSocket) -> None:
 
     async def receiver() -> None:
         while True:
-            data = await websocket.receive_json()
+            try:
+                data = await websocket.receive_json()
+            except ValueError:
+                # Ignore malformed client frames instead of killing the socket.
+                continue
             if isinstance(data, dict) and data.get("type") == "ping":
                 await send_json({"type": "pong"})
 
