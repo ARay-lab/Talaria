@@ -71,6 +71,22 @@ async def test_share_to_feed_and_unknown_target(app, client, auth_headers):
 
 
 @pytest.mark.asyncio
+async def test_share_dedupes_url_already_contained_in_text(app, client, auth_headers):
+    r = await client.post(
+        "/api/v1/share",
+        headers=auth_headers,
+        json={
+            "target": "feed",
+            "text": "值得读的文章 https://example.com/post",
+            "url": "https://example.com/post",
+        },
+    )
+    assert r.status_code == 202
+    content = r.json()["feed_item"]["content_md"]
+    assert content.count("https://example.com/post") == 1
+
+
+@pytest.mark.asyncio
 async def test_interactions_record_and_dispatch_event(app, client, auth_headers):
     r = await client.post(
         "/api/v1/interactions",

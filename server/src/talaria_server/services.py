@@ -571,10 +571,12 @@ class Services:
         parts: list[str] = []
         if note and note.strip():
             parts.append(note.strip())
-        if text.strip():
-            parts.append(text.strip())
-        if url and url.strip():
-            parts.append(url.strip())
+        clean_text = text.strip()
+        if clean_text:
+            parts.append(clean_text)
+        clean_url = (url or "").strip()
+        if clean_url and clean_url not in clean_text:
+            parts.append(clean_url)
         return "\n\n".join(parts)
 
     async def share(
