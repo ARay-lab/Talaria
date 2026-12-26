@@ -10,11 +10,17 @@ pluginManagement {
 
     includeBuild("$flutterSdkPath/packages/flutter_tools/gradle")
 
+    val useCnMirrors =
+        System.getenv("TALARIA_USE_CN_MIRRORS")?.equals("true", ignoreCase = true) == true ||
+            System.getenv("PUB_HOSTED_URL")?.contains("flutter-io.cn", ignoreCase = true) == true ||
+            System.getenv("PUB_HOSTED_URL")?.contains("tuna.tsinghua", ignoreCase = true) == true
+
     repositories {
-        // Regional reachability mirrors first; official repositories remain as fallback.
-        maven { url = uri("https://maven.aliyun.com/repository/gradle-plugin") }
-        maven { url = uri("https://maven.aliyun.com/repository/google") }
-        maven { url = uri("https://maven.aliyun.com/repository/public") }
+        if (useCnMirrors) {
+            maven { url = uri("https://maven.aliyun.com/repository/gradle-plugin") }
+            maven { url = uri("https://maven.aliyun.com/repository/google") }
+            maven { url = uri("https://maven.aliyun.com/repository/public") }
+        }
         google()
         mavenCentral()
         gradlePluginPortal()

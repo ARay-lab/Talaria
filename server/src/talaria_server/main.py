@@ -8,6 +8,7 @@ from contextlib import asynccontextmanager, suppress
 from fastapi import FastAPI
 from starlette.responses import JSONResponse
 
+from talaria_server import __version__
 from talaria_server.api import attachments as attachments_api
 from talaria_server.api import events as events_api
 from talaria_server.api import feed as feed_api
@@ -120,7 +121,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             await services.close()
             await db.close()
 
-    app = FastAPI(title="Talaria Server", version="0.3.0", lifespan=lifespan)
+    app = FastAPI(title="Talaria Server", version=__version__, lifespan=lifespan)
     app.state.settings = settings
     app.router.routes.extend(mcp_asgi.routes)
     app.add_middleware(McpBearerMiddleware, token=settings.talaria_token)
