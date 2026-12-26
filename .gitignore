@@ -1,0 +1,31 @@
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+server/.pytest_cache/
+server/data/
+server/dist/
+server/build/
+
+# Flutter / Dart
+app/.dart_tool/
+app/.flutter-plugins
+app/.flutter-plugins-dependencies
+app/build/
+app/.packages
+app/pubspec.lock.bak
+
+# Android
+app/android/.gradle/
+app/android/local.properties
+*.iml
+.idea/
+
+# Superpowers scratch
+.superpowers/
+
+# Env
+.env
+*.local
