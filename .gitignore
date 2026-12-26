@@ -8,6 +8,9 @@ server/.pytest_cache/
 server/data/
 server/dist/
 server/build/
+*.log
+out*.txt
+pytest-*.out
 
 # Flutter / Dart
 app/.dart_tool/
