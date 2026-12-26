@@ -25,6 +25,7 @@ class BackgroundConnectionService : Service() {
     private var connectivityManager: ConnectivityManager? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var reconnectPending = false
+    private var connected = false
     private var destroyed = false
     private var attempt = 0
     private var lastEventId = 0L
@@ -52,14 +53,6 @@ class BackgroundConnectionService : Service() {
         super.onCreate()
         isRunning = true
         NotificationHelper.ensureChannels(this)
-        try {
-            startForeground(
-                NotificationHelper.CONNECTION_NOTIFICATION_ID,
-                NotificationHelper.connectionNotification(this, "正在连接…"),
-            )
-        } catch (e: Exception) {
-            Log.e(TAG, "startForeground failed: ${e.message}")
-        }
         store = BackgroundStore(this)
         lastEventId = maxOf(store.latestEventId(), ServicePrefs.lastEventId(this))
         client = OkHttpClient.Builder()
@@ -71,11 +64,33 @@ class BackgroundConnectionService : Service() {
         registerNetworkCallback()
     }
 
+    /**
+     * Android requires a startForeground() call for every startForegroundService()
+     * request, including when the service is already running. Call this at the top
+     * of every non-stop onStartCommand.
+     */
+    private fun startForegroundConnection() {
+        val status = when {
+            connected -> "已连接 · 实时接收主动提醒"
+            reconnectPending -> "连接断开，等待重连…"
+            else -> "正在连接…"
+        }
+        try {
+            startForeground(
+                NotificationHelper.CONNECTION_NOTIFICATION_ID,
+                NotificationHelper.connectionNotification(this, status),
+            )
+        } catch (e: Exception) {
+            Log.e(TAG, "startForeground failed: ${e.message}")
+        }
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
             stopSelf()
             return START_NOT_STICKY
         }
+        startForegroundConnection()
         if (!ServicePrefs.isConfigured(this)) {
             NotificationHelper.updateConnection(this, "未配置服务器，服务等待配置")
             stopSelf()
@@ -134,6 +149,7 @@ class BackgroundConnectionService : Service() {
         handler.removeCallbacks(heartbeatRunnable)
         handler.removeCallbacks(reconnectRunnable)
         reconnectPending = false
+        connected = false
         attempt = 0
         val previous = socket
         socket = null
@@ -175,6 +191,7 @@ class BackgroundConnectionService : Service() {
     private val listener = object : WebSocketListener() {
         override fun onOpen(webSocket: WebSocket, response: Response) {
             if (webSocket !== socket) return
+            connected = true
             attempt = 0
             reconnectPending = false
             NotificationHelper.updateConnection(this@BackgroundConnectionService, "已连接 · 实时接收主动提醒")
@@ -208,6 +225,7 @@ class BackgroundConnectionService : Service() {
     private fun handleDisconnect(webSocket: WebSocket? = null) {
         if (webSocket != null && webSocket !== socket) return
         socket = null
+        connected = false
         handler.removeCallbacks(heartbeatRunnable)
         if (!destroyed) scheduleReconnect()
     }

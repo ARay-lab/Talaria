@@ -45,13 +45,26 @@ class TalariaRealtime {
           channel.sink.add(jsonEncode({'type': 'ping'}));
         } catch (_) {}
       });
+      unawaited(channel.ready.then((_) {
+        if (_disposed || _channel != channel) return;
+        _attempt = 0;
+        _status.add(true);
+      }).catchError((_) {
+        _scheduleReconnect(channel);
+      }));
       _subscription = channel.stream.listen(
         (raw) {
           try {
             final decoded = jsonDecode('$raw');
             if (decoded is! Map) return;
             final map = decoded.cast<String, dynamic>();
-            if (map['type'] == 'pong') return;
+            if (map['type'] == 'pong') {
+              if (_channel == channel) {
+                _attempt = 0;
+                _status.add(true);
+              }
+              return;
+            }
             final id = map['event_id'];
             if (id is num && id.toInt() > since) since = id.toInt();
             _attempt = 0;
@@ -59,8 +72,8 @@ class TalariaRealtime {
             _events.add(map);
           } catch (_) {}
         },
-        onDone: _scheduleReconnect,
-        onError: (_) => _scheduleReconnect(),
+        onDone: () => _scheduleReconnect(channel),
+        onError: (_) => _scheduleReconnect(channel),
         cancelOnError: true,
       );
     } catch (_) {
@@ -68,8 +81,9 @@ class TalariaRealtime {
     }
   }
 
-  void _scheduleReconnect() {
+  void _scheduleReconnect([WebSocketChannel? channel]) {
     if (_disposed) return;
+    if (channel != null && channel != _channel) return;
     _status.add(false);
     _cancelSocket();
     _reconnectTimer?.cancel();

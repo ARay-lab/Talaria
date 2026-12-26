@@ -7,6 +7,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.widget.Toast
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import io.flutter.embedding.android.FlutterActivity
@@ -84,22 +85,35 @@ class MainActivity : FlutterActivity() {
                 result.error("TALARIA_NATIVE_ERROR", e.message, null)
             }
         }
-        if (ShareInbox.handleShareIntent(this, intent) != null) {
-            // The payload is persisted in the share inbox for Flutter to consume;
-            // avoid replaying the original ACTION_SEND intent on activity recreation.
+        if (handleIncomingShare(intent) != null) {
+            // Consume the launch share exactly once; Flutter reads it from the
+            // persisted inbox on startup and shows the destination sheet.
             setIntent(Intent(Intent.ACTION_MAIN))
         }
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        val share = ShareInbox.handleShareIntent(this, intent)
+        val share = handleIncomingShare(intent)
         if (share != null) {
             setIntent(Intent(Intent.ACTION_MAIN))
             channel?.invokeMethod("onShareReceived", share)
         } else {
             setIntent(intent)
         }
+    }
+
+    private fun handleIncomingShare(intent: Intent?): Map<String, Any>? {
+        val share = ShareInbox.handleShareIntent(this, intent)
+        val isShareAction = intent?.action == Intent.ACTION_SEND || intent?.action == Intent.ACTION_SEND_MULTIPLE
+        if (share == null && isShareAction) {
+            Toast.makeText(
+                this,
+                "无法读取分享内容（文件可能超过 25 MB 或不可访问）",
+                Toast.LENGTH_LONG,
+            ).show()
+        }
+        return share
     }
 
     private fun requestNotificationPermission(): Boolean {

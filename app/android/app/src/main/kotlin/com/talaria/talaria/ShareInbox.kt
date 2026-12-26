@@ -28,8 +28,8 @@ object ShareInbox {
         val action = intent.action ?: return null
         if (action != Intent.ACTION_SEND && action != Intent.ACTION_SEND_MULTIPLE) return null
 
-        val text = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim().orEmpty()
-        val subject = intent.getStringExtra(Intent.EXTRA_SUBJECT)?.trim().orEmpty()
+        val text = intentText(intent, Intent.EXTRA_TEXT)
+        val subject = intentText(intent, Intent.EXTRA_SUBJECT)
         val url = extractUrl(text).ifEmpty { extractUrl(subject) }
 
         val uris = mutableListOf<Uri>()
@@ -125,16 +125,26 @@ object ShareInbox {
         return match.trimEnd('.', ',', ';', ')', ']', '}', '>', '"', '\'')
     }
 
+    /** Some apps share Spanned/CharSequence text instead of a plain String extra. */
+    private fun intentText(intent: Intent, key: String): String {
+        val value = intent.getCharSequenceExtra(key) ?: intent.getStringExtra(key)
+        return value?.toString()?.trim().orEmpty()
+    }
+
     private fun copyToInbox(context: Context, uri: Uri): String? {
+        val displayName = queryDisplayName(context, uri)
+            ?: uri.lastPathSegment?.substringAfterLast('/')
+            ?: "shared_file"
+        val safeName = safeFileName(displayName)
+        val folder = File(File(context.filesDir, "share_inbox"), UUID.randomUUID().toString())
         return try {
-            val displayName = queryDisplayName(context, uri)
-                ?: uri.lastPathSegment?.substringAfterLast('/')
-                ?: "shared_file"
-            val safeName = safeFileName(displayName)
-            val folder = File(File(context.filesDir, "share_inbox"), UUID.randomUUID().toString())
-            if (!folder.mkdirs() && !folder.isDirectory) return null
+            if (!folder.isDirectory && !folder.mkdirs()) return null
             val target = File(folder, safeName)
-            val input = context.contentResolver.openInputStream(uri) ?: return null
+            val input = context.contentResolver.openInputStream(uri)
+            if (input == null) {
+                folder.deleteRecursively()
+                return null
+            }
             input.use { inp ->
                 target.outputStream().use { out ->
                     val buffer = ByteArray(64 * 1024)
@@ -149,12 +159,13 @@ object ShareInbox {
                 }
             }
             if (target.length() <= 0) {
-                target.delete()
+                folder.deleteRecursively()
                 null
             } else {
                 target.absolutePath
             }
         } catch (_: Exception) {
+            folder.deleteRecursively()
             null
         }
     }
