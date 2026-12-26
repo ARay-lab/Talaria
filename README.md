@@ -1,115 +1,192 @@
 # Talaria
 
-Talaria（赫尔墨斯的飞鞋）是一个**自托管、以单一连续时间线为核心体验的 Hermes Agent 独立客户端**。Phase 1 提供可替代日常微信交互的核心闭环：
+**A self-hosted, personal-companion client for [Hermes Agent](https://github.com/NousResearch/hermes-agent).**
 
-- **Talaria Server**：FastAPI + SQLite(WAL) + REST/SSE + WebSocket 事件补拉 + MCP Streamable HTTP；负责连接 Hermes `api_server`、持久化消息/Feed/附件/交互、全量 Slash 指令透传。
-- **Hermes Skill**：`hermes-skill/SKILL.md` 指导 Hermes 结合 Hindsight、cron 和监控任务主动调用 Talaria 工具发消息或发布 Feed。
-- **Flutter Android 客户端**：打开即聊、侧边栏导航、Markdown/代码/横滑表格/附件、`/` 指令补全、可折叠工具进度胶囊、上下文分割线、OpenUI 原生渲染器 v1、Feed 动态页、深浅色主题与个性化设置。
-- **Kotlin 原生后台层**：前台服务 + OkHttp WSS 长连接保活、心跳/退避重连、本地 SQLite 事件落盘、断线事件游标补拉、Android 原生通知渠道，以及系统分享接收底部面板。
+English | [简体中文](./README.zh-CN.md)
 
-完整产品与架构设计见 [`docs/DESIGN.md`](docs/DESIGN.md)，实施计划见 [`docs/superpowers/plans/2026-12-26-talaria-phase-1.md`](docs/superpowers/plans/2026-12-26-talaria-phase-1.md)。
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
+[![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB.svg)](./server/pyproject.toml)
+[![Flutter](https://img.shields.io/badge/Flutter-Android%20First-02569B.svg)](./app/pubspec.yaml)
+[![Status](https://img.shields.io/badge/Status-Phase%201%20Complete-2EA043.svg)](#roadmap)
 
-## 目录结构
+---
+
+## Overview
+
+Named after the winged sandals of Hermes, **Talaria** gives your self-hosted **Hermes Agent** (with long-term memory such as **Hindsight**, cron jobs, tools, and skills) a dedicated, long-term mobile home—without rebuilding an agent runtime.
+
+Instead of squeezing a personal AI assistant into a generic chat messenger or juggling dozens of fragmented chat threads, Talaria is built around a **single continuous chat timeline**, **zero-third-party self-hosted push notifications**, **native interactive cards**, **OS-level sharing**, and structured personal-assistant surfaces (**Feed**, **Goals**, **Ideas**, and **Spaces**).
+
+## Key Features
+
+### Available Now (Phase 1)
+- **Chat-First, Single Continuous Timeline**: Launches directly into your main conversation with a clean navigation drawer (no cluttered bottom tab bar). Supports `/new` and `/compact` as subtle visual dividers in the same continuous timeline while keeping full history and Hindsight long-term memory intact.
+- **Rich Rendering & Agent Transparency**: Markdown, syntax-highlighted code blocks with copy, horizontally scrollable wide tables with full-screen view, attachments/images, and collapsible tool-execution progress capsules.
+- **Native Streaming Interactive Cards (OpenUI v1)**: Inspired by [`thesysdev/openui`](https://github.com/thesysdev/openui), renders compact OpenUI Lang blocks natively in Flutter (action buttons, single/multi-choice lists, metrics, callouts, link cards, quick forms) with interactive callbacks back to Hermes.
+- **Full Hermes Slash-Command Pass-Through**: Dynamic `/` command completion and verbatim pass-through to Hermes without stripping unknown or plugin commands.
+- **Self-Hosted Proactive Notifications (Zero Third-Party Push)**: A lightweight Kotlin `ForegroundService` maintains an OkHttp WebSocket connection with heartbeats, exponential backoff, SQLite event cursor replay, and categorized native Android notification channels—no FCM or external push relay required.
+- **Android System Share Sheet**: Share links, text, screenshots, or files from any Android app directly to Talaria (`Chat`, `Feed`, or `Space`) via a lightweight bottom sheet.
+- **Feed Surface**: Dedicated stream for briefings, scheduled cron outputs, and proactive discoveries—with read/star/archive filters and one-tap **Quote to Chat**.
+- **Built-in MCP Server & Hermes Skill**: Exposes `talaria_send_message` and `talaria_publish_feed` over Streamable HTTP MCP so Hermes can proactively message you or publish structured Feed cards on its own.
+
+### On the Roadmap
+- **Phase 2**: Goals tracking (conversational goal creation & check-ins), bidirectional Ideas pool (user capture + Hindsight-driven agent proposals), Jetpack Glance Android home-screen widgets, and automatic LAN/Tailscale/remote endpoint switching.
+- **Phase 3**: Spaces mini-app engine (declarative OpenUI spaces + sandboxed Web Mini-App spaces with `window.talaria` native bridge, e.g., HomeLab dashboards), OpenUI v2 components, and Desktop/iOS builds.
+
+## Architecture
+
+```mermaid
+flowchart TB
+    subgraph Client["Talaria Client (Flutter + Native Android Kotlin)"]
+        UI["Flutter UI\nChat · Feed · OpenUI Native Renderer · Settings"]
+        Share["Android Share Sheet\n(ACTION_SEND / SEND_MULTIPLE)"]
+        BG["Kotlin Background Layer\nForegroundService · OkHttp WSS · Native Notifications"]
+        LocalDB["Local SQLite Cache (Drift)"]
+        UI <--> LocalDB
+        BG <--> LocalDB
+        Share --> UI
+    end
+
+    subgraph HomeLab["Self-Hosted Server (HomeLab / VPS)"]
+        Server["Talaria Server (FastAPI + SQLite WAL)\nREST · SSE · WebSocket Hub · Event Log · Attachments"]
+        MCP["Talaria MCP Server\n(/mcp Streamable HTTP)"]
+        Hermes["Hermes Agent\napi_server · Gateway · Cron · Skills · Hindsight"]
+        Server -- "HTTP / SSE (Chat & Slash Commands)" --> Hermes
+        Hermes -- "MCP Tool Calls (Proactive Chat & Feed)" --> MCP
+        MCP <--> Server
+    end
+
+    BG <== "WSS Event Stream + Cursor Replay" ==> Server
+    UI <== "HTTPS REST / SSE / Uploads" ==> Server
+```
+
+For the full product and technical architecture specification, see [`docs/DESIGN.md`](./docs/DESIGN.md).
+
+## Repository Structure
 
 ```text
-docs/                设计与计划文档
-server/              Talaria Server (Python/FastAPI/SQLite/MCP)
-hermes-skill/        安装到 Hermes 的 Talaria Skill 与 MCP 配置示例
-app/                 Flutter Android 客户端 + Kotlin 后台/分享/通知
+Talaria/
+├── docs/
+│   ├── DESIGN.md              # Architecture & product design specification
+│   └── superpowers/plans/     # Implementation plans
+├── server/                    # Talaria Server (Python / FastAPI / SQLite WAL / MCP)
+├── hermes-skill/              # Hermes Agent skill & MCP configuration templates
+└── app/                       # Flutter client + Android Kotlin background & share layer
 ```
 
-## 快速开始
+## Quick Start
 
-### 1. 启动服务端
+### Prerequisites
+- **Hermes Agent** running with `api_server` enabled (`API_SERVER_ENABLED=true`, default `http://127.0.0.1:8642`)
+- **Python 3.11+** (or Docker) for `Talaria Server`
+- **Flutter SDK** + **Android SDK** for building the Android client
 
-```powershell
-py -3 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -e .\server[dev]
-Copy-Item server\.env.example server\.env
-# 编辑 token / Hermes key 后加载环境变量，或直接设置：
-$env:TALARIA_TOKEN = "your-long-token"
-$env:HERMES_API_KEY = "hermes-api-server-key"
-.\.venv\Scripts\python.exe -m uvicorn talaria_server.main:app --app-dir server\src --host 0.0.0.0 --port 8765
+### 1. Enable Hermes `api_server`
+
+Add to `~/.hermes/.env` and restart `hermes gateway`:
+
+```dotenv
+API_SERVER_ENABLED=true
+API_SERVER_KEY=replace-with-a-long-random-hermes-key
+API_SERVER_HOST=127.0.0.1
+API_SERVER_PORT=8642
 ```
 
-HomeLab 可用 systemd 或 `server/Dockerfile` 部署。详细接口、Hermes 对接与排障见 [`server/README.md`](server/README.md)。
+### 2. Start Talaria Server
 
-### 2. 接入 Hermes
+#### Option A: Run directly with Python (recommended alongside host-installed Hermes)
 
-将 `hermes-skill/` 复制到 Hermes skills 目录，并把 `hermes-skill/config.example.yaml` 的 `mcp_servers.talaria` 合并进 `~/.hermes/config.yaml`。Talaria MCP 端点为 `http://<server>:8765/mcp`（Bearer：`TALARIA_TOKEN`）。详见 [`hermes-skill/README.md`](hermes-skill/README.md)。
+```bash
+python3 -m venv .venv
+source .venv/bin/activate          # Windows: .\.venv\Scripts\activate
+pip install -e ./server
 
-### 3. 运行 Flutter 客户端
+cp server/.env.example server/.env # Set TALARIA_TOKEN and HERMES_API_KEY
+export TALARIA_TOKEN="replace-with-a-long-random-token"
+export HERMES_API_KEY="replace-with-Hermes-API_SERVER_KEY"
 
-```powershell
+uvicorn talaria_server.main:app --app-dir server/src --host 0.0.0.0 --port 8765
+```
+
+#### Option B: Run with Docker
+
+```bash
+docker build -t talaria-server ./server
+docker run -d --name talaria-server \
+  -p 8765:8765 \
+  -v talaria-data:/data \
+  -e TALARIA_TOKEN="replace-with-a-long-random-token" \
+  -e HERMES_BASE_URL="http://host.docker.internal:8642" \
+  -e HERMES_API_KEY="replace-with-Hermes-API_SERVER_KEY" \
+  talaria-server
+```
+
+See [`server/README.md`](./server/README.md) for API details, systemd setup, and optional slash-command bridge configuration.
+
+### 3. Connect Hermes via MCP & Skill
+
+1. Copy `hermes-skill/` into your Hermes skills directory (e.g., `~/.hermes/skills/talaria/`).
+2. Register the Talaria MCP server in `~/.hermes/config.yaml` (see [`hermes-skill/config.example.yaml`](./hermes-skill/config.example.yaml)):
+
+```yaml
+mcp_servers:
+  talaria:
+    url: "http://127.0.0.1:8765/mcp"
+    headers:
+      Authorization: "Bearer ${TALARIA_TOKEN}"
+    timeout: 120
+```
+
+3. Reload MCP in Hermes (`/reload mcp`) or restart `hermes gateway`. See [`hermes-skill/README.md`](./hermes-skill/README.md) for details.
+
+### 4. Build & Run the Android App
+
+```bash
 cd app
 flutter pub get
 flutter run -d android
-```
-
-首次打开在「设置」中填写 Talaria Server 地址（如 `http://192.168.1.10:8765` 或 Tailscale 地址）与 Bearer Token，保存后即可测试连接并启动后台保活长连接。也可构建 APK：
-
-```powershell
+# Or build an APK:
 flutter build apk --debug
 ```
 
-## 测试
+On first launch, open the drawer → **Settings**, enter your Talaria Server URL (LAN, Tailscale, or HTTPS reverse proxy) and `TALARIA_TOKEN`, test the connection, and enable notification & battery-optimization permissions for reliable background WSS delivery.
 
-```powershell
-# 服务端
-.\.venv\Scripts\python.exe -m pytest server\tests -q
+## Development & Testing
 
-# Flutter 客户端（解析器/Widget/API 测试与静态检查）
+```bash
+# Server unit & contract tests (in-process fake Hermes SSE, no live instance required)
+pip install -e ./server[dev]
+pytest server/tests -q
+
+# Flutter static analysis & widget/unit tests
 cd app
 flutter analyze
 flutter test
 
-# 构建 Debug APK（输出 app/build/app/outputs/flutter-apk/app-debug.apk；
-# 首次构建会生成/更新 Gradle wrapper 并拉取 Android 依赖）
-flutter build apk --debug
-
-# Android Kotlin 单元测试（使用上面生成的 Gradle wrapper）
-cd android
-.\gradlew.bat :app:testDebugUnitTest
+# Android Kotlin unit tests (requires Gradle wrapper generated by Flutter build)
+cd app/android
+./gradlew :app:testDebugUnitTest
 ```
 
-### 本机验证记录（2026-12-26~27）
+## Security & Self-Hosting Notes
 
-- 环境：Windows、Python 3.12.10（`.venv`）、Flutter 3.50.4 / Dart 3.14.4、
-  JDK 21、Android SDK Platform 36.1/37.0、Android NDK 28.2.13676358、
-  Gradle 9.5.0、Android Gradle Plugin 9.3.1。`app/android` 的 Gradle 配置优先使用
-  阿里云 Maven 镜像（官方仓库保留兜底）；Pub 依赖使用 `PUB_HOSTED_URL` /
-  `FLUTTER_STORAGE_BASE_URL`；本机另用 `~/.gradle/init.d` 私有镜像脚本为 Flutter
-  内置 Gradle 构建分流（仓库外本机环境设置）。
-- 服务端：`pytest -q --timeout=25 --timeout-method=thread` **44 项全部通过**；
-  MCP `initialize`/`tools/list`/`tools/call` 冒烟通过；uvicorn 实跑冒烟通过
-  （`/health` 200、无 Bearer 401、带 Bearer 200、匿名 WS 403、带 Bearer WS ping→pong）。
-- Flutter 客户端：`flutter analyze` 无问题；`flutter test` **23 项全部通过**
-  （OpenUI 解析/渲染、API/SSE、WSS 在线状态、Markdown/代码块/横滑表格、工具胶囊、
-  Chat/Feed 状态机、首页/抽屉/设置导航）。
-- Android：`:app:testDebugUnitTest` **9 项全部通过**（退避、WS URL、通知渠道、事件信封解析、分享提取/文件名清洗）；`flutter build apk --debug` 构建成功。
-- 本机未运行 Hermes `api_server`，未连接 Android 真机/模拟器；因此 Hermes 实际流式回复、
-  真机系统分享面板与后台保活/通知行为需部署后真机联调。
+- **Change the default token**: Always set a strong random `TALARIA_TOKEN` before exposing `Talaria Server`. Never use the local development fallback token in production.
+- **Use HTTPS/WSS outside trusted LAN**: The Android manifest allows cleartext HTTP for convenient local LAN self-hosting (`http://` / `ws://`), so always place Talaria behind HTTPS/WSS or a private mesh VPN (such as Tailscale or WireGuard) when accessing it remotely.
+- **Server-side Hermes credentials**: `HERMES_API_KEY` stays strictly on `Talaria Server` and is never sent to mobile clients.
+- **Android background reliability**: Because Talaria intentionally avoids third-party push services (FCM), grant Talaria **Unrestricted** battery / background activity permission once in Android settings for instant background notifications.
 
-### Android 客户端使用与权限
+## Roadmap
 
-- 打开即进入主对话；左上角抽屉切换「对话 / 动态 / 设置」，无底部 Tab。
-- 设置页填写服务器地址与 Bearer Token，保存后自动同步 Kotlin 后台配置，可测试连接、
-  请求通知权限（Android 13+）、申请忽略电池优化、启停后台保活服务。
-- 系统分享：在浏览器/相册/文件管理器选择「分享 → Talaria」，弹出 Flutter 底部面板，
-  可填写一句附言，一键「发给助手 / 存为动态 / 存入空间」；未配置服务器时可直接跳转设置。
-  原生将文件/图片 URI 复制到应用私有 `share_inbox`（单文件上限 25 MB，最多 12 个）。
-- 后台保活：`BackgroundConnectionService` 为 `specialUse` 前台服务（Android 14+ 需
-  `FOREGROUND_SERVICE_SPECIAL_USE` 权限），OkHttp 连接 `/api/v1/ws?since=...`，
-  45 秒 ping、网络变化自动重连、断线按 1/2/4/8/16/30 秒退避；收到事件后写入应用私有
-  SQLite 并推进游标，切换服务器地址时自动清空旧游标与本地事件缓存。
-- 通知渠道：`urgent_alerts`、`proactive_chat`、`feed_updates`、`connection_service`。
-  Flutter UI 位于前台时由 Dart 实时渲染，Kotlin 不重复弹系统通知；切到后台后正常提醒。
-- Manifest 允许明文 HTTP（`usesCleartextTraffic=true`）以便自托管局域网直连
-  `http://` / `ws://`；非可信网络请使用 HTTPS/WSS 或 Tailscale。
+- [x] **Phase 1**: Single-timeline Chat, Markdown/table/code/attachment rendering, tool capsules, OpenUI v1 native cards, full slash-command pass-through, Kotlin foreground WSS & native notifications, Android Share Sheet, Feed v1, Talaria MCP server & Hermes skill.
+- [ ] **Phase 2**: Goals tracking, bidirectional Ideas pool, Jetpack Glance Android home-screen widgets, multi-endpoint LAN/Tailscale/remote auto-switching.
+- [ ] **Phase 3**: Spaces dual-engine mini-apps (OpenUI Spaces + sandboxed Web Mini-App Spaces with `window.talaria` bridge), OpenUI v2 components, Desktop & iOS support.
 
-## Phase 1 范围与已知边界
+## Acknowledgements
 
-- 已实现：服务端聊天 SSE/持久化、`/commands` 发现与透传、`/new`、`/compact` 分割线、Feed、分享、附件、交互回传、MCP 两工具；Flutter 单时间线 Chat、Drawer、Feed、OpenUI v1、设置；Kotlin 后台服务/通知/断网补拉/系统分享入口。
-- Hermes `api_server` 当前上游未暴露 `/api/commands` 时，Talaria 使用基线指令 + 可选 manifest/桥接端点；所有 `/xxx` 始终原样透传，不裁剪未知指令。
-- Goals / Ideas / Spaces 双引擎 / 桌面小部件属于 Phase 2/3；数据库表与分享归档最小入口已预留。
-- 本仓库开发机核验时本机未运行 Hermes `api_server`、无连接 Android 设备；服务端与客户端通过契约测试与冒烟构建验证，部署到实际 HomeLab/手机后需按上述 README 做一次真机联调。
+- Built for [NousResearch/hermes-agent](https://github.com/NousResearch/hermes-agent) and long-term memory systems like Hindsight.
+- Inline generative card architecture inspired by [thesysdev/openui](https://github.com/thesysdev/openui).
+- Personal assistant product concept inspired by Meta Muse.
+
+## License
+
+This project is licensed under the [MIT License](./LICENSE).
