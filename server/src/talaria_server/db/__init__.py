@@ -1,4 +1,4 @@
 from .database import Database
-from .repository import Event, Repository
+from .repository import Event, Repository, utc_now
 
-__all__ = ["Database", "Event", "Repository"]
+__all__ = ["Database", "Event", "Repository", "utc_now"]

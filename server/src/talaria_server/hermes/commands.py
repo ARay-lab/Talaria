@@ -65,13 +65,14 @@ class CommandService:
             httpx.AsyncClient(
                 base_url=settings.hermes_command_bridge_url.rstrip("/"),
                 timeout=httpx.Timeout(settings.hermes_timeout_seconds, connect=10.0),
+                trust_env=False,
             )
             if settings.hermes_command_bridge_url
             else None
         )
 
-    async def _remote_commands(self) -> list[dict[str, Any]]:
-        client = self.hermes_client
+    async def _remote_commands(self, client_override: Any | None = None) -> list[dict[str, Any]]:
+        client = client_override or self.hermes_client
         if hasattr(client, "get_commands"):
             try:
                 result = await client.get_commands()
@@ -104,7 +105,7 @@ class CommandService:
             return []
         return _items_from_payload(payload)
 
-    async def list_commands(self) -> list[dict[str, Any]]:
+    async def list_commands(self, hermes_client: Any | None = None) -> list[dict[str, Any]]:
         merged: dict[str, dict[str, Any]] = {}
         for raw in BASELINE_COMMANDS:
             item = _normalize_command(raw, "builtin")
@@ -115,7 +116,7 @@ class CommandService:
             if item:
                 item["source"] = str(raw.get("source") or "file")
                 merged[item["name"]] = item
-        for raw in await self._remote_commands():
+        for raw in await self._remote_commands(hermes_client):
             item = _normalize_command(raw, "remote")
             if item:
                 merged[item["name"]] = item
@@ -129,6 +130,7 @@ class CommandService:
         segment_external_id: str | None = None,
         quote: dict[str, Any] | None = None,
         attachment_names: list[str] | None = None,
+        hermes_client: Any | None = None,
     ) -> dict[str, Any]:
         if self.bridge_client is not None:
             response = await self.bridge_client.post(
@@ -147,7 +149,8 @@ class CommandService:
         deltas: list[str] = []
         final = ""
         response_id: str | None = None
-        async for event in self.hermes_client.stream_turn(
+        streamer = hermes_client or self.hermes_client
+        async for event in streamer.stream_turn(
             command_text,
             segment_external_id=fallback,
             message_id=message_id,

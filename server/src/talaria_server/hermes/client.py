@@ -50,6 +50,7 @@ class HermesClient:
             headers=headers,
             transport=transport,
             timeout=httpx.Timeout(settings.hermes_timeout_seconds, connect=10.0),
+            trust_env=False,
         )
 
     @property
@@ -109,7 +110,7 @@ class HermesClient:
 
     async def get_commands(self) -> list[dict[str, Any]]:
         try:
-            response = await self._client.get("/api/commands")
+            response = await self._client.get("/api/commands", timeout=4.0)
         except httpx.HTTPError:
             return []
         if response.status_code != 200:
