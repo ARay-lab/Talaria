@@ -1,0 +1,139 @@
+package com.talaria.talaria
+
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.provider.Settings
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
+import io.flutter.embedding.android.FlutterActivity
+import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.MethodChannel
+
+class MainActivity : FlutterActivity() {
+    private var channel: MethodChannel? = null
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        NotificationHelper.ensureChannels(this)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        ServicePrefs.setAppForeground(this, true)
+    }
+
+    override fun onPause() {
+        ServicePrefs.setAppForeground(this, false)
+        super.onPause()
+    }
+
+    override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
+        super.configureFlutterEngine(flutterEngine)
+        val methodChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL)
+        channel = methodChannel
+        methodChannel.setMethodCallHandler { call, result ->
+            try {
+                when (call.method) {
+                    "syncConfig" -> {
+                        val baseUrl = call.argument<String>("baseUrl")?.trim().orEmpty()
+                        val token = call.argument<String>("token")?.trim().orEmpty()
+                        val assistantName = call.argument<String>("assistantName")
+                        ServicePrefs.saveConfig(this, baseUrl, token, assistantName)
+                        if (ServicePrefs.isConfigured(this) && ServicePrefs.isEnabled(this)) {
+                            BackgroundConnectionService.start(this)
+                        } else if (!ServicePrefs.isConfigured(this)) {
+                            BackgroundConnectionService.stop(this)
+                        }
+                        result.success(null)
+                    }
+                    "startService" -> {
+                        val lastEventId = call.argument<Number>("lastEventId")?.toLong() ?: 0L
+                        ServicePrefs.setLastEventId(this, lastEventId)
+                        ServicePrefs.setEnabled(this, true)
+                        if (ServicePrefs.isConfigured(this)) BackgroundConnectionService.start(this)
+                        result.success(ServicePrefs.isConfigured(this))
+                    }
+                    "stopService" -> {
+                        ServicePrefs.setEnabled(this, false)
+                        BackgroundConnectionService.stop(this)
+                        result.success(true)
+                    }
+                    "serviceStatus" -> {
+                        val status = when {
+                            BackgroundConnectionService.isRunning -> "running"
+                            !ServicePrefs.isConfigured(this) -> "unavailable"
+                            !ServicePrefs.isEnabled(this) -> "stopped"
+                            else -> "stopped"
+                        }
+                        result.success(status)
+                    }
+                    "requestNotificationPermission" -> result.success(requestNotificationPermission())
+                    "requestBatteryOptimization" -> result.success(requestIgnoreBatteryOptimizations())
+                    "getPendingShare" -> result.success(ShareInbox.pending(this))
+                    "consumePendingShare" -> {
+                        ShareInbox.consume(this)
+                        result.success(null)
+                    }
+                    else -> result.notImplemented()
+                }
+            } catch (e: Exception) {
+                result.error("TALARIA_NATIVE_ERROR", e.message, null)
+            }
+        }
+        if (ShareInbox.handleShareIntent(this, intent) != null) {
+            // The payload is persisted in the share inbox for Flutter to consume;
+            // avoid replaying the original ACTION_SEND intent on activity recreation.
+            setIntent(Intent(Intent.ACTION_MAIN))
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        val share = ShareInbox.handleShareIntent(this, intent)
+        if (share != null) {
+            setIntent(Intent(Intent.ACTION_MAIN))
+            channel?.invokeMethod("onShareReceived", share)
+        } else {
+            setIntent(intent)
+        }
+    }
+
+    private fun requestNotificationPermission(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return true
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) {
+            return true
+        }
+        ActivityCompat.requestPermissions(
+            this,
+            arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+            REQUEST_NOTIFICATION_PERMISSION,
+        )
+        return false
+    }
+
+    private fun requestIgnoreBatteryOptimizations(): Boolean {
+        return try {
+            val direct = Intent(
+                Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                Uri.parse("package:$packageName"),
+            )
+            startActivity(direct)
+            true
+        } catch (_: Exception) {
+            try {
+                startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+            } catch (_: Exception) {
+            }
+            false
+        }
+    }
+
+    companion object {
+        private const val CHANNEL = "talaria.native"
+        private const val REQUEST_NOTIFICATION_PERMISSION = 9001
+    }
+}

@@ -22,6 +22,7 @@ app/pubspec.lock.bak
 
 # Android
 app/android/.gradle/
+app/android/.kotlin/
 app/android/local.properties
 *.iml
 .idea/
