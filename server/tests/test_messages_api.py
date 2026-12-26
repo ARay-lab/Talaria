@@ -178,3 +178,22 @@ async def test_cancelled_turn_persists_terminal_error(app):
     assert not app.state.services.chat._active
     events = await app.state.repo.list_events(since=0)
     assert "chat.error" in [e.type for e in events]
+
+
+@pytest.mark.asyncio
+async def test_disconnected_before_turn_starts_persists_terminal_error(app):
+    hermes = BlockingHermes()
+    app.state.services.hermes = hermes
+    gen = app.state.services.chat.stream_new_message("hello")
+    first = await gen.__anext__()
+    assert first["type"] == "message.user"
+    await gen.aclose()
+
+    msgs = await app.state.repo.list_messages()
+    assert [m["role"] for m in msgs] == ["user", "assistant"]
+    assert msgs[-1]["source_type"] == "system"
+    assert "Hermes" in msgs[-1]["content_md"]
+    assert not app.state.services.chat._active
+    assert not hermes.started.is_set()
+    events = await app.state.repo.list_events(since=0)
+    assert "chat.error" in [e.type for e in events]

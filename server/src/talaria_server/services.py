@@ -86,21 +86,63 @@ class ChatService:
             attachments=attachments,
             source_type=source_type,
         )
-        yield {"type": "message.user", "message": user_msg}
         turn = self.run_turn(
             user_msg,
             segment,
             quote_ref=quote_ref,
             attachments=attachments or [],
         )
+        turn_started = False
+
+        async def persist_early_abort() -> None:
+            await self._persist_turn_failure(
+                segment["id"],
+                [],
+                "Hermes 调用被中断（客户端连接已断开）",
+            )
+
         try:
+            # The yield itself is inside the cancellation guard: a client that
+            # disconnects right after message.user must still leave a terminal
+            # system error in the timeline.
+            yield {"type": "message.user", "message": user_msg}
+            turn_started = True
             async for item in turn:
                 yield item
+        except (asyncio.CancelledError, GeneratorExit) as exc:
+            if not turn_started:
+                if isinstance(exc, GeneratorExit):
+                    await persist_early_abort()
+                else:
+                    persist_task = asyncio.create_task(persist_early_abort())
+                    with suppress(asyncio.CancelledError):
+                        await asyncio.shield(persist_task)
+            raise
         finally:
             # Closing/cancelling the outer SSE generator must propagate
             # GeneratorExit into run_turn so its terminal error is persisted
             # before the response finishes (async-for alone does not close it).
-            await turn.aclose()
+            if turn_started:
+                await turn.aclose()
+
+    async def _persist_turn_failure(
+        self,
+        segment_id: int,
+        tool_trace: list[dict[str, Any]],
+        error: str,
+    ) -> dict[str, Any]:
+        assistant = await self.repo.add_message(
+            segment_id,
+            "assistant",
+            f"Hermes 调用失败：{error}",
+            tool_trace=tool_trace,
+            source_type="system",
+        )
+        await self.services.emit(
+            "chat.error",
+            {"message": assistant, "message_id": assistant["id"], "error": error},
+        )
+        return assistant
 
     async def run_turn_in_background(
         self,
@@ -287,25 +329,14 @@ class ChatService:
                 item["finished_at"] = utc_now()
 
         if cancelled_exc is not None:
-            async def persist_cancellation() -> None:
-                assistant = await self.repo.add_message(
-                    segment["id"],
-                    "assistant",
-                    f"Hermes 调用失败：{error}",
-                    tool_trace=tool_trace,
-                    source_type="system",
-                )
-                await self.services.emit(
-                    "chat.error",
-                    {"message": assistant, "message_id": assistant["id"], "error": error},
-                )
-
             if isinstance(cancelled_exc, GeneratorExit):
                 # aclose(): no task cancellation is pending, so persist inline.
-                await persist_cancellation()
+                await self._persist_turn_failure(segment["id"], tool_trace, error or "unknown error")
             else:
                 # Task cancellation: shield the write so it completes in its own task.
-                persist_task = asyncio.create_task(persist_cancellation())
+                persist_task = asyncio.create_task(
+                    self._persist_turn_failure(segment["id"], tool_trace, error or "unknown error")
+                )
                 with suppress(asyncio.CancelledError):
                     await asyncio.shield(persist_task)
             raise cancelled_exc
@@ -328,16 +359,8 @@ class ChatService:
             return
 
         if terminal == "failed":
-            assistant = await self.repo.add_message(
-                segment["id"],
-                "assistant",
-                f"Hermes 调用失败：{error or 'unknown error'}",
-                tool_trace=tool_trace,
-                source_type="system",
-            )
-            await self.services.emit(
-                "chat.error",
-                {"message": assistant, "message_id": assistant["id"], "error": error},
+            assistant = await self._persist_turn_failure(
+                segment["id"], tool_trace, error or "unknown error"
             )
             yield {"type": "message.failed", "error": error, "message": assistant}
             return

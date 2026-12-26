@@ -74,7 +74,7 @@ mcp_servers:
 
 Tools:
 
-- `talaria_send_message(text, notify_level="normal", openui_dsl=None)` → persists an assistant message, appends `chat.message` and WSS notification.
+- `talaria_send_message(text, notify_level="normal", openui_dsl=None)` → persists an assistant message, appends `chat.proactive` and WSS notification.
 - `talaria_publish_feed(title, summary="", content_md="", openui_dsl=None, source_tag="agent", priority="normal", notify_level="normal")` → persists a Feed card and `feed.created` event.
 
 All `/mcp` requests require `Authorization: Bearer <TALARIA_TOKEN>`.
