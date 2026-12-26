@@ -1,0 +1,147 @@
+from __future__ import annotations
+
+import asyncio
+import hmac
+import logging
+from contextlib import asynccontextmanager, suppress
+
+from fastapi import FastAPI
+from starlette.responses import JSONResponse
+
+from talaria_server.api import attachments as attachments_api
+from talaria_server.api import events as events_api
+from talaria_server.api import feed as feed_api
+from talaria_server.api import interactions as interactions_api
+from talaria_server.api import messages as messages_api
+from talaria_server.api import profile as profile_api
+from talaria_server.api import share as share_api
+from talaria_server.api import ws as ws_api
+from talaria_server.config import Settings
+from talaria_server.db import Database, Repository
+from talaria_server.events import EventBus
+from talaria_server.hermes import CommandService, HermesClient
+from talaria_server.mcp import create_mcp_server
+from talaria_server.services import Services
+
+logger = logging.getLogger("talaria.main")
+
+
+class McpBearerMiddleware:
+    """Pure ASGI auth guard for the MCP Streamable HTTP endpoint."""
+
+    def __init__(self, app, token: str):
+        self.app = app
+        self.token = token
+
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") == "http" and scope.get("path", "").rstrip("/") == "/mcp":
+            headers = {k.lower(): v for k, v in scope.get("headers", [])}
+            auth = headers.get(b"authorization", b"").decode("latin-1")
+            provided = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
+            if not provided or not hmac.compare_digest(provided, self.token):
+                response = JSONResponse(
+                    status_code=401,
+                    content={"detail": "Invalid or missing bearer token"},
+                    headers={"WWW-Authenticate": "Bearer"},
+                )
+                await response(scope, receive, send)
+                return
+        await self.app(scope, receive, send)
+
+
+def create_app(settings: Settings | None = None) -> FastAPI:
+    settings = settings or Settings.from_env()
+    services_ref: dict[str, Services] = {}
+
+    mcp = create_mcp_server(services_ref)
+    mcp_asgi = mcp.streamable_http_app(
+        streamable_http_path="/mcp",
+        stateless_http=True,
+        json_response=True,
+        host="0.0.0.0",
+    )
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        db = Database(settings.database_path)
+        await db.connect()
+        repo = Repository(db)
+        bus = EventBus()
+        hermes = HermesClient(settings)
+        commands = CommandService(settings, hermes_client=hermes)
+        services = Services(
+            settings,
+            repo,
+            bus,
+            hermes=hermes,
+            commands=commands,
+        )
+        services_ref["services"] = services
+        app.state.settings = settings
+        app.state.db = db
+        app.state.repo = repo
+        app.state.bus = bus
+        app.state.events = bus
+        app.state.hermes = hermes
+        app.state.commands = commands
+        app.state.services = services
+        app.state.mcp = mcp
+
+        mcp_started = asyncio.Event()
+        mcp_stop = asyncio.Event()
+        mcp_errors: list[BaseException] = []
+
+        async def run_mcp_lifespan() -> None:
+            try:
+                async with mcp_asgi.router.lifespan_context(mcp_asgi):
+                    mcp_started.set()
+                    await mcp_stop.wait()
+            except BaseException as exc:  # noqa: BLE001
+                if not mcp_started.is_set():
+                    mcp_errors.append(exc)
+                    mcp_started.set()
+                else:
+                    logger.error("MCP session manager crashed: %s", exc)
+
+        mcp_task = asyncio.create_task(run_mcp_lifespan())
+        await mcp_started.wait()
+        if mcp_errors:
+            mcp_stop.set()
+            with suppress(Exception):
+                await mcp_task
+            await db.close()
+            raise mcp_errors[0]
+        try:
+            yield
+        finally:
+            mcp_stop.set()
+            with suppress(Exception):
+                await mcp_task
+            await services.close()
+            await db.close()
+
+    app = FastAPI(title="Talaria Server", version="0.3.0", lifespan=lifespan)
+    app.state.settings = settings
+    app.router.routes.extend(mcp_asgi.routes)
+    app.add_middleware(McpBearerMiddleware, token=settings.talaria_token)
+
+    for router in (
+        messages_api.router,
+        interactions_api.router,
+        attachments_api.router,
+        share_api.router,
+        feed_api.router,
+        profile_api.router,
+        events_api.router,
+        ws_api.router,
+    ):
+        app.include_router(router)
+
+    @app.get("/health")
+    async def health() -> dict:
+        return {"status": "ok", "service": "talaria-server"}
+
+    return app
+
+
+app = create_app()

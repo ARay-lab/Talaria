@@ -1,0 +1,15 @@
+# Merge into ~/.hermes/config.yaml
+# Talaria must already be running and its token must match the server.
+mcp_servers:
+  talaria:
+    url: "http://127.0.0.1:8765/mcp"
+    headers:
+      Authorization: "Bearer ${TALARIA_TOKEN}"
+    timeout: 120
+    connect_timeout: 15
+    tools:
+      resources: false
+      prompts: false
+      include:
+        - talaria_send_message
+        - talaria_publish_feed

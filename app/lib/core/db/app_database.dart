@@ -1,0 +1,189 @@
+﻿import 'dart:convert';
+
+import 'package:drift/drift.dart';
+import 'package:drift_flutter/drift_flutter.dart';
+
+import '../models.dart';
+
+part 'app_database.g.dart';
+
+class CachedMessages extends Table {
+  IntColumn get id => integer()();
+  IntColumn get segmentId => integer()();
+  TextColumn get role => text()();
+  TextColumn get contentMd => text()();
+  TextColumn get openuiDsl => text().nullable()();
+  TextColumn get toolTraceJson => text().withDefault(const Constant('[]'))();
+  TextColumn get quoteRefJson => text().nullable()();
+  TextColumn get attachmentsJson => text().withDefault(const Constant('[]'))();
+  TextColumn get sourceType => text().withDefault(const Constant('user'))();
+  TextColumn get createdAt => text()();
+  @override
+  Set<Column> get primaryKey => {id};
+}
+
+class CachedFeeds extends Table {
+  IntColumn get id => integer()();
+  TextColumn get title => text()();
+  TextColumn get summary => text().withDefault(const Constant(''))();
+  TextColumn get contentMd => text().withDefault(const Constant(''))();
+  TextColumn get openuiDsl => text().nullable()();
+  TextColumn get sourceTag => text().withDefault(const Constant('agent'))();
+  TextColumn get priority => text().withDefault(const Constant('normal'))();
+  BoolColumn get isRead => boolean().withDefault(const Constant(false))();
+  BoolColumn get isStarred => boolean().withDefault(const Constant(false))();
+  BoolColumn get isArchived => boolean().withDefault(const Constant(false))();
+  TextColumn get createdAt => text().withDefault(const Constant(''))();
+  TextColumn get updatedAt => text().withDefault(const Constant(''))();
+  @override
+  Set<Column> get primaryKey => {id};
+}
+
+class CachedMeta extends Table {
+  TextColumn get key => text()();
+  TextColumn get value => text()();
+  @override
+  Set<Column> get primaryKey => {key};
+}
+
+@DriftDatabase(tables: [CachedMessages, CachedFeeds, CachedMeta])
+class AppDatabase extends _$AppDatabase {
+  AppDatabase([QueryExecutor? executor]) : super(executor ?? driftDatabase(name: 'talaria_cache'));
+
+  @override
+  int get schemaVersion => 1;
+
+  Future<void> cacheMessages(List<Message> messages) async {
+    final db = this;
+    await db.batch((batch) {
+      batch.insertAllOnConflictUpdate(
+        db.cachedMessages,
+        messages
+            .where((m) => m.id > 0)
+            .map(
+              (m) => CachedMessagesCompanion.insert(
+                id: Value(m.id),
+                segmentId: m.segmentId,
+                role: m.role,
+                contentMd: m.contentMd,
+                openuiDsl: Value(m.openuiDsl),
+                toolTraceJson: Value(_encodeTools(m)),
+                quoteRefJson: Value(m.quoteRef == null ? null : _jsonEncode(m.quoteRef!)),
+                attachmentsJson: Value(_jsonEncode(m.attachments.map((a) => {
+                      'id': a.id,
+                      'filename': a.filename,
+                      'mime_type': a.mimeType,
+                      'size': a.size,
+                      'kind': a.kind,
+                      'url': a.url,
+                    }).toList())),
+                sourceType: Value(m.sourceType),
+                createdAt: m.createdAt,
+              ),
+            )
+            .toList(),
+      );
+    });
+  }
+
+  Future<List<Message>> readCachedMessages({int limit = 300}) async {
+    final query = select(cachedMessages)..orderBy([(t) => OrderingTerm.desc(t.id)])..limit(limit);
+    final rows = await query.get();
+    final reversed = rows.reversed.toList();
+    return reversed.map((r) {
+      Message base = Message.fromJson({
+        'id': r.id,
+        'segment_id': r.segmentId,
+        'role': r.role,
+        'content_md': r.contentMd,
+        'openui_dsl': r.openuiDsl,
+        'tool_trace': _decodeJson(r.toolTraceJson, const []),
+        'quote_ref': r.quoteRefJson == null ? null : _decodeJson(r.quoteRefJson!, null),
+        'attachments': _decodeJson(r.attachmentsJson, const []),
+        'source_type': r.sourceType,
+        'created_at': r.createdAt,
+      });
+      return base;
+    }).toList();
+  }
+
+  Future<void> cacheFeed(List<FeedItem> items, {int? unreadCount}) async {
+    final db = this;
+    await db.batch((batch) {
+      batch.insertAllOnConflictUpdate(
+        db.cachedFeeds,
+        items
+            .map(
+              (f) => CachedFeedsCompanion.insert(
+                id: Value(f.id),
+                title: f.title,
+                summary: Value(f.summary),
+                contentMd: Value(f.contentMd),
+                openuiDsl: Value(f.openuiDsl),
+                sourceTag: Value(f.sourceTag),
+                priority: Value(f.priority),
+                isRead: Value(f.isRead),
+                isStarred: Value(f.isStarred),
+                isArchived: Value(f.isArchived),
+                createdAt: Value(f.createdAt),
+                updatedAt: Value(f.updatedAt),
+              ),
+            )
+            .toList(),
+      );
+    });
+    if (unreadCount != null) {
+      await setMeta('unread_feed_count', '$unreadCount');
+    }
+  }
+
+  Future<List<FeedItem>> readCachedFeed({bool includeArchived = false}) async {
+    final query = select(cachedFeeds)..orderBy([(t) => OrderingTerm.desc(t.id)]);
+    if (!includeArchived) {
+      query.where((t) => t.isArchived.equals(false));
+    }
+    final rows = await query.get();
+    return rows
+        .map((r) => FeedItem(
+              id: r.id,
+              title: r.title,
+              summary: r.summary,
+              contentMd: r.contentMd,
+              openuiDsl: r.openuiDsl,
+              sourceTag: r.sourceTag,
+              priority: r.priority,
+              isRead: r.isRead,
+              isStarred: r.isStarred,
+              isArchived: r.isArchived,
+              createdAt: r.createdAt,
+              updatedAt: r.updatedAt,
+            ))
+        .toList();
+  }
+
+  Future<int> readCachedUnreadCount() async {
+    final raw = await getMeta('unread_feed_count');
+    return int.tryParse(raw ?? '') ?? 0;
+  }
+
+  Future<void> setMeta(String key, String value) async {
+    await into(cachedMeta).insertOnConflictUpdate(CachedMetaCompanion.insert(key: key, value: value));
+  }
+
+  Future<String?> getMeta(String key) async {
+    final row = await (select(cachedMeta)..where((t) => t.key.equals(key))).getSingleOrNull();
+    return row?.value;
+  }
+}
+
+String _jsonEncode(Object? value) => const JsonCodec().encode(value);
+Object? _decodeJson(String raw, Object? fallback) {
+  try {
+    return const JsonCodec().decode(raw);
+  } catch (_) {
+    return fallback;
+  }
+}
+
+String _encodeTools(Message m) => _jsonEncode(m.toolTrace.map((t) => t.toJson()).toList());
+

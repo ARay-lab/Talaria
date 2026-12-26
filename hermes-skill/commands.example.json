@@ -1,0 +1,13 @@
+{
+  "commands": [
+    {"name": "new", "description": "开启新对话段落（保留长期记忆）", "args": "", "source": "hermes"},
+    {"name": "compact", "description": "压缩当前上下文", "args": "[focus]", "source": "hermes"},
+    {"name": "model", "description": "查看或切换模型", "args": "[model]", "source": "hermes"},
+    {"name": "status", "description": "查看 Hermes 运行状态", "args": "", "source": "hermes"},
+    {"name": "help", "description": "列出全部可用指令", "args": "[command]", "source": "hermes"},
+    {"name": "skills", "description": "查看已安装技能", "args": "[name]", "source": "hermes"},
+    {"name": "memory", "description": "查看或管理长期记忆", "args": "[query]", "source": "hermes"},
+    {"name": "cron", "description": "管理定时任务", "args": "[list|add|run]", "source": "hermes"},
+    {"name": "daily-brief", "description": "生成每日简报并发布到 Talaria Feed", "args": "[topic]", "source": "plugin-example"}
+  ]
+}

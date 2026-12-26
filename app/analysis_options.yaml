@@ -1,0 +1,12 @@
+include: package:flutter_lints/flutter.yaml
+
+analyzer:
+  exclude:
+    - lib/core/db/app_database.g.dart
+    - build/**
+    - android/**
+  errors:
+    use_null_aware_elements: ignore
+    prefer_interpolation_to_compose_strings: ignore
+    unnecessary_underscores: ignore
+    prefer_if_null_operators: ignore

@@ -1,0 +1,416 @@
+from __future__ import annotations
+
+import json
+import uuid
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from typing import Any
+
+from .database import Database
+
+
+def utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+
+
+def _row_dict(row: Any) -> dict[str, Any]:
+    return dict(row) if row is not None else None
+
+
+def _json(value: Any, default: Any) -> str:
+    return json.dumps(value if value is not None else default, ensure_ascii=False)
+
+
+def _loads(raw: str | None, default: Any) -> Any:
+    if raw is None:
+        return default
+    try:
+        return json.loads(raw)
+    except (TypeError, ValueError):
+        return default
+
+
+@dataclass(slots=True)
+class Event:
+    event_id: int
+    type: str
+    payload: dict[str, Any]
+    notify: dict[str, Any] | None
+    created_at: str
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "event_id": self.event_id,
+            "type": self.type,
+            "notify": self.notify,
+            "payload": self.payload,
+            "created_at": self.created_at,
+        }
+
+
+class Repository:
+    def __init__(self, db: Database):
+        self.db = db
+
+    # ------------------------------------------------------------------ events
+    async def append_event(
+        self,
+        type: str,
+        payload: dict[str, Any] | None = None,
+        notify: dict[str, Any] | None = None,
+    ) -> Event:
+        created_at = utc_now()
+        payload = payload or {}
+        async with self.db.transaction() as conn:
+            cur = await conn.execute(
+                "INSERT INTO events(type, payload_json, notify_json, created_at) VALUES (?, ?, ?, ?)",
+                (
+                    type,
+                    _json(payload, {}),
+                    _json(notify, None) if notify is not None else None,
+                    created_at,
+                ),
+            )
+            event_id = int(cur.lastrowid)
+        return Event(event_id, type, payload, notify, created_at)
+
+    async def list_events(self, since: int = 0, limit: int = 500) -> list[Event]:
+        rows = await self.db.fetchall(
+            "SELECT event_id, type, payload_json, notify_json, created_at "
+            "FROM events WHERE event_id > ? ORDER BY event_id ASC LIMIT ?",
+            (since, limit),
+        )
+        return [
+            Event(
+                event_id=row["event_id"],
+                type=row["type"],
+                payload=_loads(row["payload_json"], {}),
+                notify=_loads(row["notify_json"], None),
+                created_at=row["created_at"],
+            )
+            for row in rows
+        ]
+
+    async def latest_event_id(self) -> int:
+        row = await self.db.fetchone("SELECT COALESCE(MAX(event_id), 0) AS id FROM events")
+        return int(row["id"]) if row else 0
+
+    # ----------------------------------------------------------------- segments
+    async def get_or_create_active_segment(self, title: str | None = None) -> dict[str, Any]:
+        now = utc_now()
+        async with self.db.transaction() as conn:
+            cur = await conn.execute(
+                "SELECT * FROM context_segments WHERE status = 'active' ORDER BY id DESC LIMIT 1"
+            )
+            row = await cur.fetchone()
+            if row is not None:
+                return dict(row)
+            external_id = uuid.uuid4().hex
+            cur = await conn.execute(
+                "INSERT INTO context_segments(external_id, title, status, created_at) "
+                "VALUES (?, ?, 'active', ?)",
+                (external_id, title, now),
+            )
+            seg_id = int(cur.lastrowid)
+            cur = await conn.execute("SELECT * FROM context_segments WHERE id = ?", (seg_id,))
+            return dict(await cur.fetchone())
+
+    async def create_segment(self, title: str | None = None) -> dict[str, Any]:
+        now = utc_now()
+        async with self.db.transaction() as conn:
+            await conn.execute(
+                "UPDATE context_segments SET status = 'closed' WHERE status = 'active'"
+            )
+            external_id = uuid.uuid4().hex
+            cur = await conn.execute(
+                "INSERT INTO context_segments(external_id, title, status, created_at) "
+                "VALUES (?, ?, 'active', ?)",
+                (external_id, title, now),
+            )
+            seg_id = int(cur.lastrowid)
+            cur = await conn.execute("SELECT * FROM context_segments WHERE id = ?", (seg_id,))
+            return dict(await cur.fetchone())
+
+    async def list_segments(self) -> list[dict[str, Any]]:
+        rows = await self.db.fetchall("SELECT * FROM context_segments ORDER BY id ASC")
+        return [dict(r) for r in rows]
+
+    # ----------------------------------------------------------------- messages
+    @staticmethod
+    def _decode_message(row: Any) -> dict[str, Any]:
+        data = dict(row)
+        data["tool_trace"] = _loads(data.pop("tool_trace_json", "[]"), [])
+        data["quote_ref"] = _loads(data.pop("quote_ref_json", None), None)
+        data["attachments"] = _loads(data.pop("attachments_json", "[]"), [])
+        return data
+
+    async def add_message(
+        self,
+        segment_id: int,
+        role: str,
+        content_md: str,
+        *,
+        openui_dsl: str | None = None,
+        tool_trace: list[dict[str, Any]] | None = None,
+        quote_ref: dict[str, Any] | None = None,
+        attachments: list[dict[str, Any]] | None = None,
+        source_type: str = "user",
+    ) -> dict[str, Any]:
+        now = utc_now()
+        async with self.db.transaction() as conn:
+            cur = await conn.execute(
+                "INSERT INTO messages(segment_id, role, content_md, openui_dsl, tool_trace_json, "
+                "quote_ref_json, attachments_json, source_type, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    segment_id,
+                    role,
+                    content_md,
+                    openui_dsl,
+                    _json(tool_trace, []),
+                    _json(quote_ref, None) if quote_ref is not None else None,
+                    _json(attachments, []),
+                    source_type,
+                    now,
+                ),
+            )
+            msg_id = int(cur.lastrowid)
+        msg = await self.get_message(msg_id)
+        assert msg is not None
+        return msg
+
+    async def get_message(self, message_id: int) -> dict[str, Any] | None:
+        row = await self.db.fetchone(
+            "SELECT m.*, s.external_id AS segment_external_id FROM messages m "
+            "JOIN context_segments s ON s.id = m.segment_id WHERE m.id = ?",
+            (message_id,),
+        )
+        return self._decode_message(row) if row else None
+
+    async def list_messages(
+        self, after_id: int | None = None, limit: int = 500
+    ) -> list[dict[str, Any]]:
+        limit = max(1, min(limit, 1000))
+        if after_id is not None:
+            rows = await self.db.fetchall(
+                "SELECT m.*, s.external_id AS segment_external_id FROM messages m "
+                "JOIN context_segments s ON s.id = m.segment_id "
+                "WHERE m.id > ? ORDER BY m.id ASC LIMIT ?",
+                (after_id, limit),
+            )
+        else:
+            rows = await self.db.fetchall(
+                "SELECT * FROM (SELECT m.*, s.external_id AS segment_external_id FROM messages m "
+                "JOIN context_segments s ON s.id = m.segment_id ORDER BY m.id DESC LIMIT ?) "
+                "ORDER BY id ASC",
+                (limit,),
+            )
+        return [self._decode_message(r) for r in rows]
+
+    # -------------------------------------------------------------- attachments
+    async def add_attachment(
+        self,
+        attachment_id: str,
+        filename: str,
+        mime_type: str,
+        size: int,
+        path: str,
+        kind: str,
+    ) -> dict[str, Any]:
+        now = utc_now()
+        async with self.db.transaction() as conn:
+            await conn.execute(
+                "INSERT INTO attachments(id, filename, mime_type, size, path, kind, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (attachment_id, filename, mime_type, size, path, kind, now),
+            )
+        item = await self.get_attachment(attachment_id)
+        assert item is not None
+        return item
+
+    async def get_attachment(self, attachment_id: str) -> dict[str, Any] | None:
+        row = await self.db.fetchone("SELECT * FROM attachments WHERE id = ?", (attachment_id,))
+        return dict(row) if row else None
+
+    # --------------------------------------------------------------------- feed
+    @staticmethod
+    def _decode_feed(row: Any) -> dict[str, Any]:
+        data = dict(row)
+        data["media"] = _loads(data.pop("media_json", "[]"), [])
+        for key in ("is_read", "is_starred", "is_archived"):
+            data[key] = bool(data[key])
+        return data
+
+    async def create_feed_item(
+        self,
+        title: str,
+        summary: str = "",
+        content_md: str = "",
+        openui_dsl: str | None = None,
+        media: list[dict[str, Any]] | None = None,
+        source_tag: str = "agent",
+        priority: str = "normal",
+    ) -> dict[str, Any]:
+        now = utc_now()
+        async with self.db.transaction() as conn:
+            cur = await conn.execute(
+                "INSERT INTO feed_items(title, summary, content_md, openui_dsl, media_json, "
+                "source_tag, priority, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    title,
+                    summary,
+                    content_md,
+                    openui_dsl,
+                    _json(media, []),
+                    source_tag,
+                    priority,
+                    now,
+                    now,
+                ),
+            )
+            item_id = int(cur.lastrowid)
+        item = await self.get_feed_item(item_id)
+        assert item is not None
+        return item
+
+    async def get_feed_item(self, item_id: int) -> dict[str, Any] | None:
+        row = await self.db.fetchone("SELECT * FROM feed_items WHERE id = ?", (item_id,))
+        return self._decode_feed(row) if row else None
+
+    async def list_feed(self, include_archived: bool = False) -> list[dict[str, Any]]:
+        where = "" if include_archived else "WHERE is_archived = 0 "
+        rows = await self.db.fetchall(
+            f"SELECT * FROM feed_items {where}ORDER BY created_at DESC, id DESC"
+        )
+        return [self._decode_feed(r) for r in rows]
+
+    async def unread_feed_count(self) -> int:
+        row = await self.db.fetchone(
+            "SELECT COUNT(*) AS n FROM feed_items WHERE is_read = 0 AND is_archived = 0"
+        )
+        return int(row["n"]) if row else 0
+
+    async def update_feed_item(self, item_id: int, changes: dict[str, Any]) -> dict[str, Any] | None:
+        allowed = {"is_read", "is_starred", "is_archived"}
+        fields = {k: int(bool(v)) for k, v in changes.items() if k in allowed and v is not None}
+        if not fields:
+            return await self.get_feed_item(item_id)
+        fields["updated_at"] = utc_now()
+        assignments = ", ".join(f"{k} = ?" for k in fields)
+        async with self.db.transaction() as conn:
+            cur = await conn.execute(f"UPDATE feed_items SET {assignments} WHERE id = ?", (*fields.values(), item_id))
+            if cur.rowcount == 0:
+                return None
+        return await self.get_feed_item(item_id)
+
+    # ------------------------------------------------------------- interactions
+    async def create_interaction(
+        self,
+        card_id: str,
+        message_id: int | None,
+        feed_item_id: int | None,
+        action_id: str | None,
+        payload: dict[str, Any],
+    ) -> dict[str, Any]:
+        now = utc_now()
+        async with self.db.transaction() as conn:
+            cur = await conn.execute(
+                "INSERT INTO interactions(card_id, message_id, feed_item_id, action_id, "
+                "payload_json, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                (card_id, message_id, feed_item_id, action_id, _json(payload, {}), now),
+            )
+            interaction_id = int(cur.lastrowid)
+        return {
+            "id": interaction_id,
+            "card_id": card_id,
+            "message_id": message_id,
+            "feed_item_id": feed_item_id,
+            "action_id": action_id,
+            "payload": payload,
+            "created_at": now,
+        }
+
+    # ------------------------------------------------------------------ profile
+    async def ensure_profile(
+        self, name: str = "Hermes", avatar_url: str | None = None
+    ) -> None:
+        async with self.db.transaction() as conn:
+            await conn.execute(
+                "INSERT OR IGNORE INTO profile(id, name, avatar_url, theme_mode, updated_at) "
+                "VALUES (1, ?, ?, 'system', ?)",
+                (name, avatar_url, utc_now()),
+            )
+
+    async def get_profile(self) -> dict[str, Any]:
+        row = await self.db.fetchone("SELECT * FROM profile WHERE id = 1")
+        if row is None:
+            now = utc_now()
+            async with self.db.transaction() as conn:
+                await conn.execute(
+                    "INSERT OR IGNORE INTO profile(id, name, avatar_url, theme_mode, updated_at) "
+                    "VALUES (1, 'Hermes', NULL, 'system', ?)",
+                    (now,),
+                )
+            row = await self.db.fetchone("SELECT * FROM profile WHERE id = 1")
+        return {
+            "assistant": {
+                "name": row["name"],
+                "avatar_url": row["avatar_url"],
+            },
+            "theme": {"mode": row["theme_mode"]},
+            "updated_at": row["updated_at"],
+        }
+
+    async def update_profile(
+        self,
+        *,
+        name: str | None = None,
+        avatar_url: str | None = None,
+        theme_mode: str | None = None,
+        avatar_provided: bool = False,
+    ) -> dict[str, Any]:
+        profile = await self.get_profile()
+        new_name = name if name is not None else profile["assistant"]["name"]
+        new_avatar = avatar_url if avatar_provided else profile["assistant"]["avatar_url"]
+        new_theme = theme_mode if theme_mode is not None else profile["theme"]["mode"]
+        async with self.db.transaction() as conn:
+            await conn.execute(
+                "UPDATE profile SET name = ?, avatar_url = ?, theme_mode = ?, updated_at = ? WHERE id = 1",
+                (new_name, new_avatar, new_theme, utc_now()),
+            )
+        return await self.get_profile()
+
+    # ------------------------------------------------------------------- spaces
+    async def get_or_create_space(self, name: str) -> dict[str, Any]:
+        row = await self.db.fetchone("SELECT * FROM spaces WHERE name = ?", (name,))
+        if row:
+            return dict(row)
+        now = utc_now()
+        async with self.db.transaction() as conn:
+            cur = await conn.execute(
+                "INSERT INTO spaces(name, type, created_at, updated_at) VALUES (?, 'openui', ?, ?)",
+                (name, now, now),
+            )
+            space_id = int(cur.lastrowid)
+        row = await self.db.fetchone("SELECT * FROM spaces WHERE id = ?", (space_id,))
+        return dict(row)
+
+    async def get_space(self, space_id: int) -> dict[str, Any] | None:
+        row = await self.db.fetchone("SELECT * FROM spaces WHERE id = ?", (space_id,))
+        return dict(row) if row else None
+
+    async def get_space_kv(self, space_id: int, key: str, default: Any = None) -> Any:
+        row = await self.db.fetchone(
+            "SELECT value_json FROM space_kv WHERE space_id = ? AND key = ?", (space_id, key)
+        )
+        return _loads(row["value_json"], default) if row else default
+
+    async def set_space_kv(self, space_id: int, key: str, value: Any) -> None:
+        now = utc_now()
+        async with self.db.transaction() as conn:
+            await conn.execute(
+                "INSERT INTO space_kv(space_id, key, value_json, updated_at) VALUES (?, ?, ?, ?) "
+                "ON CONFLICT(space_id, key) DO UPDATE SET value_json = excluded.value_json, "
+                "updated_at = excluded.updated_at",
+                (space_id, key, _json(value, None), now),
+            )
