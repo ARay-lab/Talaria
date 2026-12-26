@@ -197,3 +197,44 @@ async def test_disconnected_before_turn_starts_persists_terminal_error(app):
     assert not hermes.started.is_set()
     events = await app.state.repo.list_events(since=0)
     assert "chat.error" in [e.type for e in events]
+
+
+@pytest.mark.asyncio
+async def test_cancelled_during_terminal_persist_still_saves_assistant(app):
+    app.state.services.hermes = FakeHermes(
+        events=[HermesEvent(kind="completed", text="done", response_id="r1")]
+    )
+    repo = app.state.repo
+    original_add_message = repo.add_message
+    blocked = asyncio.Event()
+    release = asyncio.Event()
+    calls = 0
+
+    async def delayed_add_message(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            blocked.set()
+            await release.wait()
+        return await original_add_message(*args, **kwargs)
+
+    repo.add_message = delayed_add_message
+
+    async def consume():
+        async for _ in app.state.services.chat.stream_new_message("hello"):
+            pass
+
+    task = asyncio.create_task(consume())
+    await asyncio.wait_for(blocked.wait(), timeout=2)
+    task.cancel()
+    release.set()
+    with suppress(asyncio.CancelledError):
+        await task
+
+    msgs = await repo.list_messages()
+    assert [m["role"] for m in msgs] == ["user", "assistant"]
+    assert msgs[-1]["content_md"] == "done"
+    assert msgs[-1]["source_type"] == "agent"
+    events = await repo.list_events(since=0)
+    assert "chat.message" in [e.type for e in events]
+    assert not app.state.services.chat._active

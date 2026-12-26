@@ -7,7 +7,7 @@ import uuid
 from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, AsyncIterator
+from typing import Any, AsyncIterator, Awaitable
 
 from talaria_server.config import Settings
 from talaria_server.db import Event, Repository, utc_now
@@ -94,13 +94,6 @@ class ChatService:
         )
         turn_started = False
 
-        async def persist_early_abort() -> None:
-            await self._persist_turn_failure(
-                segment["id"],
-                [],
-                "Hermes 调用被中断（客户端连接已断开）",
-            )
-
         try:
             # The yield itself is inside the cancellation guard: a client that
             # disconnects right after message.user must still leave a terminal
@@ -111,12 +104,14 @@ class ChatService:
                 yield item
         except (asyncio.CancelledError, GeneratorExit) as exc:
             if not turn_started:
-                if isinstance(exc, GeneratorExit):
-                    await persist_early_abort()
-                else:
-                    persist_task = asyncio.create_task(persist_early_abort())
-                    with suppress(asyncio.CancelledError):
-                        await asyncio.shield(persist_task)
+                await self._finish_terminal_write(
+                    self._persist_turn_failure(
+                        segment["id"],
+                        [],
+                        "Hermes 调用被中断（客户端连接已断开）",
+                    ),
+                    exc,
+                )
             raise
         finally:
             # Closing/cancelling the outer SSE generator must propagate
@@ -141,6 +136,71 @@ class ChatService:
         await self.services.emit(
             "chat.error",
             {"message": assistant, "message_id": assistant["id"], "error": error},
+        )
+        return assistant
+
+    async def _finish_terminal_write(
+        self,
+        coro: Awaitable[Any],
+        interrupted: BaseException | None = None,
+    ) -> Any:
+        """Await a terminal DB write to completion even if the SSE task is cancelled.
+
+        A client disconnect during the final add_message/emit must not discard the
+        terminal assistant message: keep waiting on the shielded write, then
+        re-raise the original cancellation/GeneratorExit.
+        """
+        task = asyncio.create_task(coro)
+        pending = interrupted
+        while True:
+            try:
+                await asyncio.shield(task)
+                break
+            except (asyncio.CancelledError, GeneratorExit) as exc:
+                pending = pending or exc
+                if task.done():
+                    break
+        if pending is not None:
+            error = task.exception() if task.done() and not task.cancelled() else None
+            if error is not None:
+                raise error
+            raise pending
+        return task.result()
+
+    async def _persist_stopped_turn(
+        self,
+        segment_id: int,
+        content: str,
+        tool_trace: list[dict[str, Any]],
+    ) -> dict[str, Any]:
+        assistant = await self.repo.add_message(
+            segment_id,
+            "assistant",
+            content,
+            tool_trace=tool_trace,
+            source_type="system",
+        )
+        await self.services.emit(
+            "chat.stopped",
+            {"message": assistant, "message_id": assistant["id"]},
+        )
+        return assistant
+
+    async def _persist_completed_turn(
+        self,
+        segment_id: int,
+        content: str,
+        tool_trace: list[dict[str, Any]],
+    ) -> dict[str, Any]:
+        assistant = await self.repo.add_message(
+            segment_id,
+            "assistant",
+            content,
+            tool_trace=tool_trace,
+            source_type="agent",
+        )
+        await self.services.emit(
+            "chat.message", {"message": assistant, "message_id": assistant["id"]}
         )
         return assistant
 
@@ -329,53 +389,32 @@ class ChatService:
                 item["finished_at"] = utc_now()
 
         if cancelled_exc is not None:
-            if isinstance(cancelled_exc, GeneratorExit):
-                # aclose(): no task cancellation is pending, so persist inline.
-                await self._persist_turn_failure(segment["id"], tool_trace, error or "unknown error")
-            else:
-                # Task cancellation: shield the write so it completes in its own task.
-                persist_task = asyncio.create_task(
-                    self._persist_turn_failure(segment["id"], tool_trace, error or "unknown error")
-                )
-                with suppress(asyncio.CancelledError):
-                    await asyncio.shield(persist_task)
-            raise cancelled_exc
+            await self._finish_terminal_write(
+                self._persist_turn_failure(segment["id"], tool_trace, error or "unknown error"),
+                cancelled_exc,
+            )
+            return
 
         if stopped:
             partial = "".join(deltas)
             content = partial if partial else "已停止生成。"
-            assistant = await self.repo.add_message(
-                segment["id"],
-                "assistant",
-                content,
-                tool_trace=tool_trace,
-                source_type="system",
-            )
-            await self.services.emit(
-                "chat.stopped",
-                {"message": assistant, "message_id": assistant["id"]},
+            assistant = await self._finish_terminal_write(
+                self._persist_stopped_turn(segment["id"], content, tool_trace)
             )
             yield {"type": "message.cancelled", "message": assistant}
             return
 
         if terminal == "failed":
-            assistant = await self._persist_turn_failure(
-                segment["id"], tool_trace, error or "unknown error"
+            assistant = await self._finish_terminal_write(
+                self._persist_turn_failure(segment["id"], tool_trace, error or "unknown error")
             )
             yield {"type": "message.failed", "error": error, "message": assistant}
             return
 
         if final_text is None:
             final_text = "".join(deltas)
-        assistant = await self.repo.add_message(
-            segment["id"],
-            "assistant",
-            final_text,
-            tool_trace=tool_trace,
-            source_type="agent",
-        )
-        await self.services.emit(
-            "chat.message", {"message": assistant, "message_id": assistant["id"]}
+        assistant = await self._finish_terminal_write(
+            self._persist_completed_turn(segment["id"], final_text, tool_trace)
         )
         yield {
             "type": "message.completed",

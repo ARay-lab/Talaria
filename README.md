@@ -80,7 +80,7 @@ cd android
   阿里云 Maven 镜像（官方仓库保留兜底）；Pub 依赖使用 `PUB_HOSTED_URL` /
   `FLUTTER_STORAGE_BASE_URL`；本机另用 `~/.gradle/init.d` 私有镜像脚本为 Flutter
   内置 Gradle 构建分流（仓库外本机环境设置）。
-- 服务端：`pytest -q --timeout=25 --timeout-method=thread` **43 项全部通过**；
+- 服务端：`pytest -q --timeout=25 --timeout-method=thread` **44 项全部通过**；
   MCP `initialize`/`tools/list`/`tools/call` 冒烟通过；uvicorn 实跑冒烟通过
   （`/health` 200、无 Bearer 401、带 Bearer 200、匿名 WS 403、带 Bearer WS ping→pong）。
 - Flutter 客户端：`flutter analyze` 无问题；`flutter test` **23 项全部通过**
