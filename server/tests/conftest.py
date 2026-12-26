@@ -1,0 +1,74 @@
+import asyncio
+import json
+from pathlib import Path
+
+import httpx
+import pytest
+from httpx import ASGITransport
+
+from talaria_server.config import Settings
+from talaria_server.main import create_app
+
+
+@pytest.fixture
+def settings(tmp_path: Path) -> Settings:
+    return Settings(
+        talaria_token="test-token",
+        database_path=tmp_path / "talaria.db",
+        attachments_dir=tmp_path / "attachments",
+        hermes_base_url="http://hermes.test",
+        hermes_api_key="hermes-key",
+        hermes_model="hermes-agent",
+        hermes_session_key="talaria-test",
+        hermes_command_bridge_url=None,
+        commands_file=None,
+    )
+
+
+@pytest.fixture
+async def app(settings: Settings):
+    application = create_app(settings)
+    async with application.router.lifespan_context(application):
+        yield application
+
+
+@pytest.fixture
+async def client(app):
+    transport = ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as c:
+        yield c
+
+
+@pytest.fixture
+def auth_headers():
+    return {"Authorization": "Bearer test-token"}
+
+
+def parse_sse_text(body: str) -> list[dict]:
+    events = []
+    event_name = None
+    data_lines: list[str] = []
+    for line in body.splitlines():
+        if line == "":
+            if data_lines:
+                raw = "\n".join(data_lines)
+                try:
+                    data = json.loads(raw)
+                except json.JSONDecodeError:
+                    data = {"raw": raw}
+                events.append({"event": event_name, "data": data})
+            event_name = None
+            data_lines = []
+            continue
+        if line.startswith("event:"):
+            event_name = line[6:].strip()
+        elif line.startswith("data:"):
+            data_lines.append(line[5:].strip())
+    if data_lines:
+        raw = "\n".join(data_lines)
+        try:
+            data = json.loads(raw)
+        except json.JSONDecodeError:
+            data = {"raw": raw}
+        events.append({"event": event_name, "data": data})
+    return events
