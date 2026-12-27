@@ -1491,7 +1491,7 @@ void main() {
   });
 
   testWidgets(
-      'PR #42 P2: deferred auto-follow scrolls to reply tail on drag release without snapping back when scrolling up',
+      'PR #42 P2: deferred auto-follow schedules a frame on stationary drag release without snapping back when scrolling up',
       (tester) async {
     SharedPreferences.setMockInitialValues({
       'talaria.server_url': 'http://fake.test',
@@ -1514,20 +1514,19 @@ void main() {
       ),
     );
     final chat = container.read(chatControllerProvider.notifier);
-    chat.state = chat.state.copyWith(
-      messages: messages,
-      streaming: true,
-      streamingText: '正在流式生成中…',
-    );
+    chat.state = chat.state.copyWith(messages: messages);
 
     await tester.binding.setSurfaceSize(const Size(390, 800));
     addTearDown(() => tester.binding.setSurfaceSize(null));
 
+    // Disable overscroll stretch/glow animations so only ChatPage's own ensureVisualUpdate
+    // can schedule a frame on stationary pointer release.
     await tester.pumpWidget(
       UncontrolledProviderScope(
         container: container,
         child: MaterialApp(
           theme: TalariaTheme.light(),
+          scrollBehavior: const MaterialScrollBehavior().copyWith(overscroll: false),
           home: const Scaffold(body: ChatPage()),
         ),
       ),
@@ -1540,30 +1539,43 @@ void main() {
     await tester.pumpAndSettle();
     final initialMaxExtent = controller.position.maxScrollExtent;
     expect(controller.offset, closeTo(initialMaxExtent, 2.0));
+    expect(tester.binding.hasScheduledFrame, isFalse);
 
-    // Press and drag toward bottom (finger moves up, overscrolling at bottom) and keep holding.
+    // Press and drag toward bottom (finger moves up at bottom) and keep holding.
     final listCenter = tester.getCenter(listFinder);
     final gesture = await tester.startGesture(listCenter);
     await gesture.moveBy(const Offset(0, -40));
-    await tester.pump();
+    await tester.pumpAndSettle();
 
-    // Final streaming chunk arrives while user is still holding at bottom, growing the list > 200px.
+    // Final tall reply arrives while user is still holding at bottom, growing the list > 200px.
     final tallFinalReply = [
       ...List.generate(12, (i) => '补充的流式段落 #${i + 1}：足够把列表撑高超过 200 像素。'),
       '最终回复末尾标记',
     ].join('\n\n');
-    chat.state = chat.state.copyWith(streamingText: tallFinalReply);
-    await tester.pump();
-    await tester.pump();
-
-    expect(controller.position.maxScrollExtent, greaterThan(initialMaxExtent + 200));
-    // While still holding, the list must not jump underneath the user's finger.
-    expect(controller.offset, lessThan(controller.position.maxScrollExtent - 100));
-
-    // Releasing the finger without any further state update flushes the deferred scroll-to-bottom.
-    await gesture.up();
+    chat.state = chat.state.copyWith(
+      messages: [
+        ...messages,
+        Message(
+          id: 19,
+          segmentId: 1,
+          role: 'assistant',
+          contentMd: tallFinalReply,
+          sourceType: 'agent',
+        ),
+      ],
+    );
     await tester.pumpAndSettle();
 
+    // Layout has fully settled with no pending frame while the finger is still held down.
+    expect(tester.binding.hasScheduledFrame, isFalse);
+    expect(controller.position.maxScrollExtent, greaterThan(initialMaxExtent + 200));
+    expect(controller.offset, lessThan(controller.position.maxScrollExtent - 100));
+
+    // Stationary release with no further state updates must itself schedule a frame to flush scroll.
+    await gesture.up();
+    expect(tester.binding.hasScheduledFrame, isTrue);
+
+    await tester.pumpAndSettle();
     expect(controller.offset, closeTo(controller.position.maxScrollExtent, 2.0));
     final listRect = tester.getRect(listFinder);
     final tailFinder = find.textContaining('最终回复末尾标记', findRichText: true);

@@ -89,6 +89,7 @@ class _ChatPageState extends ConsumerState<ChatPage> with WidgetsBindingObserver
 
   void _scheduleMetricsSync() {
     WidgetsBinding.instance.addPostFrameCallback((_) => _updateScrollVisibility());
+    WidgetsBinding.instance.ensureVisualUpdate();
   }
 
   void _clearPendingScroll() {
@@ -414,6 +415,7 @@ class _ChatPageState extends ConsumerState<ChatPage> with WidgetsBindingObserver
           }
         }
       });
+      WidgetsBinding.instance.ensureVisualUpdate();
     }
   }
 
@@ -432,6 +434,7 @@ class _ChatPageState extends ConsumerState<ChatPage> with WidgetsBindingObserver
       if ((_scrollController.offset - target).abs() < (animate ? 4.0 : 1.0)) return;
       _scrollToBottom(animate: animate);
     });
+    WidgetsBinding.instance.ensureVisualUpdate();
   }
 
   bool _shouldShowTimestamp(List<Message> messages, int index) {
