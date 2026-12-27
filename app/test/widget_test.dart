@@ -26,7 +26,7 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
-    await tester.tap(find.byIcon(Icons.menu_rounded));
+    await tester.tap(find.byTooltip('打开导航'));
     await tester.pumpAndSettle();
     await tester.ensureVisible(find.text('设置').last);
     await tester.tap(find.text('设置').last);
@@ -53,7 +53,7 @@ void main() {
     expect(find.text('发消息给 Hermes…'), findsNothing);
     expect(find.text('先配置服务器，再开始对话'), findsOneWidget);
 
-    await tester.tap(find.byIcon(Icons.menu_rounded));
+    await tester.tap(find.byTooltip('打开导航'));
     await tester.pumpAndSettle();
     expect(find.text('对话'), findsOneWidget);
     expect(find.text('动态'), findsOneWidget);
@@ -72,7 +72,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('后台保活与原生通知'), findsOneWidget);
 
-    await tester.tap(find.byIcon(Icons.menu_rounded));
+    await tester.tap(find.byTooltip('打开导航'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('动态').last);
     await tester.pumpAndSettle();

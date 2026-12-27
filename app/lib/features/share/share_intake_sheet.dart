@@ -4,9 +4,11 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 
+import '../../core/brand.dart';
 import '../../core/config.dart';
 import '../../core/native_bridge.dart';
 import '../../core/providers.dart';
+import '../../core/theme.dart';
 
 class ShareIntakeSheet extends ConsumerStatefulWidget {
   const ShareIntakeSheet({super.key, required this.content});
@@ -20,7 +22,8 @@ class ShareIntakeSheet extends ConsumerStatefulWidget {
 class _ShareIntakeSheetState extends ConsumerState<ShareIntakeSheet> {
   static int _seq = 0;
   final _note = TextEditingController();
-  bool _busy = false;
+  String? _sendingTarget;
+  bool get _busy => _sendingTarget != null;
   late String _requestId = _newRequestId();
   String? _lastTarget;
   final _uploaded = <String, String>{};
@@ -42,7 +45,7 @@ class _ShareIntakeSheetState extends ConsumerState<ShareIntakeSheet> {
       return;
     }
     setState(() {
-      _busy = true;
+      _sendingTarget = target;
       _error = null;
     });
     try {
@@ -81,7 +84,7 @@ class _ShareIntakeSheetState extends ConsumerState<ShareIntakeSheet> {
     } catch (e) {
       if (mounted) {
         setState(() {
-          _busy = false;
+          _sendingTarget = null;
           _error = '发送失败：$e';
         });
       }
@@ -90,9 +93,11 @@ class _ShareIntakeSheetState extends ConsumerState<ShareIntakeSheet> {
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
+    final palette = context.talaria;
+    final textTheme = Theme.of(context).textTheme;
     final configured = ref.watch(configProvider).isConfigured;
     final content = widget.content;
+
     return Padding(
       padding: EdgeInsets.fromLTRB(
         20,
@@ -107,18 +112,33 @@ class _ShareIntakeSheetState extends ConsumerState<ShareIntakeSheet> {
           children: [
             Row(
               children: [
-                Icon(Icons.ios_share_rounded, color: scheme.primary),
-                const SizedBox(width: 8),
-                Text('分享给 Hermes', style: Theme.of(context).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700)),
+                const TalariaAppBadge(size: 34, elevated: false),
+                const SizedBox(width: 11),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text('分享给 Hermes', style: textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700)),
+                      Text(
+                        '选择要送达的位置',
+                        style: textTheme.labelSmall?.copyWith(color: palette.textSubtle),
+                      ),
+                    ],
+                  ),
+                ),
+                IconButton(
+                  tooltip: '取消',
+                  onPressed: _busy ? null : () => Navigator.of(context).pop(),
+                  icon: Icon(Icons.close_rounded, color: palette.textSubtle, size: 20),
+                ),
               ],
             ),
-            const SizedBox(height: 12),
+            const SizedBox(height: 14),
             Container(
-              padding: const EdgeInsets.all(14),
+              padding: const EdgeInsets.all(15),
               decoration: BoxDecoration(
-                color: scheme.surfaceContainerLow,
-                borderRadius: BorderRadius.circular(16),
-                border: Border.all(color: scheme.outlineVariant),
+                color: palette.surfaceSoft,
+                borderRadius: BorderRadius.circular(20),
               ),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -127,14 +147,29 @@ class _ShareIntakeSheetState extends ConsumerState<ShareIntakeSheet> {
                   if (content.subject.trim().isNotEmpty)
                     Padding(
                       padding: const EdgeInsets.only(bottom: 6),
-                      child: Text(content.subject.trim(), maxLines: 2, overflow: TextOverflow.ellipsis, style: Theme.of(context).textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w700)),
+                      child: Text(
+                        content.subject.trim(),
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w700),
+                      ),
                     ),
                   if (content.text.trim().isNotEmpty)
-                    Text(content.text.trim(), maxLines: 5, overflow: TextOverflow.ellipsis, style: Theme.of(context).textTheme.bodyMedium?.copyWith(height: 1.4)),
+                    Text(
+                      content.text.trim(),
+                      maxLines: 5,
+                      overflow: TextOverflow.ellipsis,
+                      style: textTheme.bodyMedium?.copyWith(height: 1.45),
+                    ),
                   if (content.url.trim().isNotEmpty)
                     Padding(
                       padding: const EdgeInsets.only(top: 6),
-                      child: Text(content.url.trim(), maxLines: 2, overflow: TextOverflow.ellipsis, style: Theme.of(context).textTheme.bodySmall?.copyWith(color: scheme.primary)),
+                      child: Text(
+                        content.url.trim(),
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: textTheme.bodySmall?.copyWith(color: palette.accent),
+                      ),
                     ),
                   if (content.filePaths.isNotEmpty)
                     Padding(
@@ -145,7 +180,10 @@ class _ShareIntakeSheetState extends ConsumerState<ShareIntakeSheet> {
                         children: [
                           for (final path in content.filePaths)
                             Chip(
-                              avatar: const Icon(Icons.attach_file_rounded, size: 15),
+                              backgroundColor: palette.elevated,
+                              side: BorderSide.none,
+                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(999)),
+                              avatar: Icon(Icons.attach_file_rounded, size: 15, color: palette.accent),
                               label: Text(p.basename(path), overflow: TextOverflow.ellipsis),
                               visualDensity: VisualDensity.compact,
                             ),
@@ -168,42 +206,68 @@ class _ShareIntakeSheetState extends ConsumerState<ShareIntakeSheet> {
             ),
             if (_error != null) ...[
               const SizedBox(height: 10),
-              Text(_error!, style: Theme.of(context).textTheme.bodySmall?.copyWith(color: scheme.error)),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                decoration: BoxDecoration(
+                  color: palette.dangerSoft,
+                  borderRadius: BorderRadius.circular(14),
+                ),
+                child: Text(
+                  _error!,
+                  style: textTheme.bodySmall?.copyWith(color: palette.danger),
+                ),
+              ),
             ],
             if (!configured) ...[
-              const SizedBox(height: 10),
+              const SizedBox(height: 12),
               FilledButton.tonalIcon(
                 onPressed: _busy ? null : () => Navigator.of(context).pop('settings'),
-                icon: const Icon(Icons.settings_rounded, size: 17),
+                icon: const Icon(Icons.tune_rounded, size: 17),
                 label: const Text('去设置服务器'),
               ),
             ],
-            const SizedBox(height: 14),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              alignment: WrapAlignment.end,
+            const SizedBox(height: 16),
+            FilledButton.icon(
+              onPressed: _busy || !configured ? null : () => _send('chat'),
+              style: FilledButton.styleFrom(
+                padding: const EdgeInsets.symmetric(vertical: 14),
+              ),
+              icon: _sendingTarget == 'chat'
+                  ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
+                  : const Icon(Icons.send_rounded, size: 17),
+              label: const Text('发给助手'),
+            ),
+            const SizedBox(height: 10),
+            Row(
               children: [
-                TextButton(
-                  onPressed: _busy ? null : () => Navigator.of(context).pop(),
-                  child: const Text('取消'),
+                Expanded(
+                  child: FilledButton.tonalIcon(
+                    style: FilledButton.styleFrom(
+                      backgroundColor: palette.surfaceSoft,
+                      foregroundColor: palette.textPrimary,
+                      padding: const EdgeInsets.symmetric(vertical: 12),
+                    ),
+                    onPressed: _busy || !configured ? null : () => _send('feed'),
+                    icon: _sendingTarget == 'feed'
+                        ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
+                        : const Icon(Icons.dynamic_feed_outlined, size: 17),
+                    label: const Text('存为动态'),
+                  ),
                 ),
-                OutlinedButton.icon(
-                  onPressed: _busy || !configured ? null : () => _send('space'),
-                  icon: const Icon(Icons.folder_outlined, size: 17),
-                  label: const Text('存入空间'),
-                ),
-                OutlinedButton.icon(
-                  onPressed: _busy || !configured ? null : () => _send('feed'),
-                  icon: const Icon(Icons.dynamic_feed_outlined, size: 17),
-                  label: const Text('存为动态'),
-                ),
-                FilledButton.icon(
-                  onPressed: _busy || !configured ? null : () => _send('chat'),
-                  icon: _busy
-                      ? const SizedBox(width: 15, height: 15, child: CircularProgressIndicator(strokeWidth: 2))
-                      : const Icon(Icons.send_rounded, size: 17),
-                  label: const Text('发给助手'),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: FilledButton.tonalIcon(
+                    style: FilledButton.styleFrom(
+                      backgroundColor: palette.surfaceSoft,
+                      foregroundColor: palette.textPrimary,
+                      padding: const EdgeInsets.symmetric(vertical: 12),
+                    ),
+                    onPressed: _busy || !configured ? null : () => _send('space'),
+                    icon: _sendingTarget == 'space'
+                        ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
+                        : const Icon(Icons.folder_outlined, size: 17),
+                    label: const Text('存入空间'),
+                  ),
                 ),
               ],
             ),

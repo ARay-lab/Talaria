@@ -62,7 +62,11 @@ root = Card([Title("HomeLab"), Metric("CPU", "38%", "正常"), LinkCard("监控�
     expect(calls.first.$1, 'submit');
     expect(calls.first.$2['choices']['decision'], ['now']);
     expect(
-      tester.widget<FilterChip>(find.ancestor(of: find.text('立即重启'), matching: find.byType(FilterChip))).selected,
+      tester
+          .widget<OpenUIChoiceRow>(
+            find.ancestor(of: find.text('立即重启'), matching: find.byType(OpenUIChoiceRow)),
+          )
+          .selected,
       isTrue,
     );
   });
@@ -73,12 +77,12 @@ root = Card([Title("HomeLab"), Metric("CPU", "38%", "正常"), LinkCard("监控�
     await tester.pumpWidget(harness(dsl, (id, payload) async {
       calls.add((id, payload));
     }));
-    await tester.tap(find.ancestor(of: find.text('A'), matching: find.byType(FilterChip)));
+    await tester.tap(find.ancestor(of: find.text('A'), matching: find.byType(OpenUIChoiceRow)));
     await tester.pumpAndSettle();
-    await tester.tap(find.ancestor(of: find.text('B'), matching: find.byType(FilterChip)));
+    await tester.tap(find.ancestor(of: find.text('B'), matching: find.byType(OpenUIChoiceRow)));
     await tester.pumpAndSettle();
     expect(calls, isEmpty);
-    await tester.tap(find.ancestor(of: find.text('A'), matching: find.byType(FilterChip)));
+    await tester.tap(find.ancestor(of: find.text('A'), matching: find.byType(OpenUIChoiceRow)));
     await tester.pumpAndSettle();
     expect(calls, isEmpty);
     await tester.tap(find.text('提交'));
