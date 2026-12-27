@@ -341,30 +341,36 @@ class FeedCard extends ConsumerWidget {
           children: [
             Row(
               children: [
-                if (unread) ...[
-                  StatusDot(
-                    color: isImportant ? p.warning : p.accent,
-                    size: 7,
-                    useBrandGradient: !isImportant,
-                  ),
-                  const SizedBox(width: 7),
-                ],
-                Flexible(
-                  child: Text(
-                    isImportant ? '重要 · $sourceLabel' : sourceLabel,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: textTheme.labelSmall?.copyWith(
-                      color: isImportant ? p.warning : p.accent,
-                      fontWeight: FontWeight.w700,
-                    ),
+                Expanded(
+                  child: Row(
+                    children: [
+                      if (unread) ...[
+                        StatusDot(
+                          color: isImportant ? p.warning : p.accent,
+                          size: 7,
+                          useBrandGradient: !isImportant,
+                        ),
+                        const SizedBox(width: 7),
+                      ],
+                      Flexible(
+                        child: Text(
+                          isImportant ? '重要 · $sourceLabel' : sourceLabel,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: textTheme.labelSmall?.copyWith(
+                            color: isImportant ? p.warning : p.accent,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                      if (item.isStarred) ...[
+                        const SizedBox(width: 6),
+                        Icon(Icons.star_rounded, size: 14, color: p.warning),
+                      ],
+                    ],
                   ),
                 ),
-                if (item.isStarred) ...[
-                  const SizedBox(width: 6),
-                  Icon(Icons.star_rounded, size: 14, color: p.warning),
-                ],
-                const Spacer(),
+                const SizedBox(width: 8),
                 Text(
                   _timeLabel(),
                   style: textTheme.labelSmall?.copyWith(

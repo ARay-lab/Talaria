@@ -214,28 +214,28 @@ class _SettingsMenuCard extends StatelessWidget {
                     children: [
                       Icon(items[i].icon, size: 21, color: p.textPrimary),
                       const SizedBox(width: 15),
-                      Expanded(
-                        child: Text(
-                          items[i].title,
-                          style: textTheme.bodyMedium?.copyWith(
-                            color: p.textPrimary,
-                            fontWeight: FontWeight.w600,
-                          ),
+                      Text(
+                        items[i].title,
+                        style: textTheme.bodyMedium?.copyWith(
+                          color: p.textPrimary,
+                          fontWeight: FontWeight.w600,
                         ),
                       ),
-                      if (items[i].value != null && items[i].value!.isNotEmpty)
-                        Flexible(
-                          child: Padding(
-                            padding: const EdgeInsets.only(right: 6),
-                            child: Text(
-                              items[i].value!,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              textAlign: TextAlign.right,
-                              style: textTheme.bodySmall?.copyWith(color: p.textSubtle),
-                            ),
-                          ),
-                        ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: items[i].value != null && items[i].value!.isNotEmpty
+                            ? Padding(
+                                padding: const EdgeInsets.only(right: 4),
+                                child: Text(
+                                  items[i].value!,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  textAlign: TextAlign.right,
+                                  style: textTheme.bodySmall?.copyWith(color: p.textSubtle),
+                                ),
+                              )
+                            : const SizedBox.shrink(),
+                      ),
                       Icon(Icons.chevron_right_rounded, size: 20, color: p.textSubtle),
                     ],
                   ),
