@@ -86,9 +86,58 @@ class DraftNotifier extends Notifier<String> {
 
 final draftProvider = NotifierProvider<DraftNotifier, String>(DraftNotifier.new);
 
+class FocusMessageRequest {
+  const FocusMessageRequest({required this.messageId, required this.nonce});
+
+  final int messageId;
+  final int nonce;
+}
+
+class FocusMessageNotifier extends Notifier<FocusMessageRequest?> {
+  int _nonce = 0;
+
+  @override
+  FocusMessageRequest? build() => null;
+
+  void focus(int messageId) {
+    if (messageId <= 0) return;
+    state = FocusMessageRequest(messageId: messageId, nonce: ++_nonce);
+  }
+
+  void clear() => state = null;
+}
+
+final focusMessageProvider =
+    NotifierProvider<FocusMessageNotifier, FocusMessageRequest?>(FocusMessageNotifier.new);
+
+class SelectingMessageNotifier extends Notifier<int?> {
+  @override
+  int? build() => null;
+
+  void select(int? messageId) => state = messageId;
+  void clear() => state = null;
+}
+
+final selectingMessageIdProvider =
+    NotifierProvider<SelectingMessageNotifier, int?>(SelectingMessageNotifier.new);
+
+enum FeedFilter { all, unread, starred }
+
+class FeedFilterNotifier extends Notifier<FeedFilter> {
+  @override
+  FeedFilter build() => FeedFilter.all;
+
+  void set(FeedFilter filter) => state = filter;
+  void reset() => state = FeedFilter.all;
+}
+
+final feedFilterProvider = NotifierProvider<FeedFilterNotifier, FeedFilter>(FeedFilterNotifier.new);
+
 class ChatState {
   const ChatState({
+    this.generation = 0,
     this.messages = const [],
+    this.queuedMessages = const {},
     this.loading = false,
     this.streaming = false,
     this.turns = const [],
@@ -104,7 +153,9 @@ class ChatState {
     this.error,
   });
 
+  final int generation;
   final List<Message> messages;
+  final Map<int, Message> queuedMessages;
   final bool loading;
   final bool streaming;
   final List<int> turns;
@@ -121,8 +172,12 @@ class ChatState {
 
   bool get isEmpty => messages.isEmpty && !streaming;
 
+  List<int> get queuedTurnIds => turns.length > 1 ? turns.sublist(1) : const [];
+
   ChatState copyWith({
+    int? generation,
     List<Message>? messages,
+    Map<int, Message>? queuedMessages,
     bool? loading,
     bool? streaming,
     List<int>? turns,
@@ -139,7 +194,9 @@ class ChatState {
     bool clearError = false,
   }) {
     return ChatState(
+      generation: generation ?? this.generation,
       messages: messages ?? this.messages,
+      queuedMessages: queuedMessages ?? this.queuedMessages,
       loading: loading ?? this.loading,
       streaming: streaming ?? this.streaming,
       turns: turns ?? this.turns,
@@ -165,6 +222,7 @@ class ChatController extends Notifier<ChatState> {
   int _generation = 0;
   int _watch = 0;
   final _ended = <int>{};
+  final _cancelledQueued = <int>{};
   final _acceptedRequests = <String, int>{};
   Future<void>? _refresh;
   bool _current(int gen) => ref.mounted && gen == _generation;
@@ -178,8 +236,11 @@ class ChatController extends Notifier<ChatState> {
     _watch++;
     _refresh = null;
     _ended.clear();
+    _cancelledQueued.clear();
     _acceptedRequests.clear();
-    state = const ChatState();
+    ref.read(selectingMessageIdProvider.notifier).clear();
+    ref.read(focusMessageProvider.notifier).clear();
+    state = ChatState(generation: _generation);
     await initialize();
   }
 
@@ -223,11 +284,31 @@ class ChatController extends Notifier<ChatState> {
     try {
       final messages = await api.getMessages();
       if (!_current(gen)) return;
+      final pendingIds = [
+        for (final t in api.pending)
+          if (t['turn_id'] is int) t['turn_id'] as int,
+      ]..sort();
+      final pendingSet = pendingIds.toSet();
+      final queuedIds = pendingIds.length > 1 ? pendingIds.skip(1).toSet() : const <int>{};
+      final previousActive = state.turns.firstOrNull;
+      final staleTurns = state.turns.where((t) => !pendingSet.contains(t)).toList();
+      for (final stale in staleTurns) {
+        _ended.add(stale);
+      }
+      final reconciledTurns = state.turns.where(pendingSet.contains).toList();
       final merged = {
         for (final m in [...state.messages, ...messages]) m.id: m,
       };
+      final nextQueued = <int, Message>{};
+      for (final qid in queuedIds) {
+        final msg = merged.remove(qid) ?? state.queuedMessages[qid];
+        if (msg != null) nextQueued[qid] = msg;
+      }
       state = state.copyWith(
         messages: _sorted(merged.values.toList()),
+        queuedMessages: nextQueued,
+        turns: reconciledTurns,
+        streaming: reconciledTurns.isNotEmpty && state.streaming,
         loading: false,
         cards: {...state.cards, ...api.submitted},
         supportsTurns: api.turns,
@@ -235,6 +316,9 @@ class ChatController extends Notifier<ChatState> {
       );
       for (final turn in api.pending) {
         accept(turn);
+      }
+      if (previousActive != null && previousActive != state.turns.firstOrNull) {
+        _subscribe();
       }
       unawaited(_cacheMessages(messages));
     } catch (e) {
@@ -303,30 +387,102 @@ class ChatController extends Notifier<ChatState> {
     final data = envelope['payload'];
     if (data is! Map<String, dynamic>) return;
     final turnId = data['turn_id'] is int ? data['turn_id'] as int : null;
-    _add(data['message'], replyToTurnId: turnId);
-    if (turnId != null) accept(data);
+    if (turnId != null) {
+      accept(data);
+    } else {
+      _add(data['message']);
+    }
+  }
+
+  Message? _parseMessage(dynamic raw, {int? replyToTurnId}) {
+    if (raw is! Map) return null;
+    final map = raw.cast<String, dynamic>();
+    final msgId = map['id'];
+    final attachReply = replyToTurnId != null &&
+        map['reply_to_turn_id'] == null &&
+        map['role'] != 'user' &&
+        msgId is int &&
+        msgId != replyToTurnId;
+    return Message.fromJson(
+      attachReply ? {...map, 'reply_to_turn_id': replyToTurnId} : map,
+    );
+  }
+
+  void _storeQueuedMessage(int turnId, Message msg) {
+    if (msg.id <= 0) return;
+    final nextQueued = {...state.queuedMessages, turnId: msg};
+    final filtered = state.messages.any((m) => m.id == msg.id)
+        ? state.messages.where((m) => m.id != msg.id).toList()
+        : state.messages;
+    state = state.copyWith(messages: filtered, queuedMessages: nextQueued);
   }
 
   void accept(Map<String, dynamic> data) {
     final id = data['turn_id'];
     final turnId = id is int ? id : null;
-    _add(data['message'], replyToTurnId: turnId);
-    _add(data['result'], replyToTurnId: turnId);
     final card = data['card_id'];
     if (card is String) state = state.copyWith(cards: {...state.cards, card});
-    if (turnId == null) return;
+    final status = data['status'];
+    final isTerminal = ['failed', 'cancelled', 'completed'].contains(status);
+
+    if (turnId == null) {
+      _add(data['message']);
+      _add(data['result']);
+      return;
+    }
+
     final requestId = data['request_id'];
     if (requestId is String) _acceptedRequests[requestId] = turnId;
-    if (_ended.contains(turnId)) return;
-    if (['failed', 'cancelled', 'completed'].contains(data['status'])) {
+
+    final wasQueued = (state.turns.length > 1 &&
+            state.turns.first != turnId &&
+            state.turns.contains(turnId)) ||
+        state.queuedMessages.containsKey(turnId);
+    final incomingMessage = _parseMessage(data['message'], replyToTurnId: turnId);
+    final incomingResult = _parseMessage(data['result'], replyToTurnId: turnId);
+
+    if (_ended.contains(turnId)) {
+      if (!_cancelledQueued.contains(turnId)) {
+        if (incomingMessage != null && !incomingMessage.isUser) {
+          addIncomingMessage(incomingMessage);
+        }
+        if (incomingResult != null) {
+          addIncomingMessage(incomingResult);
+        }
+      }
+      return;
+    }
+
+    if (isTerminal) {
+      final cancelledWhileQueued = status == 'cancelled' && wasQueued;
+      if (cancelledWhileQueued) {
+        _cancelledQueued.add(turnId);
+      } else {
+        if (incomingMessage != null) addIncomingMessage(incomingMessage);
+        if (incomingResult != null) addIncomingMessage(incomingResult);
+      }
       _finish(turnId, error: data['error'] as String?);
       return;
     }
-    if (state.turns.contains(turnId)) {
+
+    final alreadyTracked = state.turns.contains(turnId);
+    final turns = alreadyTracked ? state.turns : ([...state.turns, turnId]..sort());
+    final isQueued = turns.isNotEmpty && turns.first != turnId;
+
+    if (incomingMessage != null) {
+      if (isQueued && incomingMessage.isUser && incomingMessage.id == turnId) {
+        _storeQueuedMessage(turnId, incomingMessage);
+      } else {
+        addIncomingMessage(incomingMessage);
+      }
+    }
+    if (incomingResult != null) addIncomingMessage(incomingResult);
+
+    if (alreadyTracked) {
       if (state.activity == '等待恢复' && turnId == state.turns.first) _subscribe();
       return;
     }
-    final turns = [...state.turns, turnId]..sort();
+
     final start = turns.first == turnId;
     state = state.copyWith(turns: turns, streaming: true);
     if (start) _subscribe();
@@ -336,7 +492,20 @@ class ChatController extends Notifier<ChatState> {
     _ended.add(id);
     final wasFirst = state.turns.firstOrNull == id;
     final turns = state.turns.where((t) => t != id).toList();
-    state = state.copyWith(turns: turns, error: error);
+    final nextQueued = Map<int, Message>.of(state.queuedMessages)..remove(id);
+    var nextMessages = state.messages;
+    if (wasFirst && turns.isNotEmpty) {
+      final promoted = nextQueued.remove(turns.first);
+      if (promoted != null && promoted.id > 0 && !nextMessages.any((m) => m.id == promoted.id)) {
+        nextMessages = _sorted([...nextMessages, promoted]);
+      }
+    }
+    state = state.copyWith(
+      turns: turns,
+      queuedMessages: nextQueued,
+      messages: nextMessages,
+      error: error,
+    );
     if (wasFirst) _subscribe();
   }
 
@@ -565,10 +734,15 @@ class ChatController extends Notifier<ChatState> {
       } else {
         if (state.turns.firstOrNull == id) state = state.copyWith(activity: '正在停止');
         await api.stopTurn(id);
-        final status = await api.turn(id);
-        if (_current(gen)) {
-          accept(status);
-          if (state.activity == '正在停止' && state.turns.firstOrNull == id) _subscribe();
+        if (!_current(gen)) return;
+        if (!_ended.contains(id)) {
+          final status = await api.turn(id);
+          if (_current(gen)) {
+            accept(status);
+            if (state.activity == '正在停止' && state.turns.firstOrNull == id) _subscribe();
+          }
+        } else if (state.activity == '正在停止') {
+          state = state.copyWith(activity: '');
         }
       }
     } catch (e) {

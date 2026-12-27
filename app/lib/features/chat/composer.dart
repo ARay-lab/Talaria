@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
@@ -22,10 +24,22 @@ class _ComposerState extends ConsumerState<Composer> {
   final FocusNode _focusNode = FocusNode();
   final List<AttachmentInfo> _attachments = [];
   bool _uploading = false;
+  bool _queueExpanded = false;
   String? _requestId;
 
   @override
+  void initState() {
+    super.initState();
+    _focusNode.addListener(_onFocusChange);
+  }
+
+  void _onFocusChange() {
+    if (mounted) setState(() {});
+  }
+
+  @override
   void dispose() {
+    _focusNode.removeListener(_onFocusChange);
     _controller.dispose();
     _focusNode.dispose();
     super.dispose();
@@ -62,6 +76,9 @@ class _ComposerState extends ConsumerState<Composer> {
 
   Future<void> _send() async {
     if (_uploading) return;
+    final chat = ref.read(chatControllerProvider);
+    if (chat.accepting || chat.command.isNotEmpty) return;
+    if (chat.streaming && !chat.supportsTurns) return;
     final text = _controller.text.trim();
     if (text.isEmpty && _attachments.isEmpty) return;
     if (!ref.read(configProvider).isConfigured) {
@@ -95,11 +112,22 @@ class _ComposerState extends ConsumerState<Composer> {
     setState(() {});
   }
 
+  String _previewForQueued(Message? msg, int turnId) {
+    if (msg == null) return '等待发送 #$turnId';
+    final text = msg.contentMd.trim().replaceAll(RegExp(r'\s+'), ' ');
+    if (text.isNotEmpty) return text;
+    if (msg.attachments.isNotEmpty) {
+      return '[${msg.attachments.length} 个附件]';
+    }
+    return '等待发送';
+  }
+
   @override
   Widget build(BuildContext context) {
     final p = context.talaria;
     final textTheme = Theme.of(context).textTheme;
     final config = ref.watch(configProvider);
+    final profile = ref.watch(profileProvider).value;
     final chat = ref.watch(chatControllerProvider);
     final quote = ref.watch(pendingQuoteProvider);
     final commands = ref.watch(commandsProvider).when(
@@ -119,6 +147,17 @@ class _ComposerState extends ConsumerState<Composer> {
       }
     });
 
+    final queuedTurnIds = chat.queuedTurnIds;
+    if (queuedTurnIds.isEmpty && _queueExpanded) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _queueExpanded) setState(() => _queueExpanded = false);
+      });
+    }
+
+    final assistantName = config.assistantNameOverride.trim().isNotEmpty
+        ? config.assistantNameOverride.trim()
+        : (profile?.assistantName ?? 'Hermes');
+
     final busy = chat.accepting || chat.command.isNotEmpty;
     final rawText = _controller.text.trimLeft();
     final slashToken = !busy && rawText.startsWith('/') && !rawText.contains(' ') && !rawText.contains('\n');
@@ -128,6 +167,11 @@ class _ComposerState extends ConsumerState<Composer> {
         : const <SlashCommand>[];
     final hasInput = _controller.text.trim().isNotEmpty || _attachments.isNotEmpty;
     final canSend = !busy && !_uploading && !(chat.streaming && !chat.supportsTurns) && hasInput;
+    final stopping = chat.activity == '正在停止';
+
+    final hintText = !config.isConfigured
+        ? '先配置服务器，再开始对话'
+        : (_focusNode.hasFocus ? null : '发消息给 $assistantName…');
 
     return Container(
       decoration: BoxDecoration(
@@ -137,46 +181,154 @@ class _ComposerState extends ConsumerState<Composer> {
           colors: [
             p.canvas,
             p.canvas.withValues(alpha: 0.96),
+            p.canvas.withValues(alpha: 0.72),
+            p.canvas.withValues(alpha: 0.25),
             p.canvas.withValues(alpha: 0.0),
           ],
-          stops: const [0.0, 0.78, 1.0],
+          stops: const [0.0, 0.45, 0.72, 0.88, 1.0],
         ),
       ),
       child: SafeArea(
         top: false,
-        minimum: const EdgeInsets.fromLTRB(14, 6, 14, 12),
+        minimum: const EdgeInsets.fromLTRB(14, 14, 14, 12),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            if (chat.turns.length > 1)
+            if (queuedTurnIds.isNotEmpty)
               Padding(
-                padding: const EdgeInsets.only(bottom: 6),
+                padding: const EdgeInsets.only(bottom: 8),
                 child: Container(
-                  padding: const EdgeInsets.fromLTRB(14, 4, 6, 4),
                   decoration: BoxDecoration(
                     color: p.elevated,
-                    borderRadius: BorderRadius.circular(16),
-                    boxShadow: p.cardShadow,
+                    borderRadius: BorderRadius.circular(18),
+                    border: Border.all(color: p.hairline),
+                    boxShadow: p.pillShadow,
                   ),
-                  child: Row(
+                  clipBehavior: Clip.antiAlias,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
                     children: [
-                      Icon(Icons.schedule_rounded, size: 15, color: p.accent),
-                      const SizedBox(width: 7),
-                      Expanded(
-                        child: Text(
-                          '已排队 ${chat.turns.length - 1} 条',
-                          style: textTheme.labelMedium?.copyWith(color: p.textMuted),
+                      InkWell(
+                        onTap: () => setState(() => _queueExpanded = !_queueExpanded),
+                        child: Padding(
+                          padding: const EdgeInsets.fromLTRB(14, 8, 8, 8),
+                          child: Row(
+                            children: [
+                              Icon(Icons.schedule_rounded, size: 15, color: p.accent),
+                              const SizedBox(width: 7),
+                              Expanded(
+                                child: Text(
+                                  '已排队 ${queuedTurnIds.length} 条 · ${_previewForQueued(chat.queuedMessages[queuedTurnIds.last], queuedTurnIds.last)}',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: textTheme.labelMedium?.copyWith(
+                                    color: p.textPrimary,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ),
+                              Icon(
+                                _queueExpanded
+                                    ? Icons.keyboard_arrow_down_rounded
+                                    : Icons.keyboard_arrow_up_rounded,
+                                size: 18,
+                                color: p.textSubtle,
+                              ),
+                              const SizedBox(width: 2),
+                              TextButton(
+                                style: TextButton.styleFrom(
+                                  visualDensity: VisualDensity.compact,
+                                  foregroundColor: p.danger,
+                                ),
+                                onPressed: () =>
+                                    ref.read(chatControllerProvider.notifier).stop(queuedTurnIds.last),
+                                child: const Text('取消'),
+                              ),
+                            ],
+                          ),
                         ),
                       ),
-                      TextButton(
-                        style: TextButton.styleFrom(
-                          visualDensity: VisualDensity.compact,
-                          foregroundColor: p.danger,
+                      if (_queueExpanded) ...[
+                        Divider(height: 1, color: p.hairline),
+                        ConstrainedBox(
+                          constraints: const BoxConstraints(maxHeight: 190),
+                          child: ListView.separated(
+                            shrinkWrap: true,
+                            padding: const EdgeInsets.symmetric(vertical: 4),
+                            itemCount: queuedTurnIds.length,
+                            separatorBuilder: (_, _) => Divider(
+                              height: 1,
+                              indent: 14,
+                              endIndent: 14,
+                              color: p.hairline,
+                            ),
+                            itemBuilder: (context, idx) {
+                              final turnId = queuedTurnIds[idx];
+                              final queuedMsg = chat.queuedMessages[turnId];
+                              final preview = _previewForQueued(queuedMsg, turnId);
+                              final attachCount = queuedMsg?.attachments.length ?? 0;
+                              return Padding(
+                                padding: const EdgeInsets.fromLTRB(14, 6, 6, 6),
+                                child: Row(
+                                  children: [
+                                    Container(
+                                      width: 20,
+                                      height: 20,
+                                      decoration: BoxDecoration(
+                                        color: p.accentSoft,
+                                        shape: BoxShape.circle,
+                                      ),
+                                      alignment: Alignment.center,
+                                      child: Text(
+                                        '${idx + 1}',
+                                        style: textTheme.labelSmall?.copyWith(
+                                          color: p.accent,
+                                          fontWeight: FontWeight.w700,
+                                          fontSize: 11,
+                                        ),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 10),
+                                    Expanded(
+                                      child: Column(
+                                        crossAxisAlignment: CrossAxisAlignment.start,
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Text(
+                                            preview,
+                                            maxLines: 2,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: textTheme.bodySmall?.copyWith(
+                                              color: p.textPrimary,
+                                              height: 1.35,
+                                            ),
+                                          ),
+                                          if (attachCount > 0)
+                                            Text(
+                                              '含 $attachCount 个附件',
+                                              style: textTheme.labelSmall?.copyWith(
+                                                color: p.textSubtle,
+                                                fontSize: 11,
+                                              ),
+                                            ),
+                                        ],
+                                      ),
+                                    ),
+                                    IconButton(
+                                      tooltip: '取消此条排队消息',
+                                      visualDensity: VisualDensity.compact,
+                                      onPressed: () =>
+                                          ref.read(chatControllerProvider.notifier).stop(turnId),
+                                      icon: Icon(Icons.close_rounded, size: 17, color: p.danger),
+                                    ),
+                                  ],
+                                ),
+                              );
+                            },
+                          ),
                         ),
-                        onPressed: () => ref.read(chatControllerProvider.notifier).stop(chat.turns.last),
-                        child: const Text('取消最后一条'),
-                      ),
+                      ],
                     ],
                   ),
                 ),
@@ -373,15 +525,15 @@ class _ComposerState extends ConsumerState<Composer> {
                       onChanged: (_) => setState(() {
                         _requestId = null;
                       }),
+                      onSubmitted: (_) => unawaited(_send()),
                       minLines: 1,
                       maxLines: 5,
-                      keyboardType: TextInputType.multiline,
-                      textInputAction: TextInputAction.newline,
+                      keyboardType: TextInputType.text,
+                      textInputAction: TextInputAction.send,
                       style: textTheme.bodyMedium,
                       decoration: InputDecoration(
-                        hintText: config.isConfigured
-                            ? '发消息给 Hermes…（输入 / 调用指令）'
-                            : '先配置服务器，再开始对话',
+                        hintText: hintText,
+                        hintMaxLines: 1,
                         hintStyle: textTheme.bodyMedium?.copyWith(color: p.textSubtle),
                         filled: false,
                         isDense: true,
@@ -392,33 +544,15 @@ class _ComposerState extends ConsumerState<Composer> {
                       ),
                     ),
                   ),
-                  if (chat.streaming)
-                    SizedBox(
-                      width: 48,
-                      height: 48,
-                      child: IconButton(
-                        tooltip: '停止生成',
-                        padding: EdgeInsets.zero,
-                        onPressed: chat.activity == '正在停止'
-                            ? null
-                            : () => ref.read(chatControllerProvider.notifier).stop(),
-                        icon: Container(
-                          width: 38,
-                          height: 38,
-                          decoration: BoxDecoration(
-                            color: p.dangerSoft,
-                            shape: BoxShape.circle,
-                          ),
-                          alignment: Alignment.center,
-                          child: Icon(Icons.stop_rounded, color: p.danger, size: 20),
-                        ),
-                      ),
-                    ),
-                  _SendCircleButton(
-                    tooltip: chat.streaming ? ref.watch(displayPrefs)['interrupt'] ?? '发送' : '发送',
-                    enabled: canSend,
-                    busy: busy,
-                    onPressed: canSend ? _send : null,
+                  _ComposerActionButton(
+                    streaming: chat.streaming,
+                    stopping: stopping,
+                    tooltip: chat.streaming ? '停止生成' : '发送',
+                    enabled: chat.streaming ? !stopping : canSend,
+                    busy: !chat.streaming && busy,
+                    onPressed: chat.streaming
+                        ? (stopping ? null : () => ref.read(chatControllerProvider.notifier).stop())
+                        : (canSend ? _send : null),
                   ),
                 ],
               ),
@@ -430,14 +564,18 @@ class _ComposerState extends ConsumerState<Composer> {
   }
 }
 
-class _SendCircleButton extends StatelessWidget {
-  const _SendCircleButton({
+class _ComposerActionButton extends StatelessWidget {
+  const _ComposerActionButton({
+    required this.streaming,
+    required this.stopping,
     required this.tooltip,
     required this.enabled,
     required this.busy,
     required this.onPressed,
   });
 
+  final bool streaming;
+  final bool stopping;
   final String tooltip;
   final bool enabled;
   final bool busy;
@@ -469,9 +607,11 @@ class _SendCircleButton extends StatelessWidget {
                   height: 38,
                   decoration: BoxDecoration(
                     shape: BoxShape.circle,
-                    gradient: enabled ? TalariaBrandColors.wingActionGradient : null,
-                    color: enabled ? null : p.surfaceSoft,
-                    boxShadow: enabled
+                    gradient: !streaming && enabled ? TalariaBrandColors.wingActionGradient : null,
+                    color: streaming
+                        ? p.dangerSoft
+                        : (enabled ? null : p.surfaceSoft),
+                    boxShadow: !streaming && enabled
                         ? [
                             BoxShadow(
                               color: p.accent.withValues(alpha: 0.34),
@@ -482,19 +622,29 @@ class _SendCircleButton extends StatelessWidget {
                         : null,
                   ),
                   child: Center(
-                    child: busy
-                        ? SizedBox.square(
-                            dimension: 17,
-                            child: CircularProgressIndicator(
-                              strokeWidth: 2,
-                              color: enabled ? Colors.white : p.textSubtle,
-                            ),
-                          )
-                        : Icon(
-                            Icons.arrow_upward_rounded,
-                            size: 20,
-                            color: enabled ? Colors.white : p.textSubtle,
-                          ),
+                    child: streaming
+                        ? (stopping
+                            ? SizedBox.square(
+                                dimension: 16,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  color: p.danger,
+                                ),
+                              )
+                            : Icon(Icons.stop_rounded, size: 20, color: p.danger))
+                        : (busy
+                            ? SizedBox.square(
+                                dimension: 17,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  color: enabled ? Colors.white : p.textSubtle,
+                                ),
+                              )
+                            : Icon(
+                                Icons.arrow_upward_rounded,
+                                size: 20,
+                                color: enabled ? Colors.white : p.textSubtle,
+                              )),
                   ),
                 ),
               ),

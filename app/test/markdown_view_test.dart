@@ -118,4 +118,29 @@ void main() {
     expect(find.byTooltip('复制代码'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets('code block preserves raw > character without HTML entity escaping (#37)', (tester) async {
+    final messenger = tester.binding.defaultBinaryMessenger;
+    String? copied;
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.setData') copied = call.arguments['text'];
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(SystemChannels.platform, null));
+
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: Scaffold(
+          body: MarkdownView('```md\n> 引用内容测试。\na < b && c > d\n```'),
+        ),
+      ),
+    );
+
+    expect(find.textContaining('&gt;', findRichText: true), findsNothing);
+    expect(find.textContaining('> 引用内容测试。', findRichText: true), findsOneWidget);
+
+    await tester.tap(find.byTooltip('复制代码'));
+    await tester.pump();
+    expect(copied, '> 引用内容测试。\na < b && c > d');
+  });
 }

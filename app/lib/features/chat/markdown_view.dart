@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:markdown/markdown.dart' as md;
@@ -12,6 +14,8 @@ class MarkdownView extends StatelessWidget {
     super.key,
     this.baseStyle,
     this.compact = false,
+    this.selectable = false,
+    this.onUserBubble = false,
     this.onQuote,
     this.onCopyAll,
   });
@@ -19,16 +23,21 @@ class MarkdownView extends StatelessWidget {
   final String data;
   final TextStyle? baseStyle;
   final bool compact;
+  final bool selectable;
+  final bool onUserBubble;
   final VoidCallback? onQuote;
   final VoidCallback? onCopyAll;
 
   @override
   Widget build(BuildContext context) {
     if (data.trim().isEmpty) return const SizedBox.shrink();
-    final document = md.Document(extensionSet: md.ExtensionSet.gitHubFlavored);
+    final document = md.Document(
+      extensionSet: md.ExtensionSet.gitHubFlavored,
+      encodeHtml: false,
+    );
     final nodes = document.parse(data);
     final style = baseStyle ?? Theme.of(context).textTheme.bodyMedium ?? const TextStyle();
-    return Column(
+    final content = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
       children: _buildBlocks(
@@ -36,9 +45,37 @@ class MarkdownView extends StatelessWidget {
         nodes,
         style,
         compact: compact,
-        onQuote: onQuote,
-        onCopyAll: onCopyAll,
+        onUserBubble: onUserBubble,
       ),
+    );
+    if (!selectable) return content;
+    final hasCustomActions = onQuote != null || onCopyAll != null;
+    return SelectionArea(
+      contextMenuBuilder: hasCustomActions
+          ? (context, state) => AdaptiveTextSelectionToolbar.buttonItems(
+                anchors: state.contextMenuAnchors,
+                buttonItems: [
+                  ...state.contextMenuButtonItems,
+                  if (onQuote != null)
+                    ContextMenuButtonItem(
+                      label: '引用并回复',
+                      onPressed: () {
+                        ContextMenuController.removeAny();
+                        onQuote!();
+                      },
+                    ),
+                  if (onCopyAll != null)
+                    ContextMenuButtonItem(
+                      label: '复制全文',
+                      onPressed: () {
+                        ContextMenuController.removeAny();
+                        onCopyAll!();
+                      },
+                    ),
+                ],
+              )
+          : null,
+      child: content,
     );
   }
 }
@@ -48,8 +85,7 @@ List<Widget> _buildBlocks(
   List<md.Node> nodes,
   TextStyle style, {
   bool compact = false,
-  VoidCallback? onQuote,
-  VoidCallback? onCopyAll,
+  bool onUserBubble = false,
 }) {
   final widgets = <Widget>[];
   final p = context.talaria;
@@ -60,10 +96,8 @@ List<Widget> _buildBlocks(
         widgets.add(
           Padding(
             padding: const EdgeInsets.only(bottom: 8),
-            child: _SelectableParagraph(
+            child: _RichParagraph(
               spans: [TextSpan(text: node.text, style: style)],
-              onQuote: onQuote,
-              onCopyAll: onCopyAll,
             ),
           ),
         );
@@ -84,7 +118,7 @@ List<Widget> _buildBlocks(
       widgets.add(
         Padding(
           padding: EdgeInsets.only(top: compact ? 4 : 8, bottom: 6),
-          child: _SelectableParagraph(
+          child: _RichParagraph(
             spans: _inlineSpans(
               context,
               _childrenOf(node),
@@ -94,9 +128,8 @@ List<Widget> _buildBlocks(
                 letterSpacing: -0.25,
                 height: 1.28,
               ),
+              onUserBubble: onUserBubble,
             ),
-            onQuote: onQuote,
-            onCopyAll: onCopyAll,
           ),
         ),
       );
@@ -104,10 +137,13 @@ List<Widget> _buildBlocks(
       widgets.add(
         Padding(
           padding: EdgeInsets.only(bottom: compact ? 4 : 8),
-          child: _SelectableParagraph(
-            spans: _inlineSpans(context, _childrenOf(node), style),
-            onQuote: onQuote,
-            onCopyAll: onCopyAll,
+          child: _RichParagraph(
+            spans: _inlineSpans(
+              context,
+              _childrenOf(node),
+              style,
+              onUserBubble: onUserBubble,
+            ),
           ),
         ),
       );
@@ -126,8 +162,6 @@ List<Widget> _buildBlocks(
           child: CodeBlockView(
             code: code,
             language: language,
-            onQuote: onQuote,
-            onCopyAll: onCopyAll,
           ),
         ),
       );
@@ -138,9 +172,16 @@ List<Widget> _buildBlocks(
           child: Container(
             padding: const EdgeInsets.fromLTRB(12, 4, 8, 4),
             decoration: BoxDecoration(
-              color: p.surfaceSoft.withValues(alpha: 0.6),
+              color: onUserBubble
+                  ? p.elevated.withValues(alpha: 0.34)
+                  : p.surfaceSoft.withValues(alpha: 0.6),
               borderRadius: const BorderRadius.horizontal(right: Radius.circular(10)),
-              border: Border(left: BorderSide(color: p.accent, width: 3)),
+              border: Border(
+                left: BorderSide(
+                  color: onUserBubble ? p.userBubbleText.withValues(alpha: 0.55) : p.accent,
+                  width: 3,
+                ),
+              ),
             ),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -148,10 +189,11 @@ List<Widget> _buildBlocks(
               children: _buildBlocks(
                 context,
                 _childrenOf(node),
-                style.copyWith(color: p.textMuted),
+                style.copyWith(
+                  color: onUserBubble ? p.userBubbleText.withValues(alpha: 0.85) : p.textMuted,
+                ),
                 compact: compact,
-                onQuote: onQuote,
-                onCopyAll: onCopyAll,
+                onUserBubble: onUserBubble,
               ),
             ),
           ),
@@ -160,7 +202,10 @@ List<Widget> _buildBlocks(
     } else if (tag == 'ul' || tag == 'ol') {
       final items = _childrenOf(node).whereType<md.Element>().where((e) => e.tag == 'li').toList();
       final children = <Widget>[];
+      final bulletColor = onUserBubble ? p.userBubbleText.withValues(alpha: 0.85) : p.accent;
       for (var i = 0; i < items.length; i++) {
+        final itemChildren = _childrenOf(items[i]);
+        final checkbox = _findLeadingCheckbox(itemChildren);
         children.add(
           Padding(
             padding: const EdgeInsets.only(bottom: 4),
@@ -171,14 +216,22 @@ List<Widget> _buildBlocks(
                   width: 22,
                   child: Padding(
                     padding: const EdgeInsets.only(top: 1),
-                    child: Text(
-                      tag == 'ol' ? '${i + 1}.' : '•',
-                      style: style.copyWith(
-                        color: p.accent,
-                        fontWeight: FontWeight.w700,
-                        fontFeatures: const [FontFeature.tabularFigures()],
-                      ),
-                    ),
+                    child: checkbox != null
+                        ? Icon(
+                            checkbox
+                                ? Icons.check_box_rounded
+                                : Icons.check_box_outline_blank_rounded,
+                            size: 16,
+                            color: bulletColor,
+                          )
+                        : Text(
+                            tag == 'ol' ? '${i + 1}.' : '•',
+                            style: style.copyWith(
+                              color: bulletColor,
+                              fontWeight: FontWeight.w700,
+                              fontFeatures: const [FontFeature.tabularFigures()],
+                            ),
+                          ),
                   ),
                 ),
                 Expanded(
@@ -187,11 +240,10 @@ List<Widget> _buildBlocks(
                     mainAxisSize: MainAxisSize.min,
                     children: _buildBlocks(
                       context,
-                      _childrenOf(items[i]),
+                      itemChildren,
                       style,
                       compact: true,
-                      onQuote: onQuote,
-                      onCopyAll: onCopyAll,
+                      onUserBubble: onUserBubble,
                     ),
                   ),
                 ),
@@ -212,14 +264,17 @@ List<Widget> _buildBlocks(
           padding: const EdgeInsets.only(bottom: 10),
           child: _MarkdownTable(
             element: node,
-            baseStyle: style,
-            onQuote: onQuote,
-            onCopyAll: onCopyAll,
+            baseStyle: style.copyWith(color: p.textPrimary),
           ),
         ),
       );
     } else if (tag == 'hr') {
-      widgets.add(Divider(height: 20, color: p.hairline));
+      widgets.add(
+        Divider(
+          height: 20,
+          color: onUserBubble ? p.userBubbleText.withValues(alpha: 0.25) : p.hairline,
+        ),
+      );
     } else if (tag == 'input') {
       continue;
     } else {
@@ -228,8 +283,7 @@ List<Widget> _buildBlocks(
         _childrenOf(node),
         style,
         compact: compact,
-        onQuote: onQuote,
-        onCopyAll: onCopyAll,
+        onUserBubble: onUserBubble,
       );
       if (nested.isNotEmpty) {
         widgets.addAll(nested);
@@ -237,10 +291,13 @@ List<Widget> _buildBlocks(
         widgets.add(
           Padding(
             padding: const EdgeInsets.only(bottom: 6),
-            child: _SelectableParagraph(
-              spans: _inlineSpans(context, _childrenOf(node), style),
-              onQuote: onQuote,
-              onCopyAll: onCopyAll,
+            child: _RichParagraph(
+              spans: _inlineSpans(
+                context,
+                _childrenOf(node),
+                style,
+                onUserBubble: onUserBubble,
+              ),
             ),
           ),
         );
@@ -250,22 +307,32 @@ List<Widget> _buildBlocks(
   return widgets;
 }
 
-class _SelectableParagraph extends StatefulWidget {
-  const _SelectableParagraph({
-    required this.spans,
-    this.onQuote,
-    this.onCopyAll,
-  });
-
-  final List<InlineSpan> spans;
-  final VoidCallback? onQuote;
-  final VoidCallback? onCopyAll;
-
-  @override
-  State<_SelectableParagraph> createState() => _SelectableParagraphState();
+bool? _findLeadingCheckbox(List<md.Node> nodes) {
+  for (final n in nodes) {
+    if (n is md.Element) {
+      if (n.tag == 'input' && n.attributes['type'] == 'checkbox') {
+        return n.attributes.containsKey('checked') && n.attributes['checked'] != 'false';
+      }
+      if (n.tag == 'p') {
+        final inner = _findLeadingCheckbox(_childrenOf(n));
+        if (inner != null) return inner;
+      }
+      break;
+    }
+  }
+  return null;
 }
 
-class _SelectableParagraphState extends State<_SelectableParagraph> {
+class _RichParagraph extends StatefulWidget {
+  const _RichParagraph({required this.spans});
+
+  final List<InlineSpan> spans;
+
+  @override
+  State<_RichParagraph> createState() => _RichParagraphState();
+}
+
+class _RichParagraphState extends State<_RichParagraph> {
   void _release(List<InlineSpan> spans) {
     for (final span in spans.whereType<TextSpan>()) {
       span.recognizer?.dispose();
@@ -273,7 +340,7 @@ class _SelectableParagraphState extends State<_SelectableParagraph> {
   }
 
   @override
-  void didUpdateWidget(_SelectableParagraph oldWidget) {
+  void didUpdateWidget(_RichParagraph oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (!identical(oldWidget.spans, widget.spans)) _release(oldWidget.spans);
   }
@@ -284,61 +351,18 @@ class _SelectableParagraphState extends State<_SelectableParagraph> {
     super.dispose();
   }
 
-  List<ContextMenuButtonItem> _withMessageActions(List<ContextMenuButtonItem> base) {
-    final items = List<ContextMenuButtonItem>.of(base);
-    if (widget.onQuote != null) {
-      items.add(
-        ContextMenuButtonItem(
-          label: '引用并回复',
-          onPressed: () {
-            ContextMenuController.removeAny();
-            widget.onQuote!();
-          },
-        ),
-      );
-    }
-    if (widget.onCopyAll != null) {
-      items.add(
-        ContextMenuButtonItem(
-          label: '复制全文',
-          onPressed: () {
-            ContextMenuController.removeAny();
-            widget.onCopyAll!();
-          },
-        ),
-      );
-    }
-    return items;
-  }
-
   @override
   Widget build(BuildContext context) {
-    final span = TextSpan(children: widget.spans);
-    final hasCustomActions = widget.onQuote != null || widget.onCopyAll != null;
-    if (widget.spans.whereType<TextSpan>().any((s) => s.recognizer != null)) {
-      return SelectionArea(
-        contextMenuBuilder: hasCustomActions
-            ? (context, state) => AdaptiveTextSelectionToolbar.buttonItems(
-                  anchors: state.contextMenuAnchors,
-                  buttonItems: _withMessageActions(state.contextMenuButtonItems),
-                )
-            : null,
-        child: Text.rich(span),
-      );
-    }
-    return SelectableText.rich(
-      span,
-      contextMenuBuilder: hasCustomActions
-          ? (context, state) => AdaptiveTextSelectionToolbar.buttonItems(
-                anchors: state.contextMenuAnchors,
-                buttonItems: _withMessageActions(state.contextMenuButtonItems),
-              )
-          : null,
-    );
+    return Text.rich(TextSpan(children: widget.spans));
   }
 }
 
-List<InlineSpan> _inlineSpans(BuildContext context, List<md.Node> nodes, TextStyle style) {
+List<InlineSpan> _inlineSpans(
+  BuildContext context,
+  List<md.Node> nodes,
+  TextStyle style, {
+  bool onUserBubble = false,
+}) {
   final p = context.talaria;
   final spans = <InlineSpan>[];
   for (final node in nodes) {
@@ -349,11 +373,32 @@ List<InlineSpan> _inlineSpans(BuildContext context, List<md.Node> nodes, TextSty
     if (node is! md.Element) continue;
     switch (node.tag) {
       case 'strong':
-        spans.addAll(_inlineSpans(context, _childrenOf(node), style.copyWith(fontWeight: FontWeight.w700)));
+        spans.addAll(
+          _inlineSpans(
+            context,
+            _childrenOf(node),
+            style.copyWith(fontWeight: FontWeight.w700),
+            onUserBubble: onUserBubble,
+          ),
+        );
       case 'em':
-        spans.addAll(_inlineSpans(context, _childrenOf(node), style.copyWith(fontStyle: FontStyle.italic)));
+        spans.addAll(
+          _inlineSpans(
+            context,
+            _childrenOf(node),
+            style.copyWith(fontStyle: FontStyle.italic),
+            onUserBubble: onUserBubble,
+          ),
+        );
       case 'del':
-        spans.addAll(_inlineSpans(context, _childrenOf(node), style.copyWith(decoration: TextDecoration.lineThrough)));
+        spans.addAll(
+          _inlineSpans(
+            context,
+            _childrenOf(node),
+            style.copyWith(decoration: TextDecoration.lineThrough),
+            onUserBubble: onUserBubble,
+          ),
+        );
       case 'code':
         spans.add(
           TextSpan(
@@ -361,17 +406,19 @@ List<InlineSpan> _inlineSpans(BuildContext context, List<md.Node> nodes, TextSty
             style: style.copyWith(
               fontFamily: 'monospace',
               fontSize: (style.fontSize ?? 14) * 0.88,
-              color: p.accent,
-              backgroundColor: p.accentSoft,
+              color: onUserBubble ? p.userBubbleText : p.accent,
+              backgroundColor:
+                  onUserBubble ? p.elevated.withValues(alpha: 0.45) : p.accentSoft,
             ),
           ),
         );
       case 'a':
         final href = node.attributes['href'] ?? '';
+        final linkColor = onUserBubble ? p.userBubbleText : p.accent;
         final linkStyle = style.copyWith(
-          color: p.accent,
+          color: linkColor,
           decoration: TextDecoration.underline,
-          decorationColor: p.accent.withValues(alpha: 0.55),
+          decorationColor: linkColor.withValues(alpha: 0.6),
         );
         final recognizer = TapGestureRecognizer()..onTap = () => openWebLink(context, href);
         spans.add(TextSpan(text: node.textContent, style: linkStyle, recognizer: recognizer));
@@ -379,9 +426,23 @@ List<InlineSpan> _inlineSpans(BuildContext context, List<md.Node> nodes, TextSty
         spans.add(const TextSpan(text: '\n'));
       case 'img':
         final alt = node.attributes['alt'] ?? '图片';
-        spans.add(TextSpan(text: '[$alt]', style: style.copyWith(color: p.accent)));
+        spans.add(
+          TextSpan(
+            text: '[$alt]',
+            style: style.copyWith(color: onUserBubble ? p.userBubbleText : p.accent),
+          ),
+        );
+      case 'input':
+        break;
       default:
-        spans.addAll(_inlineSpans(context, _childrenOf(node), style));
+        spans.addAll(
+          _inlineSpans(
+            context,
+            _childrenOf(node),
+            style,
+            onUserBubble: onUserBubble,
+          ),
+        );
     }
   }
   return spans;
@@ -391,14 +452,10 @@ class _MarkdownTable extends StatelessWidget {
   const _MarkdownTable({
     required this.element,
     required this.baseStyle,
-    this.onQuote,
-    this.onCopyAll,
   });
 
   final md.Element element;
   final TextStyle baseStyle;
-  final VoidCallback? onQuote;
-  final VoidCallback? onCopyAll;
 
   @override
   Widget build(BuildContext context) {
@@ -458,11 +515,13 @@ class _MarkdownTable extends StatelessWidget {
                         builder: (_) => Scaffold(
                           appBar: AppBar(title: const Text('表格')),
                           body: SafeArea(
-                            child: SingleChildScrollView(
-                              padding: const EdgeInsets.all(16),
+                            child: SelectionArea(
                               child: SingleChildScrollView(
-                                scrollDirection: Axis.horizontal,
-                                child: _buildTable(context, headerRow.cells, body, columns),
+                                padding: const EdgeInsets.all(16),
+                                child: SingleChildScrollView(
+                                  scrollDirection: Axis.horizontal,
+                                  child: _buildTable(context, headerRow.cells, body, columns),
+                                ),
                               ),
                             ),
                           ),
@@ -504,14 +563,12 @@ class _MarkdownTable extends StatelessWidget {
         for (var i = 0; i < columns; i++)
           DataColumn(
             label: i < headers.length
-                ? _SelectableParagraph(
+                ? _RichParagraph(
                     spans: _inlineSpans(
                       context,
                       _childrenOf(headers[i]),
                       cellStyle.copyWith(fontWeight: FontWeight.w700),
                     ),
-                    onQuote: onQuote,
-                    onCopyAll: onCopyAll,
                   )
                 : const Text(''),
           ),
@@ -523,10 +580,8 @@ class _MarkdownTable extends StatelessWidget {
               for (var i = 0; i < columns; i++)
                 DataCell(
                   i < row.cells.length
-                      ? _SelectableParagraph(
+                      ? _RichParagraph(
                           spans: _inlineSpans(context, _childrenOf(row.cells[i]), cellStyle),
-                          onQuote: onQuote,
-                          onCopyAll: onCopyAll,
                         )
                       : const Text(''),
                 ),
@@ -558,41 +613,23 @@ class CodeBlockView extends StatefulWidget {
 class _CodeBlockViewState extends State<CodeBlockView> {
   bool _wrap = false;
   bool _copied = false;
+  Timer? _copiedTimer;
+
+  @override
+  void dispose() {
+    _copiedTimer?.cancel();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
     final p = context.talaria;
     final code = widget.code;
-    final hasCustomActions = widget.onQuote != null || widget.onCopyAll != null;
-    final codeWidget = SelectableText.rich(
+    final codeWidget = Text.rich(
       TextSpan(
         style: const TextStyle(fontFamily: 'monospace', fontSize: 13.5, height: 1.52),
         children: _highlight(code, p),
       ),
-      contextMenuBuilder: hasCustomActions
-          ? (context, state) => AdaptiveTextSelectionToolbar.buttonItems(
-                anchors: state.contextMenuAnchors,
-                buttonItems: [
-                  ...state.contextMenuButtonItems,
-                  if (widget.onQuote != null)
-                    ContextMenuButtonItem(
-                      label: '引用并回复',
-                      onPressed: () {
-                        ContextMenuController.removeAny();
-                        widget.onQuote!();
-                      },
-                    ),
-                  if (widget.onCopyAll != null)
-                    ContextMenuButtonItem(
-                      label: '复制全文',
-                      onPressed: () {
-                        ContextMenuController.removeAny();
-                        widget.onCopyAll!();
-                      },
-                    ),
-                ],
-              )
-          : null,
     );
     return Container(
       width: double.infinity,
@@ -637,7 +674,8 @@ class _CodeBlockViewState extends State<CodeBlockView> {
                     await Clipboard.setData(ClipboardData(text: code));
                     if (!mounted) return;
                     setState(() => _copied = true);
-                    Future<void>.delayed(const Duration(seconds: 2), () {
+                    _copiedTimer?.cancel();
+                    _copiedTimer = Timer(const Duration(seconds: 2), () {
                       if (mounted) setState(() => _copied = false);
                     });
                   },
@@ -668,7 +706,12 @@ class _CodeBlockViewState extends State<CodeBlockView> {
     var index = 0;
     for (final match in pattern.allMatches(source)) {
       if (match.start > index) {
-        spans.add(TextSpan(text: source.substring(index, match.start), style: TextStyle(color: p.textPrimary)));
+        spans.add(
+          TextSpan(
+            text: source.substring(index, match.start),
+            style: TextStyle(color: p.textPrimary),
+          ),
+        );
       }
       final text = match.group(0)!;
       Color color;
@@ -693,7 +736,12 @@ class _CodeBlockViewState extends State<CodeBlockView> {
       index = match.end;
     }
     if (index < source.length) {
-      spans.add(TextSpan(text: source.substring(index), style: TextStyle(color: p.textPrimary)));
+      spans.add(
+        TextSpan(
+          text: source.substring(index),
+          style: TextStyle(color: p.textPrimary),
+        ),
+      );
     }
     return spans;
   }
