@@ -18,6 +18,7 @@ import 'package:talaria/core/ui_primitives.dart';
 import 'package:talaria/features/chat/chat_page.dart';
 import 'package:talaria/features/chat/markdown_view.dart';
 import 'package:talaria/features/chat/message_bubble.dart';
+import 'package:talaria/features/settings/settings_page.dart';
 
 // 1x1 transparent PNG
 final _pngBytes = base64Decode(
@@ -1305,6 +1306,188 @@ void main() {
     coldGate.complete(apiB.nextMessages);
     await coldInit;
     expect(c2.read(chatControllerProvider).messages.map((m) => m.id).toList(), [1, 2]);
+  });
+
+  testWidgets('Regression: user can smoothly scroll up in chat with variable-height messages and code blocks without snapping back',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({
+      'talaria.server_url': 'http://fake.test',
+      'talaria.token': 'tok',
+    });
+    final prefs = await SharedPreferences.getInstance();
+    final container = ProviderContainer(
+      overrides: [sharedPreferencesProvider.overrideWithValue(prefs)],
+    );
+    addTearDown(container.dispose);
+
+    final messages = List<Message>.generate(30, (i) {
+      final id = i + 1;
+      final body = i % 3 == 0
+          ? '第 $id 条带代码块的消息：\n```dart\nfinal veryLongLineForHorizontalScrollTest$id = "abcdefghijklmnopqrstuvwxyz0123456789_extra_padding_to_overflow";\n```'
+          : List.filled(4, '第 $id 条多行回复内容用于制造真实可变高度列表。').join('\n\n');
+      return Message(
+        id: id,
+        segmentId: 1,
+        role: i.isEven ? 'user' : 'assistant',
+        contentMd: body,
+        sourceType: i.isEven ? 'user' : 'agent',
+      );
+    });
+    final chat = container.read(chatControllerProvider.notifier);
+    chat.state = chat.state.copyWith(messages: messages);
+
+    await tester.binding.setSurfaceSize(const Size(390, 800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          theme: TalariaTheme.light(),
+          home: const Scaffold(body: ChatPage()),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final listFinder = find.byType(ListView);
+    final controller = tester.widget<ListView>(listFinder).controller!;
+    controller.jumpTo(controller.position.maxScrollExtent);
+    await tester.pumpAndSettle();
+    final bottomOffset = controller.offset;
+    expect(bottomOffset, greaterThan(400));
+
+    // Small upward scroll (finger moves down by 60px) must NOT snap back to bottom.
+    await tester.drag(listFinder, const Offset(0, 60));
+    await tester.pumpAndSettle();
+    expect(controller.offset, lessThan(bottomOffset - 25));
+
+    // Larger upward scroll (finger moves down by 360px) stays scrolled up and reveals scroll-to-bottom pill.
+    await tester.drag(listFinder, const Offset(0, 360));
+    await tester.pumpAndSettle();
+    expect(controller.offset, lessThan(bottomOffset - 220));
+    final pillOpacity = tester.widget<AnimatedOpacity>(
+      find.ancestor(
+        of: find.byTooltip('回到底部'),
+        matching: find.byType(AnimatedOpacity),
+      ),
+    );
+    expect(pillOpacity.opacity, 1.0);
+
+    // Tapping scroll-to-bottom pill resumes auto-follow and returns to bottom.
+    await tester.tap(find.byTooltip('回到底部'));
+    await tester.pumpAndSettle();
+    expect(controller.offset, closeTo(controller.position.maxScrollExtent, 2.0));
+  });
+
+  testWidgets('Regression: right swipe opens drawer over populated chat bubbles while left swipe still quotes',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({
+      'talaria.server_url': 'http://fake.test',
+      'talaria.token': 'tok',
+      'talaria.assistant_name_override': 'Hermes',
+    });
+    final prefs = await SharedPreferences.getInstance();
+    final api = _IssueTestApi(
+      initialMessages: List<Message>.generate(
+        8,
+        (i) => Message(
+          id: i + 1,
+          segmentId: 1,
+          role: i.isEven ? 'user' : 'assistant',
+          contentMd: '第 ${i + 1} 条用于测试侧边栏右滑与左滑引用的聊天消息内容',
+          sourceType: i.isEven ? 'user' : 'agent',
+        ),
+      ),
+    );
+    addTearDown(api.close);
+
+    final container = ProviderContainer(
+      overrides: [
+        sharedPreferencesProvider.overrideWithValue(prefs),
+        apiProvider.overrideWithValue(api),
+        cacheEnabledProvider.overrideWithValue(false),
+        databaseProvider.overrideWithValue(null),
+      ],
+    );
+    addTearDown(container.dispose);
+
+    await tester.binding.setSurfaceSize(const Size(390, 800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: const TalariaApp(),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // 1. Rightward swipe starting from the middle of a visible message bubble opens drawer.
+    final visibleBubble = find.byType(MessageBubble).last;
+    final bubbleRect = tester.getRect(visibleBubble);
+    await tester.dragFrom(
+      Offset(bubbleRect.center.dx, bubbleRect.center.dy),
+      const Offset(160, 0),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('空间收件箱'), findsOneWidget);
+
+    // Close drawer by tapping scrim on the right.
+    await tester.tapAt(const Offset(360, 400));
+    await tester.pumpAndSettle();
+    expect(find.text('空间收件箱'), findsNothing);
+
+    // 2. Leftward swipe on the same message bubble still triggers quote and does not open drawer.
+    await tester.dragFrom(
+      Offset(bubbleRect.center.dx, bubbleRect.center.dy),
+      const Offset(-120, 0),
+    );
+    await tester.pumpAndSettle();
+    expect(container.read(pendingQuoteProvider), isNotNull);
+    expect(find.text('空间收件箱'), findsNothing);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(seconds: 12));
+  });
+
+  testWidgets('Regression: Settings menu rows pin values and chevrons flush to the right edge',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({
+      'talaria.server_url': 'https://talaria.thisaray.example.com',
+      'talaria.token': 'tok',
+      'talaria.assistant_name_override': 'Hermes',
+    });
+    final prefs = await SharedPreferences.getInstance();
+    await tester.binding.setSurfaceSize(const Size(390, 844));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [sharedPreferencesProvider.overrideWithValue(prefs)],
+        child: MaterialApp(
+          theme: TalariaTheme.light(),
+          home: const SettingsPage(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final chevrons = find.byIcon(Icons.chevron_right_rounded);
+    expect(chevrons, findsNWidgets(6));
+
+    // All 6 chevrons must align on the exact same right edge near the card's right border (390 - 16 - 16 = 358).
+    final rightEdges = [
+      for (var i = 0; i < 6; i++) tester.getRect(chevrons.at(i)).right,
+    ];
+    for (final right in rightEdges) {
+      expect(right, closeTo(358.0, 2.0));
+      expect(right, closeTo(rightEdges.first, 0.5));
+    }
+
+    // Short value labels (e.g. '排队') must sit right-aligned next to the chevron, not at the 50% midpoint.
+    final queueValueRect = tester.getRect(find.text('排队'));
+    expect(queueValueRect.right, greaterThan(325.0));
   });
 }
 

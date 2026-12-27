@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/rendering.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -25,8 +26,10 @@ class _ChatPageState extends ConsumerState<ChatPage> with WidgetsBindingObserver
   final Map<int, GlobalKey> _messageKeys = {};
   bool _showScrollToBottom = false;
   bool _autoFollow = true;
+  bool _userDragging = false;
   int _programmaticScrollDepth = 0;
   double? _lastViewportDimension;
+  double? _lastMaxScrollExtent;
   double _lastViewInsetBottom = 0;
   int? _highlightedMessageId;
   Timer? _highlightTimer;
@@ -57,7 +60,7 @@ class _ChatPageState extends ConsumerState<ChatPage> with WidgetsBindingObserver
           view == null ? 0.0 : view.viewInsets.bottom / view.devicePixelRatio;
       final grew = insetBottom > _lastViewInsetBottom + 1.0;
       _lastViewInsetBottom = insetBottom;
-      if (grew && _autoFollow) {
+      if (grew && _autoFollow && !_userDragging) {
         if (_showScrollToBottom) {
           setState(() => _showScrollToBottom = false);
         }
@@ -85,23 +88,77 @@ class _ChatPageState extends ConsumerState<ChatPage> with WidgetsBindingObserver
   void _onScroll() {
     if (!_scrollController.hasClients) return;
     final pos = _scrollController.position;
-    final currentViewport = pos.viewportDimension;
-    final viewportChanged =
-        _lastViewportDimension != null && (currentViewport - _lastViewportDimension!).abs() > 1.0;
-    _lastViewportDimension = currentViewport;
     final distance = pos.maxScrollExtent - pos.pixels;
-    if (_programmaticScrollDepth == 0) {
-      if (viewportChanged) {
-        if (_autoFollow && distance > 4) {
-          _scheduleScroll(animate: false);
-        }
-      } else if (distance > 80) {
+    if (_programmaticScrollDepth == 0 && distance > 80) {
+      _autoFollow = false;
+    }
+    _updateScrollVisibility();
+  }
+
+  bool _onScrollNotification(ScrollNotification notification) {
+    if (notification.depth != 0) return false;
+    if (notification is ScrollStartNotification) {
+      if (notification.dragDetails != null) {
+        _userDragging = true;
+      }
+    } else if (notification is UserScrollNotification) {
+      if (notification.direction == ScrollDirection.forward) {
         _autoFollow = false;
-      } else if (distance <= 40) {
-        _autoFollow = true;
+      } else if (notification.direction == ScrollDirection.idle) {
+        _userDragging = false;
+      }
+    } else if (notification is ScrollUpdateNotification) {
+      final delta = notification.scrollDelta ?? 0.0;
+      final distance = notification.metrics.maxScrollExtent - notification.metrics.pixels;
+      if (notification.dragDetails != null) {
+        _userDragging = true;
+        if (delta < -0.5) {
+          _autoFollow = false;
+        } else if (delta > 0.5 && distance <= 36) {
+          _autoFollow = true;
+        }
+      } else if (_programmaticScrollDepth == 0) {
+        if (delta < -0.5) {
+          _autoFollow = false;
+        } else if (delta > 0.5 && distance <= 36) {
+          _autoFollow = true;
+        }
+      }
+    } else if (notification is ScrollEndNotification) {
+      _userDragging = false;
+      if (_programmaticScrollDepth == 0) {
+        final distance = notification.metrics.maxScrollExtent - notification.metrics.pixels;
+        if (distance <= 4.0) {
+          _autoFollow = true;
+        }
       }
     }
     _updateScrollVisibility();
+    return false;
+  }
+
+  bool _onScrollMetricsNotification(ScrollMetricsNotification notification) {
+    if (notification.depth != 0) return false;
+    final metrics = notification.metrics;
+    final currentViewport = metrics.viewportDimension;
+    final currentMaxExtent = metrics.maxScrollExtent;
+    final viewportChanged =
+        _lastViewportDimension != null && (currentViewport - _lastViewportDimension!).abs() > 1.0;
+    final extentGrew =
+        _lastMaxScrollExtent != null && currentMaxExtent > _lastMaxScrollExtent! + 1.0;
+    _lastViewportDimension = currentViewport;
+    _lastMaxScrollExtent = currentMaxExtent;
+    final distance = currentMaxExtent - metrics.pixels;
+    if (_autoFollow &&
+        !_userDragging &&
+        _programmaticScrollDepth == 0 &&
+        (viewportChanged || extentGrew) &&
+        distance > 1.0) {
+      _scheduleScroll(animate: false);
+    } else {
+      _updateScrollVisibility();
+    }
+    return false;
   }
 
   Future<void> _focusMessage(int messageId) async {
@@ -282,7 +339,7 @@ class _ChatPageState extends ConsumerState<ChatPage> with WidgetsBindingObserver
           )
           .whenComplete(() {
         _programmaticScrollDepth = (_programmaticScrollDepth - 1).clamp(0, 99);
-        if (!mounted || !_autoFollow || !_scrollController.hasClients) return;
+        if (!mounted || !_autoFollow || _userDragging || !_scrollController.hasClients) return;
         final latest = _scrollController.position.maxScrollExtent;
         if ((latest - _scrollController.offset).abs() > 8) {
           _programmaticScrollDepth++;
@@ -301,7 +358,7 @@ class _ChatPageState extends ConsumerState<ChatPage> with WidgetsBindingObserver
         _programmaticScrollDepth = (_programmaticScrollDepth - 1).clamp(0, 99);
       }
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted || !_autoFollow || !_scrollController.hasClients) return;
+        if (!mounted || !_autoFollow || _userDragging || !_scrollController.hasClients) return;
         final settled = _scrollController.position.maxScrollExtent;
         if ((settled - _scrollController.offset).abs() > 1.0) {
           _programmaticScrollDepth++;
@@ -317,7 +374,7 @@ class _ChatPageState extends ConsumerState<ChatPage> with WidgetsBindingObserver
 
   void _scheduleScroll({required bool animate}) {
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || !_autoFollow || !_scrollController.hasClients) return;
+      if (!mounted || !_autoFollow || _userDragging || !_scrollController.hasClients) return;
       final target = _scrollController.position.maxScrollExtent;
       if ((_scrollController.offset - target).abs() < (animate ? 4.0 : 1.0)) return;
       _scrollToBottom(animate: animate);
@@ -505,23 +562,11 @@ class _ChatPageState extends ConsumerState<ChatPage> with WidgetsBindingObserver
                                   : state.messages.indexWhere((m) => m.id == activeTurn);
                               final streamIndex =
                                   anchor >= 0 ? anchor + 1 : state.messages.length;
-                              return NotificationListener<ScrollMetricsNotification>(
-                                onNotification: (notification) {
-                                  final metrics = notification.metrics;
-                                  final currentViewport = metrics.viewportDimension;
-                                  final changed = _lastViewportDimension != null &&
-                                      (currentViewport - _lastViewportDimension!).abs() > 1.0;
-                                  _lastViewportDimension = currentViewport;
-                                  if (_autoFollow &&
-                                      _programmaticScrollDepth == 0 &&
-                                      (changed || (metrics.maxScrollExtent - metrics.pixels) > 1.0)) {
-                                    _scheduleScroll(animate: false);
-                                  } else {
-                                    _updateScrollVisibility();
-                                  }
-                                  return false;
-                                },
-                                child: ListView.builder(
+                              return NotificationListener<ScrollNotification>(
+                                onNotification: _onScrollNotification,
+                                child: NotificationListener<ScrollMetricsNotification>(
+                                  onNotification: _onScrollMetricsNotification,
+                                  child: ListView.builder(
                                   controller: _scrollController,
                                   padding: const EdgeInsets.fromLTRB(16, 22, 16, 62),
                                   itemCount: state.messages.length + (state.streaming ? 1 : 0),
@@ -576,6 +621,7 @@ class _ChatPageState extends ConsumerState<ChatPage> with WidgetsBindingObserver
                                     );
                                   },
                                 ),
+                              ),
                               );
                             },
                           ),

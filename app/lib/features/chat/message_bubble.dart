@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
@@ -468,46 +469,79 @@ class _SwipeToQuoteWrapperState extends State<_SwipeToQuoteWrapper>
     return GestureDetector(
       behavior: HitTestBehavior.translucent,
       onLongPress: widget.onLongPress,
-      onHorizontalDragUpdate: _onDragUpdate,
-      onHorizontalDragEnd: _onDragEnd,
-      onHorizontalDragCancel: _onDragCancel,
-      child: Stack(
-        alignment: Alignment.centerRight,
-        children: [
-          if (_dragOffset < -4)
-            Positioned(
-              right: 4,
-              child: Opacity(
-                opacity: progress,
-                child: Transform.scale(
-                  scale: 0.72 + 0.28 * progress,
-                  child: Container(
-                    width: 34,
-                    height: 34,
-                    decoration: BoxDecoration(
-                      color: progress >= 1.0 ? p.accent : p.surfaceSoft,
-                      shape: BoxShape.circle,
-                    ),
-                    child: Icon(
-                      Icons.format_quote_rounded,
-                      size: 18,
-                      color: progress >= 1.0
-                          ? (p.accent.computeLuminance() > 0.35
-                              ? const Color(0xFF0F1221)
-                              : Colors.white)
-                          : p.accent,
+      child: RawGestureDetector(
+        behavior: HitTestBehavior.translucent,
+        gestures: <Type, GestureRecognizerFactory>{
+          _LeftOnlyHorizontalDragGestureRecognizer:
+              GestureRecognizerFactoryWithHandlers<_LeftOnlyHorizontalDragGestureRecognizer>(
+            () => _LeftOnlyHorizontalDragGestureRecognizer(debugOwner: this),
+            (_LeftOnlyHorizontalDragGestureRecognizer instance) {
+              instance
+                ..dragStartBehavior = DragStartBehavior.down
+                ..onlyAcceptDragOnThreshold = true
+                ..onUpdate = _onDragUpdate
+                ..onEnd = _onDragEnd
+                ..onCancel = _onDragCancel;
+            },
+          ),
+        },
+        child: Stack(
+          alignment: Alignment.centerRight,
+          children: [
+            if (_dragOffset < -4)
+              Positioned(
+                right: 4,
+                child: Opacity(
+                  opacity: progress,
+                  child: Transform.scale(
+                    scale: 0.72 + 0.28 * progress,
+                    child: Container(
+                      width: 34,
+                      height: 34,
+                      decoration: BoxDecoration(
+                        color: progress >= 1.0 ? p.accent : p.surfaceSoft,
+                        shape: BoxShape.circle,
+                      ),
+                      child: Icon(
+                        Icons.format_quote_rounded,
+                        size: 18,
+                        color: progress >= 1.0
+                            ? (p.accent.computeLuminance() > 0.35
+                                ? const Color(0xFF0F1221)
+                                : Colors.white)
+                            : p.accent,
+                      ),
                     ),
                   ),
                 ),
               ),
+            Transform.translate(
+              offset: Offset(_dragOffset, 0),
+              child: widget.child,
             ),
-          Transform.translate(
-            offset: Offset(_dragOffset, 0),
-            child: widget.child,
-          ),
-        ],
+          ],
+        ),
       ),
     );
+  }
+}
+
+/// Accepts only leftward horizontal drags (for swipe-to-quote) and immediately
+/// yields rightward drags so drawer edge/body swipe gestures are never blocked.
+class _LeftOnlyHorizontalDragGestureRecognizer extends HorizontalDragGestureRecognizer {
+  _LeftOnlyHorizontalDragGestureRecognizer({super.debugOwner});
+
+  @override
+  bool hasSufficientGlobalDistanceToAccept(
+    PointerDeviceKind pointerDeviceKind,
+    double? deviceTouchSlop,
+  ) {
+    final slop = computeHitSlop(pointerDeviceKind, gestureSettings);
+    if (globalDistanceMoved > slop * 0.5) {
+      resolve(GestureDisposition.rejected);
+      return false;
+    }
+    return globalDistanceMoved < -slop;
   }
 }
 

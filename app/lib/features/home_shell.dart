@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -31,6 +32,8 @@ class _HomeShellState extends ConsumerState<HomeShell> {
   StreamSubscription<Map<String, dynamic>>? _eventSub;
   StreamSubscription<bool>? _statusSub;
   bool _openingShare = false;
+  double _drawerSwipeDx = 0.0;
+  bool _drawerOpenedInSwipe = false;
 
   @override
   void initState() {
@@ -442,6 +445,7 @@ class _HomeShellState extends ConsumerState<HomeShell> {
 
     final unread = feed.unreadCount;
     final hasCompact = ref.watch(commandsProvider).value?.any((c) => c.name == 'compact') ?? false;
+    final isSelectingMessage = ref.watch(selectingMessageIdProvider) != null;
 
     return Scaffold(
       key: _scaffoldKey,
@@ -464,15 +468,58 @@ class _HomeShellState extends ConsumerState<HomeShell> {
             onRefreshFeed: () => ref.read(feedControllerProvider.notifier).refresh(),
           ),
           Expanded(
-            child: IndexedStack(
-              index: _index,
-              children: [
-                ChatPage(onOpenSettings: () => unawaited(_openSettings())),
-                feed_page.FeedPage(
-                  onOpenChat: () => setState(() => _index = 0),
-                  onOpenSettings: () => unawaited(_openSettings()),
-                ),
-              ],
+            child: RawGestureDetector(
+              behavior: HitTestBehavior.translucent,
+              gestures: isSelectingMessage
+                  ? const <Type, GestureRecognizerFactory>{}
+                  : <Type, GestureRecognizerFactory>{
+                      _RightOnlyHorizontalDragGestureRecognizer:
+                          GestureRecognizerFactoryWithHandlers<
+                              _RightOnlyHorizontalDragGestureRecognizer>(
+                        () => _RightOnlyHorizontalDragGestureRecognizer(debugOwner: this),
+                        (_RightOnlyHorizontalDragGestureRecognizer instance) {
+                          instance
+                            ..dragStartBehavior = DragStartBehavior.down
+                            ..onlyAcceptDragOnThreshold = true
+                            ..onStart = (_) {
+                              _drawerSwipeDx = 0.0;
+                              _drawerOpenedInSwipe = false;
+                            }
+                            ..onUpdate = (details) {
+                              _drawerSwipeDx += details.delta.dx;
+                              if (!_drawerOpenedInSwipe && _drawerSwipeDx >= 48.0) {
+                                _drawerOpenedInSwipe = true;
+                                _scaffoldKey.currentState?.openDrawer();
+                              }
+                            }
+                            ..onEnd = (details) {
+                              final velocity = details.primaryVelocity ?? 0.0;
+                              if (!_drawerOpenedInSwipe &&
+                                  _drawerSwipeDx > 16.0 &&
+                                  velocity > 260.0) {
+                                _drawerOpenedInSwipe = true;
+                                _scaffoldKey.currentState?.openDrawer();
+                              }
+                              _drawerSwipeDx = 0.0;
+                              _drawerOpenedInSwipe = false;
+                            }
+                            ..onCancel = () {
+                              _drawerSwipeDx = 0.0;
+                              _drawerOpenedInSwipe = false;
+                            };
+                        },
+                      ),
+                    },
+              child: IndexedStack(
+                index: _index,
+                children: [
+                  ChatPage(onOpenSettings: () => unawaited(_openSettings())),
+                  feed_page.FeedPage(
+                    onOpenChat: () => setState(() => _index = 0),
+                    onOpenSettings: () => unawaited(_openSettings()),
+                  ),
+                ],
+              ),
             ),
           ),
         ],
@@ -615,8 +662,8 @@ class _HomeShellState extends ConsumerState<HomeShell> {
                         fontWeight: FontWeight.w600,
                       ),
                     ),
-                    const Spacer(),
-                    Flexible(
+                    const SizedBox(width: 8),
+                    Expanded(
                       child: Text(
                         config.isConfigured
                             ? config.baseUrl.replaceFirst(RegExp(r'^https?://'), '')
@@ -1116,5 +1163,25 @@ class _MessageSearchDialogState extends State<_MessageSearchDialog> {
         TextButton(onPressed: () => Navigator.of(context).pop(), child: const Text('关闭')),
       ],
     );
+  }
+}
+
+/// Accepts only rightward horizontal drags so users can swipe right anywhere
+/// on the main screen (outside Android's edge back-gesture zone) to open the
+/// navigation drawer without competing with leftward swipe-to-quote gestures.
+class _RightOnlyHorizontalDragGestureRecognizer extends HorizontalDragGestureRecognizer {
+  _RightOnlyHorizontalDragGestureRecognizer({super.debugOwner});
+
+  @override
+  bool hasSufficientGlobalDistanceToAccept(
+    PointerDeviceKind pointerDeviceKind,
+    double? deviceTouchSlop,
+  ) {
+    final slop = computeHitSlop(pointerDeviceKind, gestureSettings);
+    if (globalDistanceMoved < -slop * 0.5) {
+      resolve(GestureDisposition.rejected);
+      return false;
+    }
+    return globalDistanceMoved > slop;
   }
 }
