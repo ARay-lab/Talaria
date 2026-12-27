@@ -894,7 +894,7 @@ void main() {
     expect(idsAfterRefresh, [10, 11, 20, 21]);
     expect(db.storedMessages.keys, isNot(contains(30)));
     expect(db.storedMessages.keys, isNot(contains(31)));
-    expect(db.storedCancelledQueued, contains(30));
+    expect(db.storedCancelledByServer['http://fake.test'], contains(30));
 
     // 2. Cold start from cache (even if stale cache still had 30/31) hides them before network finishes.
     db.storedMessages[30] = cancelledQueuedUser;
@@ -990,6 +990,215 @@ void main() {
 
     await tester.pump(const Duration(seconds: 3));
   });
+
+  test('PR Review 2 P2-2: SSE queued-cancel removes promoted turn and late WS marker reconciles ended turn; running stop stays visible',
+      () async {
+    SharedPreferences.setMockInitialValues({
+      'talaria.server_url': 'http://fake.test',
+      'talaria.token': 'tok',
+    });
+    final prefs = await SharedPreferences.getInstance();
+    final db = _FakeMemoryDatabase();
+    final api = _ControlledRefreshApi()..turns = true;
+    addTearDown(api.close);
+
+    final container = ProviderContainer(
+      overrides: [
+        sharedPreferencesProvider.overrideWithValue(prefs),
+        apiProvider.overrideWithValue(api),
+        cacheEnabledProvider.overrideWithValue(true),
+        databaseProvider.overrideWithValue(db),
+      ],
+    );
+    addTearDown(container.dispose);
+    final chat = container.read(chatControllerProvider.notifier);
+
+    // Subcase A: A (100) finishes via SSE, promoting B (101); then B's SSE delivers message.cancelled with cancelled_queued.
+    chat.accept({
+      'turn_id': 100,
+      'status': 'running',
+      'message': {'id': 100, 'segment_id': 1, 'role': 'user', 'content_md': 'A', 'source_type': 'user'},
+    });
+    chat.accept({
+      'turn_id': 101,
+      'status': 'queued',
+      'message': {'id': 101, 'segment_id': 1, 'role': 'user', 'content_md': 'B-queued', 'source_type': 'user'},
+    });
+
+    // A completes via SSE -> B (101) is promoted into state.messages and SSE subscribes to 101.
+    api.controllers[100]!.add(SseFrame('message.completed', {
+      'message': {'id': 105, 'segment_id': 1, 'role': 'assistant', 'content_md': 'reply-A', 'source_type': 'agent'},
+    }));
+    await Future<void>.delayed(Duration.zero);
+    expect(container.read(chatControllerProvider).turns, [101]);
+    expect(container.read(chatControllerProvider).messages.any((m) => m.id == 101), isTrue);
+
+    // B's SSE delivers cancelled_queued terminal frame -> removes already-promoted 101 and skips 106.
+    api.controllers[101]!.add(SseFrame('message.cancelled', {
+      'cancelled_queued': true,
+      'message': {
+        'id': 106,
+        'segment_id': 1,
+        'role': 'assistant',
+        'content_md': '已停止生成。',
+        'source_type': 'cancelled_queued',
+      },
+    }));
+    await Future<void>.delayed(Duration.zero);
+    expect(container.read(chatControllerProvider).messages.map((m) => m.id).toList(), [100, 105]);
+    expect(db.storedCancelledByServer['http://fake.test'], contains(101));
+
+    // Subcase B: C (110) finishes via SSE without cancelled_queued marker, then late WS delivers cancelled_queued -> cleans up 110 & 111.
+    chat.accept({
+      'turn_id': 110,
+      'status': 'running',
+      'message': {'id': 110, 'segment_id': 1, 'role': 'user', 'content_md': 'C-late-ws', 'source_type': 'user'},
+    });
+    api.controllers[110]!.add(SseFrame('message.cancelled', {
+      'message': {'id': 111, 'segment_id': 1, 'role': 'assistant', 'content_md': '已停止生成。', 'source_type': 'stopped'},
+    }));
+    await Future<void>.delayed(Duration.zero);
+    expect(container.read(chatControllerProvider).messages.any((m) => m.id == 110), isTrue);
+    expect(container.read(chatControllerProvider).messages.any((m) => m.id == 111), isTrue);
+
+    chat.applyRealtimeEvent({
+      'type': 'chat.stopped',
+      'payload': {
+        'turn_id': 110,
+        'status': 'cancelled',
+        'cancelled_queued': true,
+        'message': {
+          'id': 111,
+          'segment_id': 1,
+          'role': 'assistant',
+          'content_md': '已停止生成。',
+          'source_type': 'cancelled_queued',
+        },
+      },
+    });
+    await Future<void>.delayed(Duration.zero);
+    expect(container.read(chatControllerProvider).messages.any((m) => m.id == 110 || m.id == 111), isFalse);
+    expect(db.storedCancelledByServer['http://fake.test'], contains(110));
+
+    // Subcase C: Running turn D (120) stopped via SSE (source_type='stopped') stays visible.
+    chat.accept({
+      'turn_id': 120,
+      'status': 'running',
+      'message': {'id': 120, 'segment_id': 1, 'role': 'user', 'content_md': 'D-running', 'source_type': 'user'},
+    });
+    api.controllers[120]!.add(SseFrame('message.cancelled', {
+      'message': {
+        'id': 121,
+        'segment_id': 1,
+        'role': 'assistant',
+        'content_md': 'partial\n\n已停止生成。',
+        'source_type': 'stopped',
+      },
+    }));
+    await Future<void>.delayed(Duration.zero);
+    expect(container.read(chatControllerProvider).messages.any((m) => m.id == 120), isTrue);
+    expect(container.read(chatControllerProvider).messages.any((m) => m.id == 121), isTrue);
+  });
+
+  test('PR Review 2 P2-3: switching servers isolates cancelled-queued turn IDs across refresh and cold start',
+      () async {
+    SharedPreferences.setMockInitialValues({
+      'talaria.server_url': 'http://server-a.test',
+      'talaria.token': 'tok-a',
+    });
+    final prefs = await SharedPreferences.getInstance();
+    final db = _FakeMemoryDatabase();
+
+    final apiA = _ControlledRefreshApi(
+      config: const AppConfig(serverUrl: 'http://server-a.test', token: 'tok-a'),
+    )
+      ..turns = true
+      ..nextMessages = const [
+        Message(id: 30, segmentId: 1, role: 'user', contentMd: 'A-cancelled', sourceType: 'user'),
+        Message(
+          id: 31,
+          segmentId: 1,
+          role: 'assistant',
+          contentMd: '已停止生成。',
+          sourceType: 'cancelled_queued',
+          replyToTurnId: 30,
+        ),
+      ]
+      ..nextCancelledQueued = {30};
+    addTearDown(apiA.close);
+
+    final apiB = _ControlledRefreshApi(
+      config: const AppConfig(serverUrl: 'http://server-b.test', token: 'tok-b'),
+    )
+      ..turns = true
+      ..nextMessages = const [
+        Message(id: 30, segmentId: 1, role: 'user', contentMd: 'B-normal-30', sourceType: 'user'),
+        Message(
+          id: 31,
+          segmentId: 1,
+          role: 'assistant',
+          contentMd: 'B-normal-reply-31',
+          sourceType: 'agent',
+          replyToTurnId: 30,
+        ),
+      ]
+      ..nextCancelledQueued = const {};
+    addTearDown(apiB.close);
+
+    TalariaApi activeApi = apiA;
+    final container = ProviderContainer(
+      overrides: [
+        sharedPreferencesProvider.overrideWithValue(prefs),
+        apiProvider.overrideWith((ref) {
+          ref.watch(configProvider.select((c) => (c.baseUrl, c.token)));
+          return activeApi;
+        }),
+        cacheEnabledProvider.overrideWithValue(true),
+        databaseProvider.overrideWithValue(db),
+      ],
+    );
+    addTearDown(container.dispose);
+
+    // 1. Load Server A: turn 30 is hidden and cached under server-a.
+    await container.read(chatControllerProvider.notifier).initialize();
+    await Future<void>.delayed(Duration.zero);
+    expect(container.read(chatControllerProvider).messages, isEmpty);
+    expect(db.storedCancelledByServer['http://server-a.test'], {30});
+
+    // 2. Switch to Server B where IDs 30 & 31 are legitimate normal messages.
+    activeApi = apiB;
+    await container.read(configProvider.notifier).saveConfig(
+          const AppConfig(serverUrl: 'http://server-b.test', token: 'tok-b'),
+        );
+    await container.read(chatControllerProvider.notifier).resetAndLoad();
+    await Future<void>.delayed(Duration.zero);
+
+    expect(container.read(chatControllerProvider).messages.map((m) => m.id).toList(), [30, 31]);
+    expect(db.storedCancelledByServer['http://server-b.test'], isEmpty);
+
+    // Subsequent refresh on Server B keeps 30 & 31 visible.
+    await container.read(chatControllerProvider.notifier).refresh();
+    expect(container.read(chatControllerProvider).messages.map((m) => m.id).toList(), [30, 31]);
+
+    // 3. Cold start on Server B loads 30 & 31 from Server B cache without being filtered by Server A's {30}.
+    final coldGate = Completer<List<Message>>();
+    apiB.nextRefreshGate = coldGate;
+    final coldContainer = ProviderContainer(
+      overrides: [
+        sharedPreferencesProvider.overrideWithValue(prefs),
+        apiProvider.overrideWithValue(apiB),
+        cacheEnabledProvider.overrideWithValue(true),
+        databaseProvider.overrideWithValue(db),
+      ],
+    );
+    addTearDown(coldContainer.dispose);
+    final initB = coldContainer.read(chatControllerProvider.notifier).initialize();
+    await Future<void>.delayed(Duration.zero);
+    expect(coldContainer.read(chatControllerProvider).messages.map((m) => m.id).toList(), [30, 31]);
+    coldGate.complete(apiB.nextMessages);
+    await initB;
+    expect(coldContainer.read(chatControllerProvider).messages.map((m) => m.id).toList(), [30, 31]);
+  });
 }
 
 class _FeedFilterTestApi extends _IssueTestApi {
@@ -1003,7 +1212,14 @@ class _FeedFilterTestApi extends _IssueTestApi {
 }
 
 class _ControlledRefreshApi extends _IssueTestApi {
-  _ControlledRefreshApi() : super();
+  _ControlledRefreshApi({AppConfig? config})
+      : _overrideConfig = config,
+        super();
+
+  final AppConfig? _overrideConfig;
+
+  @override
+  AppConfig get config => _overrideConfig ?? super.config;
 
   Completer<List<Message>>? nextRefreshGate;
   List<Map<String, dynamic>> nextPending = const [];
@@ -1027,35 +1243,55 @@ class _ControlledRefreshApi extends _IssueTestApi {
 }
 
 class _FakeMemoryDatabase implements AppDatabase {
+  String? currentMessagesServer;
   final Map<int, Message> storedMessages = {};
-  Set<int> storedCancelledQueued = {};
+  final Map<String, Set<int>> storedCancelledByServer = {};
 
   @override
-  Future<void> cacheMessages(List<Message> messages) async {
+  Future<void> cacheMessages(List<Message> messages, {String? serverKey}) async {
+    if (serverKey != null && serverKey.isNotEmpty) {
+      if (currentMessagesServer != null && currentMessagesServer != serverKey) {
+        storedMessages.clear();
+      }
+      currentMessagesServer = serverKey;
+    }
     for (final m in messages) {
       if (m.id > 0) storedMessages[m.id] = m;
     }
   }
 
   @override
-  Future<void> deleteCachedMessages(Iterable<int> ids) async {
+  Future<void> deleteCachedMessages(Iterable<int> ids, {String? serverKey}) async {
+    if (serverKey != null &&
+        serverKey.isNotEmpty &&
+        currentMessagesServer != null &&
+        currentMessagesServer != serverKey) {
+      return;
+    }
     for (final id in ids) {
       storedMessages.remove(id);
     }
   }
 
   @override
-  Future<List<Message>> readCachedMessages({int limit = 300}) async {
+  Future<List<Message>> readCachedMessages({int limit = 300, String? serverKey}) async {
+    if (serverKey != null &&
+        serverKey.isNotEmpty &&
+        currentMessagesServer != null &&
+        currentMessagesServer != serverKey) {
+      return const [];
+    }
     final list = storedMessages.values.toList()..sort((a, b) => a.id.compareTo(b.id));
     return list;
   }
 
   @override
-  Future<Set<int>> readCancelledQueuedTurns() async => Set<int>.of(storedCancelledQueued);
+  Future<Set<int>> readCancelledQueuedTurns(String serverKey) async =>
+      Set<int>.of(storedCancelledByServer[serverKey] ?? const {});
 
   @override
-  Future<void> cacheCancelledQueuedTurns(Set<int> ids) async {
-    storedCancelledQueued = Set<int>.of(ids);
+  Future<void> cacheCancelledQueuedTurns(String serverKey, Set<int> ids) async {
+    storedCancelledByServer[serverKey] = Set<int>.of(ids);
   }
 
   @override

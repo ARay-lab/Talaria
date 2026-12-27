@@ -134,7 +134,7 @@ async def test_ten_turn_history_and_snapshot_when_observer_falls_behind(app):
     await stream.aclose()
 
 
-async def test_cancel_waiting_turn_is_immediate(app):
+async def test_cancel_waiting_turn_is_immediate(app, client, auth_headers):
     svc = app.state.services
     release = asyncio.Event()
     svc.hermes = FakeHermes(events=happy_events(), wait_event=release)

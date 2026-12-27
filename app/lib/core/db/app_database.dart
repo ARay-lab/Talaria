@@ -53,57 +53,78 @@ class AppDatabase extends _$AppDatabase {
   @override
   int get schemaVersion => 1;
 
-  Future<void> cacheMessages(List<Message> messages) async {
+  Future<void> cacheMessages(List<Message> messages, {String? serverKey}) async {
     final db = this;
-    await db.batch((batch) {
-      batch.insertAllOnConflictUpdate(
-        db.cachedMessages,
-        messages
-            .where((m) => m.id > 0)
-            .map(
-              (m) => CachedMessagesCompanion.insert(
-                id: Value(m.id),
-                segmentId: m.segmentId,
-                role: m.role,
-                contentMd: m.contentMd,
-                openuiDsl: Value(m.openuiDsl),
-                toolTraceJson: Value(_encodeTools(m)),
-                quoteRefJson: Value(m.quoteRef == null ? null : _jsonEncode(m.quoteRef!)),
-                attachmentsJson: Value(_jsonEncode(m.attachments.map((a) => {
-                      'id': a.id,
-                      'filename': a.filename,
-                      'mime_type': a.mimeType,
-                      'size': a.size,
-                      'kind': a.kind,
-                      'url': a.url,
-                    }).toList())),
-                sourceType: Value(m.sourceType),
-                createdAt: m.createdAt,
-              ),
-            )
-            .toList(),
-      );
+    await db.transaction(() async {
+      if (serverKey != null && serverKey.isNotEmpty) {
+        final previousServer = await getMeta('cached_messages_server');
+        if (previousServer != null && previousServer != serverKey) {
+          await delete(db.cachedMessages).go();
+        }
+        await setMeta('cached_messages_server', serverKey);
+      }
+      await db.batch((batch) {
+        batch.insertAllOnConflictUpdate(
+          db.cachedMessages,
+          messages
+              .where((m) => m.id > 0)
+              .map(
+                (m) => CachedMessagesCompanion.insert(
+                  id: Value(m.id),
+                  segmentId: m.segmentId,
+                  role: m.role,
+                  contentMd: m.contentMd,
+                  openuiDsl: Value(m.openuiDsl),
+                  toolTraceJson: Value(_encodeTools(m)),
+                  quoteRefJson: Value(m.quoteRef == null ? null : _jsonEncode(m.quoteRef!)),
+                  attachmentsJson: Value(_jsonEncode(m.attachments.map((a) => {
+                        'id': a.id,
+                        'filename': a.filename,
+                        'mime_type': a.mimeType,
+                        'size': a.size,
+                        'kind': a.kind,
+                        'url': a.url,
+                      }).toList())),
+                  sourceType: Value(m.sourceType),
+                  createdAt: m.createdAt,
+                ),
+              )
+              .toList(),
+        );
+      });
     });
   }
 
-  Future<void> deleteCachedMessages(Iterable<int> ids) async {
+  Future<void> deleteCachedMessages(Iterable<int> ids, {String? serverKey}) async {
     final list = ids.where((id) => id > 0).toList();
     if (list.isEmpty) return;
+    if (serverKey != null && serverKey.isNotEmpty) {
+      final currentServer = await getMeta('cached_messages_server');
+      if (currentServer != null && currentServer != serverKey) return;
+    }
     await (delete(cachedMessages)..where((t) => t.id.isIn(list))).go();
   }
 
-  Future<Set<int>> readCancelledQueuedTurns() async {
-    final decoded = _decodeJson(await getMeta('cancelled_queued_turns') ?? '[]', const []);
+  String _cancelledKey(String serverKey) => 'cancelled_queued_turns::$serverKey';
+
+  Future<Set<int>> readCancelledQueuedTurns(String serverKey) async {
+    if (serverKey.isEmpty) return <int>{};
+    final decoded = _decodeJson(await getMeta(_cancelledKey(serverKey)) ?? '[]', const []);
     if (decoded is! List) return <int>{};
     return decoded.whereType<num>().map((e) => e.toInt()).where((id) => id > 0).toSet();
   }
 
-  Future<void> cacheCancelledQueuedTurns(Set<int> ids) async {
+  Future<void> cacheCancelledQueuedTurns(String serverKey, Set<int> ids) async {
+    if (serverKey.isEmpty) return;
     final sorted = ids.where((id) => id > 0).toList()..sort();
-    await setMeta('cancelled_queued_turns', _jsonEncode(sorted));
+    await setMeta(_cancelledKey(serverKey), _jsonEncode(sorted));
   }
 
-  Future<List<Message>> readCachedMessages({int limit = 300}) async {
+  Future<List<Message>> readCachedMessages({int limit = 300, String? serverKey}) async {
+    if (serverKey != null && serverKey.isNotEmpty) {
+      final currentServer = await getMeta('cached_messages_server');
+      if (currentServer != null && currentServer != serverKey) return const [];
+    }
     final query = select(cachedMessages)..orderBy([(t) => OrderingTerm.desc(t.id)])..limit(limit);
     final rows = await query.get();
     final reversed = rows.reversed.toList();

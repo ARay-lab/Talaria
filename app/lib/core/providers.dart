@@ -229,6 +229,7 @@ class ChatController extends Notifier<ChatState> {
 
   TalariaApi? _api() => ref.read(apiProvider);
   AppDatabase? _db() => ref.read(databaseProvider);
+  String _serverKey() => _api()?.config.baseUrl ?? ref.read(configProvider).baseUrl;
 
   Future<void> resetAndLoad() async {
     _initialized = false;
@@ -271,12 +272,13 @@ class ChatController extends Notifier<ChatState> {
     if (!ref.read(configProvider).isConfigured) return;
     _initialized = true;
     final gen = _generation;
+    final serverKey = _serverKey();
     if (state.messages.isEmpty && ref.read(cacheEnabledProvider)) {
       final db = _db();
       if (db != null) {
         try {
-          final cachedCancelled = await db.readCancelledQueuedTurns();
-          final cached = await db.readCachedMessages();
+          final cachedCancelled = await db.readCancelledQueuedTurns(serverKey);
+          final cached = await db.readCachedMessages(serverKey: serverKey);
           if (_current(gen)) {
             _cancelledQueued.addAll(cachedCancelled);
             final visible = _filterHiddenMessages(cached, _cancelledQueued);
@@ -300,6 +302,7 @@ class ChatController extends Notifier<ChatState> {
   Future<void> _load(int gen) async {
     final api = _api();
     if (api == null) return;
+    final serverKey = api.config.baseUrl;
     final turnsBeforeLoad = state.turns.toSet();
     state = state.copyWith(loading: state.messages.isEmpty);
     try {
@@ -372,32 +375,59 @@ class ChatController extends Notifier<ChatState> {
         _subscribe();
       }
       final cacheable = visibleFetched.where((m) => !liveQueuedIds.contains(m.id)).toList();
-      unawaited(_cacheMessages(cacheable, pruneIds: hiddenMessageIds));
+      final cancelledSnapshot = Set<int>.of(_cancelledQueued);
+      unawaited(
+        _cacheMessages(
+          gen,
+          serverKey,
+          cacheable,
+          pruneIds: hiddenMessageIds,
+          cancelledSnapshot: cancelledSnapshot,
+        ),
+      );
     } catch (e) {
       if (_current(gen)) state = state.copyWith(loading: false, error: '加载消息失败：$e');
     }
   }
 
-  Future<void> _cacheMessages(List<Message> messages, {Set<int> pruneIds = const {}}) async {
+  Future<void> _cacheMessages(
+    int gen,
+    String serverKey,
+    List<Message> messages, {
+    Set<int> pruneIds = const {},
+    required Set<int> cancelledSnapshot,
+  }) async {
     if (!ref.read(cacheEnabledProvider)) return;
     final db = _db();
     if (db == null) return;
     try {
-      await db.cacheMessages(messages);
+      await db.cacheCancelledQueuedTurns(serverKey, cancelledSnapshot);
+      if (!_current(gen)) return;
+      await db.cacheMessages(messages, serverKey: serverKey);
+      if (!_current(gen)) return;
       if (pruneIds.isNotEmpty) {
-        await db.deleteCachedMessages(pruneIds);
+        await db.deleteCachedMessages(pruneIds, serverKey: serverKey);
       }
-      await db.cacheCancelledQueuedTurns(_cancelledQueued);
     } catch (_) {}
   }
 
-  Future<void> _persistCancelledQueued(int turnId, {int? resultId}) async {
+  Future<void> _persistCancelledQueued(
+    int gen,
+    String serverKey,
+    int turnId, {
+    int? resultId,
+    required Set<int> cancelledSnapshot,
+  }) async {
     if (!ref.read(cacheEnabledProvider)) return;
     final db = _db();
     if (db == null) return;
     try {
-      await db.deleteCachedMessages([turnId, if (resultId != null) resultId]);
-      await db.cacheCancelledQueuedTurns(_cancelledQueued);
+      await db.cacheCancelledQueuedTurns(serverKey, cancelledSnapshot);
+      if (!_current(gen)) return;
+      await db.deleteCachedMessages(
+        [turnId, if (resultId != null) resultId],
+        serverKey: serverKey,
+      );
     } catch (_) {}
   }
 
@@ -483,6 +513,34 @@ class ChatController extends Notifier<ChatState> {
     state = state.copyWith(messages: filtered, queuedMessages: nextQueued);
   }
 
+  void _applyCancelledQueued(int turnId, {int? resultId}) {
+    _cancelledQueued.add(turnId);
+    final filtered = state.messages.where((m) {
+      if (m.id == turnId) return false;
+      if (resultId != null && m.id == resultId) return false;
+      if (m.replyToTurnId == turnId) return false;
+      if (m.sourceType == 'cancelled_queued' && m.replyToTurnId == turnId) return false;
+      return true;
+    }).toList();
+    final nextQueued = Map<int, Message>.of(state.queuedMessages)..remove(turnId);
+    if (filtered.length != state.messages.length ||
+        nextQueued.length != state.queuedMessages.length) {
+      state = state.copyWith(messages: filtered, queuedMessages: nextQueued);
+    }
+    final gen = _generation;
+    final serverKey = _serverKey();
+    final snapshot = Set<int>.of(_cancelledQueued);
+    unawaited(
+      _persistCancelledQueued(
+        gen,
+        serverKey,
+        turnId,
+        resultId: resultId,
+        cancelledSnapshot: snapshot,
+      ),
+    );
+  }
+
   void accept(Map<String, dynamic> data) {
     final id = data['turn_id'];
     final turnId = id is int ? id : null;
@@ -506,9 +564,16 @@ class ChatController extends Notifier<ChatState> {
         state.queuedMessages.containsKey(turnId);
     final incomingMessage = _parseMessage(data['message'], replyToTurnId: turnId);
     final incomingResult = _parseMessage(data['result'], replyToTurnId: turnId);
+    final explicitQueuedCancel = data['cancelled_queued'] == true ||
+        incomingMessage?.sourceType == 'cancelled_queued' ||
+        incomingResult?.sourceType == 'cancelled_queued';
+    final resultId = incomingResult?.id ??
+        (incomingMessage != null && !incomingMessage.isUser ? incomingMessage.id : null);
 
     if (_ended.contains(turnId)) {
-      if (!_cancelledQueued.contains(turnId)) {
+      if (explicitQueuedCancel) {
+        _applyCancelledQueued(turnId, resultId: resultId);
+      } else if (!_cancelledQueued.contains(turnId)) {
         if (incomingMessage != null && !incomingMessage.isUser) {
           addIncomingMessage(incomingMessage);
         }
@@ -520,15 +585,9 @@ class ChatController extends Notifier<ChatState> {
     }
 
     if (isTerminal) {
-      final explicitQueuedCancel = data['cancelled_queued'] == true ||
-          incomingMessage?.sourceType == 'cancelled_queued' ||
-          incomingResult?.sourceType == 'cancelled_queued';
       final cancelledWhileQueued = status == 'cancelled' && (wasQueued || explicitQueuedCancel);
       if (cancelledWhileQueued) {
-        _cancelledQueued.add(turnId);
-        final resultId = incomingResult?.id ??
-            (incomingMessage != null && !incomingMessage.isUser ? incomingMessage.id : null);
-        unawaited(_persistCancelledQueued(turnId, resultId: resultId));
+        _applyCancelledQueued(turnId, resultId: resultId);
       } else {
         if (incomingMessage != null) addIncomingMessage(incomingMessage);
         if (incomingResult != null) addIncomingMessage(incomingResult);
@@ -622,8 +681,11 @@ class ChatController extends Notifier<ChatState> {
                   .toList(),
             );
           } else if (['message.completed', 'message.failed', 'message.cancelled'].contains(frame.event)) {
-            _add(data['message'], replyToTurnId: id);
-            _finish(id, error: data['error'] as String?);
+            accept({
+              ...data,
+              'turn_id': id,
+              'status': frame.event.substring('message.'.length),
+            });
             return;
           } else {
             _frame(frame);
