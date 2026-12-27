@@ -68,7 +68,7 @@ object NotificationHelper {
 
     fun connectionNotification(context: Context, statusText: String): Notification {
         val builder = NotificationCompat.Builder(context, BackgroundPolicy.CHANNEL_CONNECTION)
-            .setSmallIcon(R.drawable.ic_stat_talaria)
+            .setSmallIcon(R.drawable.ic_notification_talaria)
             .setContentTitle("Talaria 后台连接")
             .setContentText(statusText)
             .setOngoing(true)
@@ -107,7 +107,7 @@ object NotificationHelper {
         val entity = if (targetId > 0) targetId else eventId
         val notificationId = 2000 + (entity % 100000000).toInt() * 2 + (if (feed) 1 else 0)
         val builder = NotificationCompat.Builder(context, channel)
-            .setSmallIcon(R.drawable.ic_stat_talaria)
+            .setSmallIcon(R.drawable.ic_notification_talaria)
             .setContentTitle(title.ifBlank { ServicePrefs.assistantName(context) })
             .setContentText(body)
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))

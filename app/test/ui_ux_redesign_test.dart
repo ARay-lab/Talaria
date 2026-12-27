@@ -1,0 +1,265 @@
+import 'dart:async';
+
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:talaria/app.dart';
+import 'package:talaria/core/api_client.dart';
+import 'package:talaria/core/brand.dart';
+import 'package:talaria/core/config.dart';
+import 'package:talaria/core/models.dart';
+import 'package:talaria/core/native_bridge.dart';
+import 'package:talaria/core/providers.dart';
+import 'package:talaria/core/theme.dart';
+import 'package:talaria/core/ui_primitives.dart';
+import 'package:talaria/features/chat/chat_page.dart';
+import 'package:talaria/features/chat/message_bubble.dart';
+import 'package:talaria/features/share/share_intake_sheet.dart';
+
+double _contrastRatio(Color foreground, Color background) {
+  final effectiveFg = foreground.a < 1.0 ? Color.alphaBlend(foreground, background) : foreground;
+  final l1 = effectiveFg.computeLuminance();
+  final l2 = background.computeLuminance();
+  final lighter = l1 > l2 ? l1 : l2;
+  final darker = l1 > l2 ? l2 : l1;
+  return (lighter + 0.05) / (darker + 0.05);
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  test('Nebula Air light and dark palettes satisfy WCAG AA (>= 4.5:1) contrast', () {
+    for (final (name, p) in [('light', TalariaPalette.light), ('dark', TalariaPalette.dark)]) {
+      expect(_contrastRatio(p.textPrimary, p.canvas), greaterThanOrEqualTo(4.5), reason: '$name textPrimary/canvas');
+      expect(_contrastRatio(p.textPrimary, p.aiBubble), greaterThanOrEqualTo(4.5), reason: '$name textPrimary/aiBubble');
+      expect(_contrastRatio(p.userBubbleText, p.userBubble), greaterThanOrEqualTo(4.5), reason: '$name userBubble');
+      expect(_contrastRatio(p.textMuted, p.elevated), greaterThanOrEqualTo(4.5), reason: '$name textMuted/elevated');
+      expect(_contrastRatio(p.textSubtle, p.elevated), greaterThanOrEqualTo(4.5), reason: '$name textSubtle/elevated');
+      expect(_contrastRatio(p.textSubtle, p.canvas), greaterThanOrEqualTo(4.5), reason: '$name textSubtle/canvas');
+      expect(_contrastRatio(p.textSubtle, p.aiBubble), greaterThanOrEqualTo(4.5), reason: '$name textSubtle/aiBubble');
+      expect(_contrastRatio(p.accent, Color.alphaBlend(p.accentSoft, p.elevated)), greaterThanOrEqualTo(4.5),
+          reason: '$name accent/accentSoft');
+      expect(_contrastRatio(p.success, Color.alphaBlend(p.successSoft, p.elevated)), greaterThanOrEqualTo(4.5),
+          reason: '$name success/successSoft');
+      expect(_contrastRatio(p.warning, Color.alphaBlend(p.warningSoft, p.elevated)), greaterThanOrEqualTo(4.5),
+          reason: '$name warning/warningSoft');
+      expect(_contrastRatio(p.danger, Color.alphaBlend(p.dangerSoft, p.elevated)), greaterThanOrEqualTo(4.5),
+          reason: '$name danger/dangerSoft');
+      expect(_contrastRatio(p.onDanger, p.danger), greaterThanOrEqualTo(4.5), reason: '$name onDanger/danger');
+    }
+    for (final stop in TalariaBrandColors.wingActionStops) {
+      expect(_contrastRatio(Colors.white, stop), greaterThanOrEqualTo(4.5),
+          reason: 'white on wingActionGradient stop $stop');
+    }
+  });
+
+  testWidgets('reduce motion stops all repeating tickers cleanly', (tester) async {
+    await tester.pumpWidget(
+      const MediaQuery(
+        data: MediaQueryData(disableAnimations: true),
+        child: MaterialApp(
+          home: Scaffold(
+            body: Column(
+              children: [
+                TalariaWingMark(size: 32, animated: true),
+                StatusDot(color: Color(0xFF4353DC), pulse: true),
+                StreamingBubble(text: '', commentary: '', tools: []),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    // pumpAndSettle throws if any repeating AnimationController is still active.
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('scrolling up pauses streaming auto-scroll until scroll-to-bottom FAB is tapped', (tester) async {
+    SharedPreferences.setMockInitialValues({
+      'talaria.server_url': 'http://fake.test',
+      'talaria.token': 'tok',
+    });
+    final prefs = await SharedPreferences.getInstance();
+    final container = ProviderContainer(
+      overrides: [sharedPreferencesProvider.overrideWithValue(prefs)],
+    );
+    addTearDown(container.dispose);
+
+    final messages = List<Message>.generate(
+      24,
+      (i) => Message(
+        id: i + 1,
+        segmentId: 1,
+        role: i.isEven ? 'user' : 'assistant',
+        contentMd: '第 ${i + 1} 条测试消息，用于生成足够高度的聊天记录以便向上滚动浏览历史内容。',
+        sourceType: i.isEven ? 'user' : 'agent',
+        createdAt: '2026-12-27T10:${(i % 60).toString().padLeft(2, '0')}:00.000Z',
+      ),
+    );
+    final chat = container.read(chatControllerProvider.notifier);
+    chat.state = chat.state.copyWith(
+      messages: messages,
+      streaming: true,
+      streamingText: '初始流式回复内容',
+    );
+
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          theme: TalariaTheme.light(),
+          home: const Scaffold(body: ChatPage()),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final listView = find.byType(ListView);
+    final scrollController = tester.widget<ListView>(listView).controller!;
+    scrollController.jumpTo(scrollController.position.maxScrollExtent);
+    await tester.pumpAndSettle();
+
+    // User scrolls up to read history.
+    scrollController.jumpTo(0);
+    await tester.pumpAndSettle();
+    expect(scrollController.offset, 0);
+
+    // Incoming streaming text delta must NOT force-scroll the user back to bottom.
+    chat.state = chat.state.copyWith(streamingText: '初始流式回复内容，追加更多流式文本输出……');
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(scrollController.offset, 0);
+
+    // Tapping the floating scroll-to-bottom button scrolls back to bottom even when a delta arrives mid-animation.
+    await tester.tap(find.byTooltip('回到底部'));
+    await tester.pump(const Duration(milliseconds: 60));
+    chat.state = chat.state.copyWith(
+      streamingText: '初始流式回复内容，追加更多流式文本输出……\n\n动画期间又到达了一段很长的增量流式文本，用于确保恢复自动跟随不会被动画过程中的滚动事件反置。',
+    );
+    await tester.pumpAndSettle();
+    expect(scrollController.offset, closeTo(scrollController.position.maxScrollExtent, 2.0));
+  });
+
+  testWidgets('long-pressing assistant message prose exposes quote action in context menu', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    final container = ProviderContainer(
+      overrides: [sharedPreferencesProvider.overrideWithValue(prefs)],
+    );
+    addTearDown(container.dispose);
+
+    const msg = Message(
+      id: 42,
+      segmentId: 1,
+      role: 'assistant',
+      contentMd: '这是助手的一条可引用回复内容',
+      sourceType: 'agent',
+    );
+
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          theme: TalariaTheme.light(),
+          home: const Scaffold(
+            body: Padding(
+              padding: EdgeInsets.all(16),
+              child: MessageBubble(message: msg),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.longPress(find.textContaining('可引用回复内容', findRichText: true).first);
+    await tester.pumpAndSettle();
+    expect(find.text('引用并回复'), findsOneWidget);
+
+    await tester.tap(find.text('引用并回复'));
+    await tester.pumpAndSettle();
+    final quote = container.read(pendingQuoteProvider);
+    expect(quote, isNotNull);
+    expect(quote!.content, '这是助手的一条可引用回复内容');
+  });
+
+  testWidgets('tapping right edge of wide top-bar assistant name pill opens status sheet', (tester) async {
+    SharedPreferences.setMockInitialValues({
+      'talaria.assistant_name_override': 'Hermes Long Name',
+    });
+    final prefs = await SharedPreferences.getInstance();
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [sharedPreferencesProvider.overrideWithValue(prefs)],
+        child: const TalariaApp(),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final pillText = find.text('Hermes Long Name');
+    expect(pillText, findsOneWidget);
+    final rect = tester.getRect(pillText);
+    // Tap near the far right end of the pill label (previously outside 46dp avatar bounds).
+    await tester.tapAt(Offset(rect.right - 2, rect.center.dy));
+    await tester.pumpAndSettle();
+    expect(find.text('前往设置'), findsOneWidget);
+  });
+
+  testWidgets('ShareIntakeSheet displays spinner only on the target button being submitted', (tester) async {
+    SharedPreferences.setMockInitialValues({
+      'talaria.server_url': 'http://fake.test',
+      'talaria.token': 'tok',
+    });
+    final prefs = await SharedPreferences.getInstance();
+    final completer = Completer<Map<String, dynamic>>();
+    final api = _HangingShareApi(completer);
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          sharedPreferencesProvider.overrideWithValue(prefs),
+          apiProvider.overrideWithValue(api),
+        ],
+        child: MaterialApp(
+          theme: TalariaTheme.light(),
+          home: const Scaffold(
+            body: ShareIntakeSheet(
+              content: SharedContent(text: 'demo share'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('存为动态'));
+    await tester.pump();
+
+    final feedBtn = find.ancestor(of: find.text('存为动态'), matching: find.byType(FilledButton));
+    final chatBtn = find.ancestor(of: find.text('发给助手'), matching: find.byType(FilledButton));
+    expect(find.descendant(of: feedBtn, matching: find.byType(CircularProgressIndicator)), findsOneWidget);
+    expect(find.descendant(of: chatBtn, matching: find.byType(CircularProgressIndicator)), findsNothing);
+
+    completer.complete({'target': 'feed'});
+    await tester.pumpAndSettle();
+  });
+}
+
+class _HangingShareApi extends TalariaApi {
+  _HangingShareApi(this.completer) : super(const AppConfig(serverUrl: 'http://fake.test', token: 'tok'));
+  final Completer<Map<String, dynamic>> completer;
+
+  @override
+  Future<Map<String, dynamic>> share({
+    required String target,
+    String text = '',
+    String? url,
+    String? note,
+    List<String> attachmentIds = const [],
+    int? spaceId,
+    String? requestId,
+  }) =>
+      completer.future;
+}

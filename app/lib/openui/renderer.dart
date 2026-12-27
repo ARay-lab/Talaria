@@ -3,13 +3,70 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 
 import '../core/links.dart';
-
+import '../core/theme.dart';
+import '../core/ui_primitives.dart';
 import 'parser.dart';
 
 typedef OpenUIActionCallback = Future<void> Function(
   String actionId,
   Map<String, dynamic> payload,
 );
+
+/// Muse-inspired full-width interactive choice row rendered inside OpenUI cards.
+class OpenUIChoiceRow extends StatelessWidget {
+  const OpenUIChoiceRow({
+    super.key,
+    required this.label,
+    required this.selected,
+    required this.enabled,
+    required this.onTap,
+  });
+
+  final String label;
+  final bool selected;
+  final bool enabled;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.talaria;
+    return Semantics(
+      button: true,
+      selected: selected,
+      enabled: enabled,
+      child: DashedRRectBox(
+        dashed: !selected,
+        radius: 15,
+        strokeWidth: selected ? 1.5 : 1.3,
+        borderColor: selected ? p.accent : p.dashedStroke,
+        backgroundColor: selected ? p.accentSoft : Colors.transparent,
+        onTap: enabled ? onTap : null,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 13),
+          child: Row(
+            children: [
+              Expanded(
+                child: Text(
+                  label,
+                  style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                        fontSize: 15,
+                        color: selected ? p.accent : p.textPrimary,
+                        fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+                        height: 1.35,
+                      ),
+                ),
+              ),
+              if (selected) ...[
+                const SizedBox(width: 8),
+                Icon(Icons.check_rounded, size: 18, color: p.accent),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
 
 class OpenUIRenderer extends StatefulWidget {
   const OpenUIRenderer({
@@ -20,6 +77,7 @@ class OpenUIRenderer extends StatefulWidget {
     required this.onSubmit,
     this.messageId,
     this.feedItemId,
+    this.inBubble = false,
   });
 
   final OpenUIDocument document;
@@ -28,6 +86,7 @@ class OpenUIRenderer extends StatefulWidget {
   final OpenUIActionCallback onSubmit;
   final int? messageId;
   final int? feedItemId;
+  final bool inBubble;
 
   @override
   State<OpenUIRenderer> createState() => _OpenUIRendererState();
@@ -44,14 +103,14 @@ class _OpenUIRendererState extends State<OpenUIRenderer> {
   bool _hasAction = false;
 
   Map<String, dynamic> _payload([Map<String, dynamic> extra = const {}]) => {
-    'card_id': widget.cardId,
-    if (widget.messageId != null) 'message_id': widget.messageId,
-    if (widget.feedItemId != null) 'feed_item_id': widget.feedItemId,
-    if (_choiceSelections.isNotEmpty)
-      'choices': {for (final item in _choiceSelections.entries) item.key: item.value.toList()..sort()},
-    if (_formValues.isNotEmpty) 'values': Map.of(_formValues),
-    ...extra,
-  };
+        'card_id': widget.cardId,
+        if (widget.messageId != null) 'message_id': widget.messageId,
+        if (widget.feedItemId != null) 'feed_item_id': widget.feedItemId,
+        if (_choiceSelections.isNotEmpty)
+          'choices': {for (final item in _choiceSelections.entries) item.key: item.value.toList()..sort()},
+        if (_formValues.isNotEmpty) 'values': Map.of(_formValues),
+        ...extra,
+      };
 
   Future<void> _emit(String actionId, Map<String, dynamic> payload) async {
     if (_busy) return;
@@ -80,6 +139,7 @@ class _OpenUIRendererState extends State<OpenUIRenderer> {
 
   @override
   Widget build(BuildContext context) {
+    final p = context.talaria;
     final root = widget.document.resolveRoot();
     if (root == null) {
       return const _CalloutBox(
@@ -94,11 +154,35 @@ class _OpenUIRendererState extends State<OpenUIRenderer> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         AbsorbPointer(absorbing: _busy, child: view),
-        if (_choice && !_hasAction) FilledButton(onPressed: _busy ? null : _submitForm, child: const Text('提交')),
+        if (_choice && !_hasAction) ...[
+          const SizedBox(height: 10),
+          FilledButton(onPressed: _busy ? null : _submitForm, child: const Text('提交')),
+        ],
         if (_submitting)
-          const LinearProgressIndicator(semanticsLabel: '正在提交')
+          Padding(
+            padding: const EdgeInsets.only(top: 10),
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(99),
+              child: const LinearProgressIndicator(minHeight: 3, semanticsLabel: '正在提交'),
+            ),
+          )
         else if (_done || widget.submitted)
-          const Padding(padding: EdgeInsets.only(top: 8), child: Text('已提交')),
+          Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: Row(
+              children: [
+                Icon(Icons.check_circle_rounded, size: 15, color: p.success),
+                const SizedBox(width: 5),
+                Text(
+                  '已提交',
+                  style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                        color: p.success,
+                        fontWeight: FontWeight.w600,
+                      ),
+                ),
+              ],
+            ),
+          ),
       ],
     );
   }
@@ -117,11 +201,13 @@ class _OpenUIRendererState extends State<OpenUIRenderer> {
     final resolved = _resolve(value, visiting);
     return switch (resolved) {
       OpenUIString(:final value) => value,
-      OpenUINumber(:final value) => value == value.roundToDouble() ? value.toInt().toString() : value.toString(),
+      OpenUINumber(:final value) =>
+        value == value.roundToDouble() ? value.toInt().toString() : value.toString(),
       OpenUIBool(:final value) => value ? 'true' : 'false',
       OpenUINull() => '',
       OpenUIList(:final items) => items.map((e) => _string(e, visiting)).join(', '),
-      OpenUIMap(:final entries) => entries.entries.map((e) => '${e.key}: ${_string(e.value, visiting)}').join(', '),
+      OpenUIMap(:final entries) =>
+        entries.entries.map((e) => '${e.key}: ${_string(e.value, visiting)}').join(', '),
       OpenUIReference(:final name) => name,
       OpenUICall(:final name) => name,
       null => fallback,
@@ -199,7 +285,7 @@ class _OpenUIRendererState extends State<OpenUIRenderer> {
   }
 
   Widget _buildCall(BuildContext context, OpenUICall call, int depth, Set<String> visiting) {
-    final scheme = Theme.of(context).colorScheme;
+    final p = context.talaria;
     final textTheme = Theme.of(context).textTheme;
 
     switch (call.name) {
@@ -208,13 +294,14 @@ class _OpenUIRendererState extends State<OpenUIRenderer> {
             ? _list(call.positional.first, visiting)
             : _list(call.named['children'], visiting);
         final title = call.named['title'] == null ? null : _string(call.named['title'], visiting);
+        // Inside an AI bubble, keep cards light and borderless to prevent box-in-box clutter.
         return Container(
           width: double.infinity,
-          padding: const EdgeInsets.all(16),
+          padding: EdgeInsets.all(widget.inBubble ? 12 : 16),
           decoration: BoxDecoration(
-            color: scheme.surfaceContainerLow,
-            borderRadius: BorderRadius.circular(20),
-            border: Border.all(color: scheme.outlineVariant.withValues(alpha: 0.7)),
+            color: widget.inBubble ? p.elevated.withValues(alpha: 0.72) : p.elevated,
+            borderRadius: BorderRadius.circular(18),
+            boxShadow: widget.inBubble ? null : p.cardShadow,
           ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -239,7 +326,8 @@ class _OpenUIRendererState extends State<OpenUIRenderer> {
         );
 
       case 'Row':
-        final values = _list(call.positional.isNotEmpty ? call.positional.first : call.named['children'], visiting);
+        final values =
+            _list(call.positional.isNotEmpty ? call.positional.first : call.named['children'], visiting);
         return SingleChildScrollView(
           scrollDirection: Axis.horizontal,
           child: Row(
@@ -253,9 +341,10 @@ class _OpenUIRendererState extends State<OpenUIRenderer> {
         );
 
       case 'Grid':
-        final values = _list(call.positional.isNotEmpty ? call.positional.first : call.named['children'], visiting);
+        final values =
+            _list(call.positional.isNotEmpty ? call.positional.first : call.named['children'], visiting);
         return LayoutBuilder(builder: (context, constraints) {
-          final columns = constraints.maxWidth >= 560 ? 3 : (constraints.maxWidth >= 340 ? 2 : 1);
+          final columns = constraints.maxWidth >= 560 ? 3 : (constraints.maxWidth >= 300 ? 2 : 1);
           const spacing = 10.0;
           final itemWidth = (constraints.maxWidth - spacing * (columns - 1)) / columns;
           return Wrap(
@@ -269,7 +358,7 @@ class _OpenUIRendererState extends State<OpenUIRenderer> {
         });
 
       case 'Divider':
-        return Divider(height: 18, color: scheme.outlineVariant);
+        return Divider(height: 18, color: p.hairline);
 
       case 'Title':
         return Text(
@@ -280,7 +369,7 @@ class _OpenUIRendererState extends State<OpenUIRenderer> {
       case 'Text':
         return Text(
           _argString(call, 0, 'text', visiting),
-          style: textTheme.bodyMedium?.copyWith(height: 1.45),
+          style: textTheme.bodyMedium?.copyWith(height: 1.48),
         );
 
       case 'Badge':
@@ -297,34 +386,39 @@ class _OpenUIRendererState extends State<OpenUIRenderer> {
         final hint = call.named['hint'] != null
             ? _string(call.named['hint'], visiting)
             : (call.positional.length > 3 ? _string(call.positional[3], visiting) : null);
-        final good = delta != null && (delta.startsWith('-') || (hint != null && hint.contains('正常')));
+        final good = delta != null && (delta.startsWith('-') || delta.contains('正常') || (hint != null && hint.contains('正常')));
         return Container(
           padding: const EdgeInsets.all(14),
           decoration: BoxDecoration(
-            color: scheme.surface,
+            color: p.surfaceSoft,
             borderRadius: BorderRadius.circular(16),
-            border: Border.all(color: scheme.outlineVariant.withValues(alpha: 0.6)),
           ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisSize: MainAxisSize.min,
             children: [
-              Text(label, style: textTheme.labelMedium?.copyWith(color: scheme.onSurfaceVariant)),
-              const SizedBox(height: 6),
-              Text(value, style: textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w800)),
+              Text(label, style: textTheme.labelSmall?.copyWith(color: p.textMuted)),
+              const SizedBox(height: 5),
+              Text(
+                value,
+                style: textTheme.headlineSmall?.copyWith(
+                  fontWeight: FontWeight.w800,
+                  fontFeatures: const [FontFeature.tabularFigures()],
+                ),
+              ),
               if (delta != null && delta.isNotEmpty) ...[
                 const SizedBox(height: 4),
                 Text(
                   delta,
-                  style: textTheme.labelMedium?.copyWith(
-                    color: good ? const Color(0xFF2E7D5B) : scheme.onSurfaceVariant,
+                  style: textTheme.labelSmall?.copyWith(
+                    color: good ? p.success : p.textMuted,
                     fontWeight: FontWeight.w600,
                   ),
                 ),
               ],
               if (hint != null && hint.isNotEmpty) ...[
                 const SizedBox(height: 2),
-                Text(hint, style: textTheme.labelSmall?.copyWith(color: scheme.onSurfaceVariant)),
+                Text(hint, style: textTheme.labelSmall?.copyWith(color: p.textSubtle)),
               ],
             ],
           ),
@@ -333,9 +427,7 @@ class _OpenUIRendererState extends State<OpenUIRenderer> {
       case 'Progress':
         final raw = _argNum(call, 0, 'value', visiting);
         final value = (raw > 1 ? raw / 100 : raw).clamp(0.0, 1.0).toDouble();
-        final labelValue = call.named['label'] != null
-            ? call.named['label']
-            : (call.positional.length > 1 ? call.positional[1] : null);
+        final labelValue = call.named['label'] ?? (call.positional.length > 1 ? call.positional[1] : null);
         final label = labelValue == null ? null : _string(labelValue, visiting);
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -347,13 +439,25 @@ class _OpenUIRendererState extends State<OpenUIRenderer> {
                 child: Row(
                   children: [
                     Expanded(child: Text(label, style: textTheme.labelMedium)),
-                    Text('${(value * 100).round()}%', style: textTheme.labelMedium?.copyWith(fontWeight: FontWeight.w700)),
+                    Text(
+                      '${(value * 100).round()}%',
+                      style: textTheme.labelMedium?.copyWith(
+                        color: p.textPrimary,
+                        fontWeight: FontWeight.w700,
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                      ),
+                    ),
                   ],
                 ),
               ),
             ClipRRect(
               borderRadius: BorderRadius.circular(99),
-              child: LinearProgressIndicator(value: value, minHeight: 8, backgroundColor: scheme.surfaceContainerHighest),
+              child: LinearProgressIndicator(
+                value: value,
+                minHeight: 7,
+                backgroundColor: p.surfaceSoft,
+                color: p.accent,
+              ),
             ),
           ],
         );
@@ -383,12 +487,18 @@ class _OpenUIRendererState extends State<OpenUIRenderer> {
           children: [
             for (final (key, value) in rows)
               Padding(
-                padding: const EdgeInsets.symmetric(vertical: 4),
+                padding: const EdgeInsets.symmetric(vertical: 5),
                 child: Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Expanded(flex: 2, child: Text(key, style: textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant))),
-                    Expanded(flex: 3, child: Text(value, style: textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w600))),
+                    Expanded(flex: 2, child: Text(key, style: textTheme.bodySmall?.copyWith(color: p.textMuted))),
+                    Expanded(
+                      flex: 3,
+                      child: Text(
+                        value,
+                        style: textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w600),
+                      ),
+                    ),
                   ],
                 ),
               ),
@@ -406,11 +516,12 @@ class _OpenUIRendererState extends State<OpenUIRenderer> {
         return SingleChildScrollView(
           scrollDirection: Axis.horizontal,
           child: DataTable(
-            headingRowHeight: 40,
+            headingRowHeight: 38,
             dataRowMinHeight: 36,
             dataRowMaxHeight: 72,
             horizontalMargin: 10,
             columnSpacing: 20,
+            headingRowColor: WidgetStatePropertyAll(p.surfaceSoft),
             columns: [
               for (var i = 0; i < columns; i++)
                 DataColumn(
@@ -447,9 +558,12 @@ class _OpenUIRendererState extends State<OpenUIRenderer> {
                     return ListTile(
                       dense: true,
                       contentPadding: EdgeInsets.zero,
-                      leading: Icon(Icons.radio_button_unchecked, size: 18, color: scheme.primary),
+                      leading: Icon(Icons.circle, size: 7, color: p.accent),
+                      minLeadingWidth: 14,
                       title: Text(title, style: textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w600)),
-                      subtitle: subtitle == null ? null : Text(_string(subtitle, visiting)),
+                      subtitle: subtitle == null
+                          ? null
+                          : Text(_string(subtitle, visiting), style: textTheme.bodySmall),
                     );
                   }
                   return Padding(
@@ -458,8 +572,8 @@ class _OpenUIRendererState extends State<OpenUIRenderer> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Padding(
-                          padding: const EdgeInsets.only(top: 6),
-                          child: Icon(Icons.circle, size: 6, color: scheme.primary),
+                          padding: const EdgeInsets.only(top: 7),
+                          child: Icon(Icons.circle, size: 6, color: p.accent),
                         ),
                         const SizedBox(width: 10),
                         Expanded(child: _buildValue(context, entry, depth + 1, visiting)),
@@ -473,49 +587,57 @@ class _OpenUIRendererState extends State<OpenUIRenderer> {
 
       case 'Callout':
         final hasTone = call.positional.length > 1;
-        final tone = _argString(call, 0, 'tone', visiting, hasTone ? 'info' : 'info');
-        final text = hasTone
-            ? _argString(call, 1, 'text', visiting)
-            : _argString(call, 0, 'text', visiting);
+        final tone = _argString(call, 0, 'tone', visiting, 'info');
+        final text = hasTone ? _argString(call, 1, 'text', visiting) : _argString(call, 0, 'text', visiting);
         return _CalloutBox(tone: tone, text: text);
 
       case 'LinkCard':
         final title = _argString(call, 0, 'title', visiting, '打开链接');
         final url = _argString(call, 1, 'url', visiting);
         final subtitle = _arg(call, 2, 'subtitle');
-        return InkWell(
+        return Material(
+          color: p.surfaceSoft,
           borderRadius: BorderRadius.circular(16),
-          onTap: url.isEmpty ? null : () => openWebLink(context, url),
-          child: Container(
-            padding: const EdgeInsets.all(14),
-            decoration: BoxDecoration(
-              color: scheme.surface,
-              borderRadius: BorderRadius.circular(16),
-              border: Border.all(color: scheme.outlineVariant.withValues(alpha: 0.7)),
-            ),
-            child: Row(
-              children: [
-                Icon(Icons.link_rounded, color: scheme.primary),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(title, style: textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w700)),
-                      if (subtitle != null)
-                        Text(_string(subtitle, visiting), style: textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant)),
-                      if (url.isNotEmpty)
-                        Text(
-                          url,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: textTheme.labelSmall?.copyWith(color: scheme.primary),
-                        ),
-                    ],
+          child: InkWell(
+            borderRadius: BorderRadius.circular(16),
+            onTap: url.isEmpty ? null : () => openWebLink(context, url),
+            child: Padding(
+              padding: const EdgeInsets.all(14),
+              child: Row(
+                children: [
+                  Container(
+                    width: 34,
+                    height: 34,
+                    decoration: BoxDecoration(
+                      color: p.accentSoft,
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Icon(Icons.link_rounded, color: p.accent, size: 18),
                   ),
-                ),
-                Icon(Icons.open_in_new_rounded, size: 16, color: scheme.onSurfaceVariant),
-              ],
+                  const SizedBox(width: 11),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(title, style: textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w700)),
+                        if (subtitle != null)
+                          Text(
+                            _string(subtitle, visiting),
+                            style: textTheme.bodySmall?.copyWith(color: p.textMuted),
+                          ),
+                        if (url.isNotEmpty)
+                          Text(
+                            url,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: textTheme.labelSmall?.copyWith(color: p.accent),
+                          ),
+                      ],
+                    ),
+                  ),
+                  Icon(Icons.arrow_outward_rounded, size: 17, color: p.textSubtle),
+                ],
+              ),
             ),
           ),
         );
@@ -535,18 +657,18 @@ class _OpenUIRendererState extends State<OpenUIRenderer> {
                 height: height,
                 width: double.infinity,
                 fit: BoxFit.cover,
-                errorBuilder: (_, __, ___) => Container(
+                errorBuilder: (_, _, _) => Container(
                   height: height,
-                  color: scheme.surfaceContainerHighest,
+                  color: p.surfaceSoft,
                   alignment: Alignment.center,
-                  child: Icon(Icons.broken_image_outlined, color: scheme.onSurfaceVariant),
+                  child: Icon(Icons.broken_image_outlined, color: p.textSubtle),
                 ),
               ),
             ),
             if (caption != null)
               Padding(
                 padding: const EdgeInsets.only(top: 4),
-                child: Text(_string(caption, visiting), style: textTheme.labelSmall?.copyWith(color: scheme.onSurfaceVariant)),
+                child: Text(_string(caption, visiting), style: textTheme.labelSmall?.copyWith(color: p.textSubtle)),
               ),
           ],
         );
@@ -593,13 +715,15 @@ class _OpenUIRendererState extends State<OpenUIRenderer> {
         final choices = _list(_arg(call, 1, 'choices'), visiting);
         final multi = _argBool(call, 2, 'multi', visiting);
         final selected = _choiceSelections.putIfAbsent(id, () => <String>{});
-        return Wrap(
-          spacing: 8,
-          runSpacing: 8,
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          mainAxisSize: MainAxisSize.min,
           children: [
-            for (final rawChoice in choices)
+            for (var i = 0; i < choices.length; i++) ...[
+              if (i > 0) const SizedBox(height: 8),
               Builder(
                 builder: (context) {
+                  final rawChoice = choices[i];
                   final resolved = _resolve(rawChoice, visiting);
                   String value;
                   String label;
@@ -611,13 +735,15 @@ class _OpenUIRendererState extends State<OpenUIRenderer> {
                     label = value;
                   }
                   final isSelected = selected.contains(value);
-                  return FilterChip(
-                    label: Text(label),
+                  return OpenUIChoiceRow(
+                    label: label,
                     selected: isSelected,
-                    onSelected: _busy ? null : (_) => _toggleChoice(id, value, multi),
+                    enabled: !_busy,
+                    onTap: () => _toggleChoice(id, value, multi),
                   );
                 },
               ),
+            ],
           ],
         );
 
@@ -631,7 +757,9 @@ class _OpenUIRendererState extends State<OpenUIRenderer> {
           if (resolved is! OpenUICall) continue;
           final name = _string(_arg(resolved, 0, 'name'), visiting, 'field');
           final label = _string(_arg(resolved, 1, 'label'), visiting, name);
-          final placeholder = resolved.named['placeholder'] == null ? null : _string(resolved.named['placeholder'], visiting);
+          final placeholder = resolved.named['placeholder'] == null
+              ? null
+              : _string(resolved.named['placeholder'], visiting);
           widgets.add(
             Padding(
               padding: const EdgeInsets.only(bottom: 10),
@@ -709,7 +837,7 @@ class _RenderActionButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
+    final p = context.talaria;
     final child = Row(
       mainAxisSize: MainAxisSize.min,
       children: [
@@ -722,13 +850,16 @@ class _RenderActionButton extends StatelessWidget {
     }
     if (style == 'danger') {
       return FilledButton(
-        style: FilledButton.styleFrom(backgroundColor: scheme.error, foregroundColor: scheme.onError),
+        style: FilledButton.styleFrom(backgroundColor: p.danger, foregroundColor: p.onDanger),
         onPressed: busy || selected ? null : onTap,
         child: child,
       );
     }
-    return OutlinedButton(
-      style: selected ? OutlinedButton.styleFrom(backgroundColor: scheme.primaryContainer) : null,
+    return FilledButton.tonal(
+      style: FilledButton.styleFrom(
+        backgroundColor: selected ? p.accentSoft : p.surfaceSoft,
+        foregroundColor: selected ? p.accent : p.textPrimary,
+      ),
       onPressed: busy || selected ? null : onTap,
       child: child,
     );
@@ -743,18 +874,24 @@ class _BadgePill extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
+    final p = context.talaria;
     final (bg, fg) = switch (tone) {
-      'success' || 'good' => (const Color(0xFFDDF2E4), const Color(0xFF1F6B45)),
-      'warn' || 'warning' => (const Color(0xFFF7EACF), const Color(0xFF795B16)),
-      'danger' || 'error' => (const Color(0xFFF9DDDA), const Color(0xFF8B2B24)),
-      'info' => (scheme.primaryContainer, scheme.onPrimaryContainer),
-      _ => (scheme.surfaceContainerHighest, scheme.onSurfaceVariant),
+      'success' || 'good' => (p.successSoft, p.success),
+      'warn' || 'warning' => (p.warningSoft, p.warning),
+      'danger' || 'error' => (p.dangerSoft, p.danger),
+      'info' => (p.accentSoft, p.accent),
+      _ => (p.surfaceSoft, p.textMuted),
     };
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-      decoration: BoxDecoration(color: bg, borderRadius: BorderRadius.circular(99)),
-      child: Text(label, style: Theme.of(context).textTheme.labelSmall?.copyWith(color: fg, fontWeight: FontWeight.w700)),
+      decoration: BoxDecoration(color: bg, borderRadius: BorderRadius.circular(999)),
+      child: Text(
+        label,
+        style: Theme.of(context).textTheme.labelSmall?.copyWith(
+              color: fg,
+              fontWeight: FontWeight.w700,
+            ),
+      ),
     );
   }
 }
@@ -767,25 +904,29 @@ class _CalloutBox extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
+    final p = context.talaria;
     final (icon, color, bg) = switch (tone) {
-      'warn' || 'warning' => (Icons.info_outline_rounded, const Color(0xFF8A6A1D), const Color(0xFFF8EED8)),
-      'danger' || 'error' => (Icons.error_outline_rounded, const Color(0xFF9A3026), const Color(0xFFFAE3E0)),
-      'success' || 'good' => (Icons.check_circle_outline_rounded, const Color(0xFF236B48), const Color(0xFFDFF1E5)),
-      _ => (Icons.lightbulb_outline_rounded, scheme.primary, scheme.primaryContainer.withValues(alpha: 0.55)),
+      'warn' || 'warning' => (Icons.info_outline_rounded, p.warning, p.warningSoft),
+      'danger' || 'error' => (Icons.error_outline_rounded, p.danger, p.dangerSoft),
+      'success' || 'good' => (Icons.check_circle_outline_rounded, p.success, p.successSoft),
+      _ => (Icons.lightbulb_outline_rounded, p.accent, p.accentSoft),
     };
     return Container(
-      padding: const EdgeInsets.all(12),
+      padding: const EdgeInsets.all(13),
       decoration: BoxDecoration(color: bg, borderRadius: BorderRadius.circular(16)),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Icon(icon, size: 18, color: color),
-          const SizedBox(width: 8),
+          const SizedBox(width: 9),
           Expanded(
             child: Text(
               text.isEmpty ? '提示' : text,
-              style: Theme.of(context).textTheme.bodySmall?.copyWith(color: color, fontWeight: FontWeight.w600, height: 1.4),
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                    color: color,
+                    fontWeight: FontWeight.w600,
+                    height: 1.45,
+                  ),
             ),
           ),
         ],

@@ -3,11 +3,14 @@ import 'dart:async';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../core/brand.dart';
 import '../core/config.dart';
 import '../core/models.dart' show Message, ProfileInfo, AttachmentInfo;
 import '../core/native_bridge.dart';
 import '../core/providers.dart';
 import '../core/realtime.dart';
+import '../core/theme.dart';
+import '../core/ui_primitives.dart';
 import 'chat/chat_page.dart';
 import 'chat/message_bubble.dart';
 import 'feed/feed_page.dart' as feed_page;
@@ -22,6 +25,7 @@ class HomeShell extends ConsumerStatefulWidget {
 }
 
 class _HomeShellState extends ConsumerState<HomeShell> {
+  final _scaffoldKey = GlobalKey<ScaffoldState>();
   int _index = 0;
   TalariaRealtime? _realtime;
   StreamSubscription<Map<String, dynamic>>? _eventSub;
@@ -103,8 +107,6 @@ class _HomeShellState extends ConsumerState<HomeShell> {
 
   void _handleNativeShare(SharedContent content) {
     if (!mounted || content.isEmpty) return;
-    // The native side also persisted this payload to the inbox for cold-start
-    // replay; the live channel event already opened the sheet, so clear it.
     unawaited(NativeBridge.consumePendingShare());
     unawaited(_openShareSheet(content));
   }
@@ -125,7 +127,7 @@ class _HomeShellState extends ConsumerState<HomeShell> {
         context: context,
         isScrollControlled: true,
         useSafeArea: true,
-        backgroundColor: Theme.of(context).colorScheme.surface,
+        backgroundColor: context.talaria.elevated,
         builder: (_) => ShareIntakeSheet(content: content),
       );
       if (!mounted || result == null) return;
@@ -161,14 +163,18 @@ class _HomeShellState extends ConsumerState<HomeShell> {
       }
     } catch (_) {
       if (mounted && identical(api, ref.read(apiProvider))) {
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('无法打开通知内容，请检查连接或消息是否仍存在')));
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('无法打开通知内容，请检查连接或消息是否仍存在')),
+        );
       }
       return;
     }
     if (!mounted || !identical(api, ref.read(apiProvider))) return;
     final item = ref.read(feedControllerProvider).items.where((m) => m.id == id).firstOrNull;
     if (feed ? item == null : message == null) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('这条通知对应的内容已不可用')));
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('这条通知对应的内容已不可用')),
+      );
       return;
     }
     await showModalBottomSheet<void>(
@@ -177,7 +183,7 @@ class _HomeShellState extends ConsumerState<HomeShell> {
       isScrollControlled: true,
       builder: (_) => SafeArea(
         child: SingleChildScrollView(
-          padding: const EdgeInsets.all(16),
+          padding: const EdgeInsets.fromLTRB(16, 4, 16, 20),
           child: feed
               ? feed_page.FeedCard(
                   item: item!,
@@ -202,28 +208,64 @@ class _HomeShellState extends ConsumerState<HomeShell> {
       context: context,
       useSafeArea: true,
       showDragHandle: true,
-      builder: (_) => FutureBuilder(
-        future: data,
-        builder: (context, snapshot) {
-          if (snapshot.hasError) return const Center(child: Text('无法读取收件箱，请检查服务端版本与连接'));
-          if (!snapshot.hasData) return const Center(child: CircularProgressIndicator());
-          final rows = (snapshot.data!['entries'] as List).reversed;
-          return ListView(
-            padding: const EdgeInsets.all(16),
-            children: [
-              Text('空间收件箱', style: Theme.of(context).textTheme.titleLarge),
-              if (rows.isEmpty) const Text('还没有分享内容'),
-              for (final row in rows)
-                Card(
-                  child: Padding(
-                    padding: const EdgeInsets.all(12),
+      builder: (sheetCtx) {
+        final p = sheetCtx.talaria;
+        return FutureBuilder(
+          future: data,
+          builder: (context, snapshot) {
+            if (snapshot.hasError) {
+              return const Center(
+                child: Padding(
+                  padding: EdgeInsets.all(24),
+                  child: Text('无法读取收件箱，请检查服务端版本与连接'),
+                ),
+              );
+            }
+            if (!snapshot.hasData) return const Center(child: CircularProgressIndicator(strokeWidth: 2.2));
+            final rows = (snapshot.data!['entries'] as List).reversed.toList();
+            return ListView(
+              padding: const EdgeInsets.fromLTRB(18, 4, 18, 24),
+              children: [
+                Text('空间收件箱', style: Theme.of(context).textTheme.titleLarge),
+                const SizedBox(height: 12),
+                if (rows.isEmpty)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 32),
+                    child: Center(
+                      child: Text(
+                        '还没有分享内容',
+                        style: Theme.of(context).textTheme.bodySmall?.copyWith(color: p.textSubtle),
+                      ),
+                    ),
+                  ),
+                for (final row in rows)
+                  Container(
+                    margin: const EdgeInsets.only(bottom: 10),
+                    padding: const EdgeInsets.all(14),
+                    decoration: BoxDecoration(
+                      color: p.surfaceSoft,
+                      borderRadius: BorderRadius.circular(18),
+                    ),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
                         for (final key in ['note', 'text', 'url'])
-                          if ((row[key] ?? '').toString().isNotEmpty) SelectableText(row[key].toString()),
+                          if ((row[key] ?? '').toString().isNotEmpty)
+                            Padding(
+                              padding: const EdgeInsets.only(bottom: 4),
+                              child: SelectableText(
+                                row[key].toString(),
+                                style: key == 'url'
+                                    ? Theme.of(context).textTheme.bodySmall?.copyWith(color: p.accent)
+                                    : Theme.of(context).textTheme.bodyMedium,
+                              ),
+                            ),
                         for (final file in row['attachments'] ?? [])
-                          if (file is String) Text('$file · 旧记录缺少附件关联'),
+                          if (file is String)
+                            Text(
+                              '$file · 旧记录缺少附件关联',
+                              style: Theme.of(context).textTheme.labelSmall,
+                            ),
                         AttachmentList(
                           attachments: (row['attachments'] as List? ?? [])
                               .whereType<Map<String, dynamic>>()
@@ -233,10 +275,94 @@ class _HomeShellState extends ConsumerState<HomeShell> {
                       ],
                     ),
                   ),
+              ],
+            );
+          },
+        );
+      },
+    );
+  }
+
+  void _openAssistantStatusSheet(AppConfig config, ChatState chat, ProfileInfo? profile) {
+    final p = context.talaria;
+    final name = config.assistantNameOverride.trim().isNotEmpty
+        ? config.assistantNameOverride.trim()
+        : (profile?.assistantName ?? 'Hermes');
+    final avatar = config.assistantAvatarOverride.trim().isNotEmpty
+        ? config.assistantAvatarOverride.trim()
+        : profile?.avatarUrl;
+    showModalBottomSheet<void>(
+      context: context,
+      useSafeArea: true,
+      builder: (ctx) => Padding(
+        padding: const EdgeInsets.fromLTRB(20, 4, 20, 24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                AssistantAvatar(avatarUrl: avatar, size: 52, thinking: chat.streaming),
+                const SizedBox(width: 14),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(name, style: Theme.of(ctx).textTheme.titleLarge),
+                      const SizedBox(height: 2),
+                      Row(
+                        children: [
+                          StatusDot(
+                            color: chat.online ? p.success : p.textSubtle,
+                            pulse: chat.streaming,
+                            useBrandGradient: chat.streaming,
+                          ),
+                          const SizedBox(width: 6),
+                          Flexible(
+                            child: Text(
+                              chat.streaming
+                                  ? (chat.activity.isNotEmpty ? chat.activity : '思考中…')
+                                  : (chat.online ? '实时连接已建立' : '当前离线'),
+                              style: Theme.of(ctx).textTheme.bodySmall,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
                 ),
-            ],
-          );
-        },
+              ],
+            ),
+            const SizedBox(height: 16),
+            Container(
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                color: p.surfaceSoft,
+                borderRadius: BorderRadius.circular(18),
+              ),
+              child: Column(
+                children: [
+                  _InfoRow(label: '服务地址', value: config.isConfigured ? config.baseUrl : '未配置'),
+                  if (profile != null) ...[
+                    const SizedBox(height: 8),
+                    _InfoRow(label: '当前模型', value: profile.model),
+                    const SizedBox(height: 8),
+                    _InfoRow(label: 'Hermes 状态', value: profile.hermesStatus),
+                  ],
+                ],
+              ),
+            ),
+            const SizedBox(height: 14),
+            FilledButton.icon(
+              onPressed: () {
+                Navigator.of(ctx).pop();
+                setState(() => _index = 2);
+              },
+              icon: const Icon(Icons.tune_rounded, size: 18),
+              label: const Text('前往设置'),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -272,7 +398,7 @@ class _HomeShellState extends ConsumerState<HomeShell> {
     final chat = ref.watch(chatControllerProvider);
     final feed = ref.watch(feedControllerProvider);
     final profile = ref.watch(profileProvider).value;
-    final scheme = Theme.of(context).colorScheme;
+    final p = context.talaria;
 
     ref.listen<AppConfig>(configProvider, (previous, next) {
       if (previous == null) return;
@@ -291,127 +417,58 @@ class _HomeShellState extends ConsumerState<HomeShell> {
         );
         unawaited(ref.read(feedControllerProvider.notifier).resetAndLoad());
       } else {
-        unawaited(NativeBridge.syncConfig(
-          next,
-          assistantName: next.assistantNameOverride.trim().isNotEmpty
-              ? next.assistantNameOverride.trim()
-              : profile?.assistantName,
-        ));
+        unawaited(
+          NativeBridge.syncConfig(
+            next,
+            assistantName: next.assistantNameOverride.trim().isNotEmpty
+                ? next.assistantNameOverride.trim()
+                : profile?.assistantName,
+          ),
+        );
       }
     });
 
     final unread = feed.unreadCount;
+    final hasCompact = ref.watch(commandsProvider).value?.any((c) => c.name == 'compact') ?? false;
 
     return Scaffold(
+      key: _scaffoldKey,
+      backgroundColor: p.canvas,
       drawer: _buildDrawer(context, config, chat, unread),
-      appBar: AppBar(
-        backgroundColor: Colors.transparent,
-        elevation: 0,
-        scrolledUnderElevation: 0,
-        centerTitle: true,
-        titleSpacing: 0,
-        leadingWidth: 58,
-        leading: Padding(
-          padding: const EdgeInsets.only(left: 12),
-          child: Builder(
-            builder: (context) => Stack(
-              clipBehavior: Clip.none,
+      body: Column(
+        children: [
+          _FloatingTopBar(
+            index: _index,
+            config: config,
+            chat: chat,
+            profile: profile,
+            unreadCount: unread,
+            hasCompact: hasCompact,
+            onOpenDrawer: () => _scaffoldKey.currentState?.openDrawer(),
+            onTapAssistant: () => _openAssistantStatusSheet(config, chat, profile),
+            onChatMenu: _onChatMenu,
+            onRefreshFeed: () => ref.read(feedControllerProvider.notifier).refresh(),
+          ),
+          Expanded(
+            child: IndexedStack(
+              index: _index,
               children: [
-                IconButton(
-                  tooltip: '打开导航',
-                  onPressed: () => Scaffold.of(context).openDrawer(),
-                  style: IconButton.styleFrom(
-                    backgroundColor: scheme.surfaceContainerLow,
-                    foregroundColor: scheme.onSurface,
-                  ),
-                  icon: const Icon(Icons.menu_rounded),
+                ChatPage(onOpenSettings: () => setState(() => _index = 2)),
+                feed_page.FeedPage(
+                  onOpenChat: () => setState(() => _index = 0),
+                  onOpenSettings: () => setState(() => _index = 2),
                 ),
-                if (unread > 0)
-                  Positioned(
-                    right: 1,
-                    top: 1,
-                    child: Container(
-                      width: 10,
-                      height: 10,
-                      decoration: BoxDecoration(
-                        color: const Color(0xFFD9534F),
-                        shape: BoxShape.circle,
-                        border: Border.all(color: scheme.surfaceContainerLow, width: 1.5),
-                      ),
-                    ),
-                  ),
+                const SettingsPage(),
               ],
             ),
           ),
-        ),
-        title: switch (_index) {
-          0 => _AssistantPill(config: config, chat: chat, profile: profile),
-          1 => Text('动态', style: Theme.of(context).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700)),
-          _ => Text('设置', style: Theme.of(context).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700)),
-        },
-        actions: [
-          if (_index == 0)
-            PopupMenuButton<String>(
-              tooltip: '会话操作',
-              icon: Icon(Icons.more_horiz_rounded, color: scheme.onSurfaceVariant),
-              onSelected: _onChatMenu,
-              itemBuilder: (_) => [
-                if (ref.read(commandsProvider).value?.any((c) => c.name == 'compact') ?? false)
-                  const PopupMenuItem(
-                    value: 'compact',
-                    child: Row(
-                      children: [Icon(Icons.compress_rounded, size: 19), SizedBox(width: 10), Text('压缩上下文')],
-                    ),
-                  ),
-                const PopupMenuItem(
-                  value: 'new',
-                  child: Row(
-                    children: [
-                      Icon(Icons.auto_awesome_motion_rounded, size: 19),
-                      SizedBox(width: 10),
-                      Text('开启新段落'),
-                    ],
-                  ),
-                ),
-                const PopupMenuItem(
-                  value: 'search',
-                  child: Row(
-                    children: [Icon(Icons.manage_search_rounded, size: 19), SizedBox(width: 10), Text('搜索历史消息')],
-                  ),
-                ),
-                const PopupMenuDivider(),
-                const PopupMenuItem(
-                  value: 'settings',
-                  child: Row(children: [Icon(Icons.tune_rounded, size: 19), SizedBox(width: 10), Text('设置')]),
-                ),
-              ],
-            )
-          else if (_index == 1)
-            IconButton(
-              tooltip: '刷新动态',
-              onPressed: () => ref.read(feedControllerProvider.notifier).refresh(),
-              icon: const Icon(Icons.refresh_rounded),
-            )
-          else
-            const SizedBox(width: 12),
-        ],
-      ),
-      body: IndexedStack(
-        index: _index,
-        children: [
-          ChatPage(onOpenSettings: () => setState(() => _index = 2)),
-          feed_page.FeedPage(
-            onOpenChat: () => setState(() => _index = 0),
-            onOpenSettings: () => setState(() => _index = 2),
-          ),
-          const SettingsPage(),
         ],
       ),
     );
   }
 
   Widget _buildDrawer(BuildContext context, AppConfig config, ChatState chat, int unread) {
-    final scheme = Theme.of(context).colorScheme;
+    final p = context.talaria;
     final textTheme = Theme.of(context).textTheme;
     void go(int index) {
       Navigator.of(context).pop();
@@ -419,110 +476,141 @@ class _HomeShellState extends ConsumerState<HomeShell> {
     }
 
     return Drawer(
-      width: 306,
-      backgroundColor: scheme.surface,
+      width: 300,
+      backgroundColor: p.elevated,
+      surfaceTintColor: Colors.transparent,
       shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.horizontal(right: Radius.circular(26)),
+        borderRadius: BorderRadius.horizontal(right: Radius.circular(30)),
       ),
       child: SafeArea(
-        bottom: false,
-        child: ListView(
+        child: Column(
           children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(22, 20, 20, 14),
-              child: Row(
+            Expanded(
+              child: ListView(
+                padding: const EdgeInsets.fromLTRB(14, 18, 14, 12),
                 children: [
-                  Container(
-                    width: 42,
-                    height: 42,
-                    decoration: BoxDecoration(color: scheme.primaryContainer, borderRadius: BorderRadius.circular(15)),
-                    child: Icon(Icons.auto_awesome_rounded, color: scheme.onPrimaryContainer, size: 22),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(8, 2, 8, 20),
+                    child: Row(
                       children: [
-                        Text('Talaria', style: textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w800)),
-                        Text('Hermes 的飞鞋', style: textTheme.labelSmall?.copyWith(color: scheme.onSurfaceVariant)),
+                        const TalariaAppBadge(size: 44),
+                        const SizedBox(width: 13),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'Talaria',
+                                style: textTheme.titleLarge?.copyWith(
+                                  fontWeight: FontWeight.w800,
+                                  letterSpacing: -0.4,
+                                ),
+                              ),
+                              const SizedBox(height: 1),
+                              Text(
+                                'Hermes 的飞鞋',
+                                style: textTheme.labelSmall?.copyWith(color: p.textSubtle),
+                              ),
+                            ],
+                          ),
+                        ),
                       ],
                     ),
+                  ),
+                  _DrawerItem(
+                    icon: Icons.chat_bubble_rounded,
+                    inactiveIcon: Icons.chat_bubble_outline_rounded,
+                    label: '对话',
+                    selected: _index == 0,
+                    onTap: () => go(0),
+                  ),
+                  _DrawerItem(
+                    icon: Icons.dynamic_feed_rounded,
+                    inactiveIcon: Icons.dynamic_feed_outlined,
+                    label: '动态',
+                    badge: unread,
+                    selected: _index == 1,
+                    onTap: () => go(1),
+                  ),
+                  _DrawerItem(
+                    icon: Icons.inbox_rounded,
+                    inactiveIcon: Icons.inbox_outlined,
+                    label: '空间收件箱',
+                    enabled: config.isConfigured,
+                    onTap: _openInbox,
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+                    child: Divider(color: p.hairline),
+                  ),
+                  const _DrawerItem(
+                    icon: Icons.lightbulb_outline_rounded,
+                    inactiveIcon: Icons.lightbulb_outline_rounded,
+                    label: '点子',
+                    subtitle: '灵感沉淀与助手提案 · Phase 2',
+                    enabled: false,
+                  ),
+                  const _DrawerItem(
+                    icon: Icons.flag_outlined,
+                    inactiveIcon: Icons.flag_outlined,
+                    label: '目标',
+                    subtitle: '长期目标追踪 · Phase 2',
+                    enabled: false,
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+                    child: Divider(color: p.hairline),
+                  ),
+                  _DrawerItem(
+                    icon: Icons.tune_rounded,
+                    inactiveIcon: Icons.tune_rounded,
+                    label: '设置',
+                    selected: _index == 2,
+                    onTap: () => go(2),
                   ),
                 ],
               ),
             ),
-            _DrawerItem(
-              icon: Icons.chat_bubble_outline_rounded,
-              label: '对话',
-              selected: _index == 0,
-              onTap: () => go(0),
-            ),
-            _DrawerItem(
-              icon: Icons.dynamic_feed_outlined,
-              label: '动态',
-              badge: unread,
-              selected: _index == 1,
-              onTap: () => go(1),
-            ),
             Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
-              child: Divider(height: 1, color: scheme.outlineVariant.withValues(alpha: 0.7)),
-            ),
-            const _DrawerItem(
-              icon: Icons.lightbulb_outline_rounded,
-              label: '点子',
-              subtitle: '灵感沉淀与助手提案 · Phase 2',
-              enabled: false,
-            ),
-            const _DrawerItem(
-              icon: Icons.flag_outlined,
-              label: '目标',
-              subtitle: '长期目标追踪 · Phase 2',
-              enabled: false,
-            ),
-            _DrawerItem(
-              icon: Icons.inbox_outlined,
-              label: '空间收件箱',
-              enabled: config.isConfigured,
-              onTap: _openInbox,
-            ),
-            Divider(height: 1, color: scheme.outlineVariant.withValues(alpha: 0.7)),
-            _DrawerItem(
-              icon: Icons.settings_outlined,
-              label: '设置',
-              selected: _index == 2,
-              onTap: () => go(2),
-            ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(20, 6, 18, 16),
-              child: Row(
-                children: [
-                  Container(
-                    width: 8,
-                    height: 8,
-                    decoration: BoxDecoration(
-                      color: chat.online ? const Color(0xFF2E9D68) : scheme.onSurfaceVariant.withValues(alpha: 0.5),
-                      shape: BoxShape.circle,
+              padding: const EdgeInsets.fromLTRB(16, 4, 16, 14),
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+                decoration: BoxDecoration(
+                  color: p.surfaceSoft,
+                  borderRadius: BorderRadius.circular(16),
+                ),
+                child: Row(
+                  children: [
+                    StatusDot(
+                      color: chat.online ? p.success : p.textSubtle,
+                      size: 8,
+                      pulse: chat.online,
                     ),
-                  ),
-                  const SizedBox(width: 7),
-                  Text(
-                    chat.online ? '实时连接已建立' : '实时连接离线',
-                    style: textTheme.labelSmall?.copyWith(color: scheme.onSurfaceVariant, fontWeight: FontWeight.w600),
-                  ),
-                  const Spacer(),
-                  Flexible(
-                    child: Text(
-                      config.isConfigured
-                          ? config.baseUrl.replaceFirst(RegExp(r'^https?://'), '')
-                          : '未配置',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      textAlign: TextAlign.right,
-                      style: textTheme.labelSmall?.copyWith(color: scheme.onSurfaceVariant),
+                    const SizedBox(width: 8),
+                    Text(
+                      chat.online ? '实时连接已建立' : '实时连接离线',
+                      style: textTheme.labelSmall?.copyWith(
+                        color: p.textMuted,
+                        fontWeight: FontWeight.w600,
+                      ),
                     ),
-                  ),
-                ],
+                    const Spacer(),
+                    Flexible(
+                      child: Text(
+                        config.isConfigured
+                            ? config.baseUrl.replaceFirst(RegExp(r'^https?://'), '')
+                            : '未配置',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        textAlign: TextAlign.right,
+                        style: textTheme.labelSmall?.copyWith(
+                          color: p.textSubtle,
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ),
           ],
@@ -532,81 +620,160 @@ class _HomeShellState extends ConsumerState<HomeShell> {
   }
 }
 
-class _AssistantPill extends StatelessWidget {
-  const _AssistantPill({required this.config, required this.chat, required this.profile});
+class _FloatingTopBar extends StatelessWidget {
+  const _FloatingTopBar({
+    required this.index,
+    required this.config,
+    required this.chat,
+    required this.profile,
+    required this.unreadCount,
+    required this.hasCompact,
+    required this.onOpenDrawer,
+    required this.onTapAssistant,
+    required this.onChatMenu,
+    required this.onRefreshFeed,
+  });
 
+  final int index;
   final AppConfig config;
   final ChatState chat;
   final ProfileInfo? profile;
+  final int unreadCount;
+  final bool hasCompact;
+  final VoidCallback onOpenDrawer;
+  final VoidCallback onTapAssistant;
+  final ValueChanged<String> onChatMenu;
+  final VoidCallback onRefreshFeed;
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
+    final p = context.talaria;
     final textTheme = Theme.of(context).textTheme;
-    final name = config.assistantNameOverride.trim().isNotEmpty
-        ? config.assistantNameOverride.trim()
-        : (profile?.assistantName ?? 'Hermes');
-    final avatar = config.assistantAvatarOverride.trim().isNotEmpty
-        ? config.assistantAvatarOverride.trim()
-        : profile?.avatarUrl;
-    final status = chat.command.isNotEmpty
-        ? '执行 ' + chat.command
-        : chat.activity.isNotEmpty
-        ? chat.activity
-        : chat.streaming
-        ? '思考中…'
-        : (chat.online ? '在线' : '离线');
-    final dotColor = chat.streaming
-        ? const Color(0xFFD49B2A)
-        : chat.online
-            ? const Color(0xFF2E9D68)
-            : scheme.onSurfaceVariant.withValues(alpha: 0.5);
+
     return Container(
-      padding: const EdgeInsets.fromLTRB(5, 4, 12, 4),
       decoration: BoxDecoration(
-        color: scheme.surfaceContainerLow,
-        borderRadius: BorderRadius.circular(99),
-        border: Border.all(color: scheme.outlineVariant.withValues(alpha: 0.8)),
+        gradient: LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [
+            p.canvas,
+            p.canvas.withValues(alpha: 0.94),
+            p.canvas.withValues(alpha: 0.0),
+          ],
+          stops: const [0.0, 0.78, 1.0],
+        ),
       ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          CircleAvatar(
-            radius: 15,
-            backgroundColor: scheme.primaryContainer,
-            foregroundImage: (avatar != null && avatar.isNotEmpty) ? NetworkImage(avatar) : null,
-            onForegroundImageError: (avatar != null && avatar.isNotEmpty) ? (_, __) {} : null,
-            child: Icon(Icons.auto_awesome_rounded, size: 15, color: scheme.onPrimaryContainer),
-          ),
-          const SizedBox(width: 7),
-          Flexible(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  name,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: textTheme.labelLarge?.copyWith(fontWeight: FontWeight.w700, height: 1.15),
-                ),
-                Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Container(width: 6, height: 6, decoration: BoxDecoration(color: dotColor, shape: BoxShape.circle)),
-                    const SizedBox(width: 4),
-                    Flexible(
-                      child: Text(
-                        status,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: textTheme.labelSmall?.copyWith(color: scheme.onSurfaceVariant, height: 1.15),
+      child: SafeArea(
+        bottom: false,
+        child: Padding(
+          padding: EdgeInsets.fromLTRB(16, 8, 16, index == 0 ? 6 : 10),
+          child: Row(
+            crossAxisAlignment: index == 0 ? CrossAxisAlignment.start : CrossAxisAlignment.center,
+            children: [
+              FloatingCircleButton(
+                tooltip: '打开导航',
+                showBadge: unreadCount > 0,
+                onPressed: onOpenDrawer,
+                icon: const MinimalMenuIcon(),
+              ),
+              Expanded(
+                child: Center(
+                  child: switch (index) {
+                    0 => _AssistantHeroIdentity(
+                        config: config,
+                        chat: chat,
+                        profile: profile,
+                        onTap: onTapAssistant,
                       ),
-                    ),
-                  ],
+                    1 => Text(
+                        '动态',
+                        style: textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
+                      ),
+                    _ => Text(
+                        '设置',
+                        style: textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
+                      ),
+                  },
                 ),
+              ),
+              if (index == 0)
+                _FloatingMenuButton(
+                  hasCompact: hasCompact,
+                  onSelected: onChatMenu,
+                )
+              else if (index == 1)
+                FloatingCircleButton(
+                  tooltip: '刷新动态',
+                  onPressed: onRefreshFeed,
+                  icon: const Icon(Icons.refresh_rounded),
+                )
+              else
+                const SizedBox(width: 48),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _FloatingMenuButton extends StatelessWidget {
+  const _FloatingMenuButton({required this.hasCompact, required this.onSelected});
+
+  final bool hasCompact;
+  final ValueChanged<String> onSelected;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.talaria;
+    return SizedBox(
+      width: 48,
+      height: 48,
+      child: PopupMenuButton<String>(
+        tooltip: '会话操作',
+        padding: EdgeInsets.zero,
+        onSelected: onSelected,
+        child: Center(
+          child: Container(
+            width: 42,
+            height: 42,
+            decoration: BoxDecoration(
+              color: p.elevated,
+              shape: BoxShape.circle,
+              border: Border.all(color: p.hairline),
+              boxShadow: p.cardShadow,
+            ),
+            child: Icon(Icons.more_horiz_rounded, color: p.textPrimary, size: 20),
+          ),
+        ),
+        itemBuilder: (_) => [
+          if (hasCompact)
+            const PopupMenuItem(
+              value: 'compact',
+              child: Row(
+                children: [Icon(Icons.compress_rounded, size: 19), SizedBox(width: 10), Text('压缩上下文')],
+              ),
+            ),
+          const PopupMenuItem(
+            value: 'new',
+            child: Row(
+              children: [
+                Icon(Icons.auto_awesome_motion_rounded, size: 19),
+                SizedBox(width: 10),
+                Text('开启新段落'),
               ],
             ),
+          ),
+          const PopupMenuItem(
+            value: 'search',
+            child: Row(
+              children: [Icon(Icons.manage_search_rounded, size: 19), SizedBox(width: 10), Text('搜索历史消息')],
+            ),
+          ),
+          const PopupMenuDivider(),
+          const PopupMenuItem(
+            value: 'settings',
+            child: Row(children: [Icon(Icons.tune_rounded, size: 19), SizedBox(width: 10), Text('设置')]),
           ),
         ],
       ),
@@ -614,9 +781,166 @@ class _AssistantPill extends StatelessWidget {
   }
 }
 
+/// Muse-inspired centered assistant badge with overlapping floating name pill.
+class _AssistantHeroIdentity extends StatelessWidget {
+  const _AssistantHeroIdentity({
+    required this.config,
+    required this.chat,
+    required this.profile,
+    required this.onTap,
+  });
+
+  final AppConfig config;
+  final ChatState chat;
+  final ProfileInfo? profile;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.talaria;
+    final textTheme = Theme.of(context).textTheme;
+    final name = config.assistantNameOverride.trim().isNotEmpty
+        ? config.assistantNameOverride.trim()
+        : (profile?.assistantName ?? 'Hermes');
+    final avatar = config.assistantAvatarOverride.trim().isNotEmpty
+        ? config.assistantAvatarOverride.trim()
+        : profile?.avatarUrl;
+
+    final activeHint = chat.command.isNotEmpty
+        ? '执行 ${chat.command}'
+        : chat.activity.isNotEmpty
+            ? chat.activity
+            : chat.streaming
+                ? '思考中…'
+                : null;
+
+    final dotColor = chat.streaming
+        ? p.accent
+        : chat.online
+            ? p.success
+            : p.textSubtle;
+
+    return Semantics(
+      button: true,
+      label: '查看 $name 连接状态',
+      child: Material(
+        color: Colors.transparent,
+        borderRadius: BorderRadius.circular(24),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(24),
+          onTap: onTap,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 210, minHeight: 48),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Stack(
+                    alignment: Alignment.topCenter,
+                    children: [
+                      AssistantAvatar(
+                        avatarUrl: avatar,
+                        size: 46,
+                        thinking: chat.streaming,
+                      ),
+                      Padding(
+                        padding: const EdgeInsets.only(top: 36),
+                        child: Container(
+                          constraints: const BoxConstraints(maxWidth: 190),
+                          padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 3.5),
+                          decoration: BoxDecoration(
+                            color: p.elevated,
+                            borderRadius: BorderRadius.circular(999),
+                            border: Border.all(color: p.hairline),
+                            boxShadow: p.pillShadow,
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              StatusDot(
+                                color: dotColor,
+                                size: 6.5,
+                                pulse: chat.streaming,
+                                useBrandGradient: chat.streaming,
+                              ),
+                              const SizedBox(width: 6),
+                              Flexible(
+                                child: Text(
+                                  name,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: textTheme.labelMedium?.copyWith(
+                                    color: p.textPrimary,
+                                    fontWeight: FontWeight.w700,
+                                    height: 1.15,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  if (activeHint != null)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 3),
+                      child: Text(
+                        activeHint,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: textTheme.labelSmall?.copyWith(
+                          color: p.accent,
+                          fontSize: 11,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _InfoRow extends StatelessWidget {
+  const _InfoRow({required this.label, required this.value});
+
+  final String label;
+  final String value;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.talaria;
+    return Row(
+      children: [
+        Text(label, style: Theme.of(context).textTheme.bodySmall?.copyWith(color: p.textMuted)),
+        const SizedBox(width: 12),
+        Expanded(
+          child: Text(
+            value,
+            textAlign: TextAlign.right,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                  color: p.textPrimary,
+                  fontWeight: FontWeight.w600,
+                ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
 class _DrawerItem extends StatelessWidget {
   const _DrawerItem({
     required this.icon,
+    required this.inactiveIcon,
     required this.label,
     this.subtitle,
     this.badge = 0,
@@ -626,6 +950,7 @@ class _DrawerItem extends StatelessWidget {
   });
 
   final IconData icon;
+  final IconData inactiveIcon;
   final String label;
   final String? subtitle;
   final int badge;
@@ -635,27 +960,27 @@ class _DrawerItem extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
+    final p = context.talaria;
     final textTheme = Theme.of(context).textTheme;
     final fg = !enabled
-        ? scheme.onSurfaceVariant.withValues(alpha: 0.55)
+        ? p.textSubtle.withValues(alpha: 0.72)
         : selected
-            ? scheme.onPrimaryContainer
-            : scheme.onSurface;
+            ? p.accent
+            : p.textPrimary;
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 2),
+      padding: const EdgeInsets.symmetric(vertical: 2),
       child: Material(
-        color: selected ? scheme.primaryContainer.withValues(alpha: 0.75) : Colors.transparent,
+        color: selected ? p.accentSoft : Colors.transparent,
         borderRadius: BorderRadius.circular(16),
         child: InkWell(
           borderRadius: BorderRadius.circular(16),
           onTap: enabled ? onTap : null,
           child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 10),
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
             child: Row(
               children: [
-                Icon(icon, size: 21, color: fg),
-                const SizedBox(width: 12),
+                Icon(selected ? icon : inactiveIcon, size: 20, color: fg),
+                const SizedBox(width: 13),
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -665,7 +990,7 @@ class _DrawerItem extends StatelessWidget {
                         label,
                         style: textTheme.labelLarge?.copyWith(
                           color: fg,
-                          fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                          fontWeight: selected ? FontWeight.w700 : FontWeight.w600,
                         ),
                       ),
                       if (subtitle != null)
@@ -673,7 +998,10 @@ class _DrawerItem extends StatelessWidget {
                           subtitle!,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: textTheme.labelSmall?.copyWith(color: scheme.onSurfaceVariant.withValues(alpha: 0.8)),
+                          style: textTheme.labelSmall?.copyWith(
+                            color: p.textSubtle.withValues(alpha: 0.8),
+                            fontSize: 11,
+                          ),
                         ),
                     ],
                   ),
@@ -681,15 +1009,19 @@ class _DrawerItem extends StatelessWidget {
                 if (badge > 0)
                   Container(
                     constraints: const BoxConstraints(minWidth: 22),
-                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                    padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
                     decoration: BoxDecoration(
-                      color: const Color(0xFFD9534F),
-                      borderRadius: BorderRadius.circular(99),
+                      gradient: TalariaBrandColors.wingActionGradient,
+                      borderRadius: BorderRadius.circular(999),
                     ),
                     child: Text(
                       badge > 99 ? '99+' : '$badge',
                       textAlign: TextAlign.center,
-                      style: textTheme.labelSmall?.copyWith(color: Colors.white, fontWeight: FontWeight.w700),
+                      style: textTheme.labelSmall?.copyWith(
+                        color: Colors.white,
+                        fontWeight: FontWeight.w700,
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                      ),
                     ),
                   ),
               ],
@@ -722,7 +1054,7 @@ class _MessageSearchDialogState extends State<_MessageSearchDialog> {
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
+    final p = context.talaria;
     final query = _query.trim().toLowerCase();
     final results = query.isEmpty
         ? const <Message>[]
@@ -732,18 +1064,19 @@ class _MessageSearchDialogState extends State<_MessageSearchDialog> {
             .reversed
             .toList();
     return AlertDialog(
-      backgroundColor: scheme.surface,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+      backgroundColor: p.elevated,
+      surfaceTintColor: Colors.transparent,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(26)),
       title: Row(
         children: [
-          Icon(Icons.manage_search_rounded, color: scheme.primary),
+          Icon(Icons.manage_search_rounded, color: p.accent),
           const SizedBox(width: 8),
           const Text('搜索历史消息'),
         ],
       ),
       content: SizedBox(
         width: double.maxFinite,
-        height: 420,
+        height: 400,
         child: Column(
           children: [
             TextField(
@@ -755,46 +1088,43 @@ class _MessageSearchDialogState extends State<_MessageSearchDialog> {
                 prefixIcon: Icon(Icons.search_rounded, size: 20),
               ),
             ),
-            const SizedBox(height: 10),
+            const SizedBox(height: 12),
             Expanded(
               child: query.isEmpty
                   ? Center(
                       child: Text(
                         '在主对话的连续时间线里查找内容',
-                        style: Theme.of(context).textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
+                        style: Theme.of(context).textTheme.bodySmall?.copyWith(color: p.textSubtle),
                       ),
                     )
                   : results.isEmpty
-                  ? Center(
-                      child: Text(
-                        '没有匹配「${_controller.text.trim()}」的消息',
-                        style: Theme.of(context).textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
-                      ),
-                    )
-                  : ListView.separated(
-                      itemCount: results.length,
-                      separatorBuilder: (_, _) =>
-                          Divider(height: 1, color: scheme.outlineVariant.withValues(alpha: 0.6)),
-                      itemBuilder: (context, index) {
-                        final message = results[index];
-                        final snippet = message.contentMd.replaceAll(RegExp(r'\s+'), ' ').trim();
-                        return ListTile(
-                          dense: true,
-                          contentPadding: const EdgeInsets.symmetric(horizontal: 4),
-                          leading: Icon(
-                            message.isUser ? Icons.person_outline_rounded : Icons.auto_awesome_rounded,
-                            size: 19,
-                            color: scheme.onSurfaceVariant,
+                      ? Center(
+                          child: Text(
+                            '没有匹配「${_controller.text.trim()}」的消息',
+                            style: Theme.of(context).textTheme.bodySmall?.copyWith(color: p.textSubtle),
                           ),
-                          title: Text(snippet, maxLines: 2, overflow: TextOverflow.ellipsis),
-                          subtitle: Text(
-                            message.isUser ? '你' : 'Hermes',
-                            style: Theme.of(context).textTheme.labelSmall,
-                          ),
-                          onTap: () => Navigator.of(context).pop(),
-                        );
-                      },
-                    ),
+                        )
+                      : ListView.separated(
+                          itemCount: results.length,
+                          separatorBuilder: (_, _) => Divider(height: 1, color: p.hairline),
+                          itemBuilder: (context, index) {
+                            final message = results[index];
+                            final snippet = message.contentMd.replaceAll(RegExp(r'\s+'), ' ').trim();
+                            return ListTile(
+                              dense: true,
+                              contentPadding: const EdgeInsets.symmetric(horizontal: 4),
+                              leading: message.isUser
+                                  ? Icon(Icons.person_outline_rounded, size: 19, color: p.textMuted)
+                                  : const TalariaWingMark(size: 18),
+                              title: Text(snippet, maxLines: 2, overflow: TextOverflow.ellipsis),
+                              subtitle: Text(
+                                message.isUser ? '你' : 'Hermes',
+                                style: Theme.of(context).textTheme.labelSmall,
+                              ),
+                              onTap: () => Navigator.of(context).pop(),
+                            );
+                          },
+                        ),
             ),
           ],
         ),

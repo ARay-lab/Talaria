@@ -4,9 +4,12 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/api_client.dart';
+import '../../core/brand.dart';
 import '../../core/config.dart';
 import '../../core/native_bridge.dart';
 import '../../core/providers.dart';
+import '../../core/theme.dart';
+import '../../core/ui_primitives.dart';
 
 class SettingsPage extends ConsumerStatefulWidget {
   const SettingsPage({super.key});
@@ -187,45 +190,83 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
       'stopped' => '已停止',
       'unavailable' => '当前平台不支持原生后台服务',
       'error' => '状态读取失败',
-      _ => '未知状态',
+      _ => '检测中…',
     };
   }
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
+    final p = context.talaria;
     final textTheme = Theme.of(context).textTheme;
+    final config = ref.watch(configProvider);
+    final chat = ref.watch(chatControllerProvider);
+    final prefs = ref.watch(displayPrefs);
     final profile = ref.watch(profileProvider).value;
 
+    final displayName = _nameController.text.trim().isNotEmpty
+        ? _nameController.text.trim()
+        : (profile?.assistantName ?? 'Hermes');
+    final displayAvatar = _avatarController.text.trim().isNotEmpty
+        ? _avatarController.text.trim()
+        : profile?.avatarUrl;
+
+    final bottomInset = MediaQuery.viewPaddingOf(context).bottom;
     return ListView(
-      padding: const EdgeInsets.fromLTRB(16, 6, 16, 28),
+      padding: EdgeInsets.fromLTRB(16, 4, 16, 36 + bottomInset),
       children: [
-        _SectionCard(
-          title: '对话与阅读',
-          subtitle: '调整此设备上的显示与提醒方式',
-          children: [
-            for (final (key, label, options) in const [
-              ('font', '字号', ['标准', '大', '特大']),
-              ('tools', '工具调用', ['显示', '折叠', '隐藏']),
-              ('interrupt', '生成时发送', ['排队', '直接插嘴']),
-              ('notify', '消息通知', ['仅后台', '每条', '关闭']),
-            ])
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                title: Text(label),
-                trailing: DropdownButton<String>(
-                  value: ref.watch(displayPrefs)[key],
-                  items: [for (final name in options) DropdownMenuItem(value: name, child: Text(name))],
-                  onChanged: (value) {
-                    if (value != null) ref.read(displayPrefs.notifier).set(key, value);
-                  },
+        // Live Brand & Assistant Summary Card
+        Container(
+          padding: const EdgeInsets.all(16),
+          decoration: BoxDecoration(
+            color: p.elevated,
+            borderRadius: BorderRadius.circular(24),
+            boxShadow: p.cardShadow,
+          ),
+          child: Row(
+            children: [
+              AssistantAvatar(avatarUrl: displayAvatar, size: 50, thinking: chat.streaming),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Flexible(
+                          child: Text(
+                            displayName,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        StatusDot(
+                          color: chat.online ? p.success : p.textSubtle,
+                          size: 7.5,
+                          pulse: chat.online,
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 3),
+                    Text(
+                      profile != null
+                          ? '${profile.model} · Hermes ${profile.hermesStatus}'
+                          : (config.isConfigured ? '等待服务端响应…' : '尚未配置服务器连接'),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: textTheme.bodySmall?.copyWith(color: p.textMuted),
+                    ),
+                  ],
                 ),
               ),
-            Text('排队会依次发送。直接插嘴会先停止当前回复。关闭保活后，后台消息可能延迟。', style: textTheme.bodySmall),
-          ],
+            ],
+          ),
         ),
-        const SizedBox(height: 12),
-        _SectionCard(
+        const SizedBox(height: 18),
+
+        // Section 1: Server Connection
+        _SettingsSection(
           title: '连接',
           subtitle: '填写 HomeLab / Tailscale 地址与 Talaria Server 的 Bearer Token',
           children: [
@@ -257,10 +298,10 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
             if (_connectionMessage != null) ...[
               const SizedBox(height: 10),
               Container(
-                padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
                 decoration: BoxDecoration(
-                  color: (_connectionOk ? const Color(0xFFDFF1E5) : scheme.errorContainer.withValues(alpha: 0.55)),
-                  borderRadius: BorderRadius.circular(12),
+                  color: _connectionOk ? p.successSoft : p.dangerSoft,
+                  borderRadius: BorderRadius.circular(14),
                 ),
                 child: Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -268,15 +309,15 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                     Icon(
                       _connectionOk ? Icons.check_circle_outline_rounded : Icons.info_outline_rounded,
                       size: 17,
-                      color: _connectionOk ? const Color(0xFF236B48) : scheme.error,
+                      color: _connectionOk ? p.success : p.danger,
                     ),
-                    const SizedBox(width: 7),
+                    const SizedBox(width: 8),
                     Expanded(
                       child: Text(
                         _connectionMessage!,
                         style: textTheme.bodySmall?.copyWith(
-                          color: _connectionOk ? const Color(0xFF236B48) : scheme.error,
-                          height: 1.35,
+                          color: _connectionOk ? p.success : p.danger,
+                          height: 1.38,
                         ),
                       ),
                     ),
@@ -284,15 +325,19 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                 ),
               ),
             ],
-            const SizedBox(height: 12),
+            const SizedBox(height: 14),
             Row(
               children: [
                 Expanded(
-                  child: OutlinedButton.icon(
+                  child: FilledButton.tonalIcon(
+                    style: FilledButton.styleFrom(
+                      backgroundColor: p.surfaceSoft,
+                      foregroundColor: p.textPrimary,
+                    ),
                     onPressed: _testing ? null : _testConnection,
                     icon: _testing
                         ? const SizedBox(width: 15, height: 15, child: CircularProgressIndicator(strokeWidth: 2))
-                        : const Icon(Icons.wifi_tethering_rounded, size: 18),
+                        : const Icon(Icons.wifi_tethering_rounded, size: 17),
                     label: const Text('测试连接'),
                   ),
                 ),
@@ -302,7 +347,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                     onPressed: _saving ? null : _save,
                     icon: _saving
                         ? const SizedBox(width: 15, height: 15, child: CircularProgressIndicator(strokeWidth: 2))
-                        : const Icon(Icons.check_rounded, size: 18),
+                        : const Icon(Icons.check_rounded, size: 17),
                     label: const Text('保存并连接'),
                   ),
                 ),
@@ -310,13 +355,64 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
             ),
           ],
         ),
-        const SizedBox(height: 12),
-        _SectionCard(
-          title: '助手形象与主题',
-          subtitle: '自定义本地显示；头像支持 HTTPS 图片地址',
+        const SizedBox(height: 18),
+
+        // Section 2: Appearance & Reading
+        _SettingsSection(
+          title: '对话与阅读',
+          subtitle: '调整此设备上的主题、字号与交互偏好',
+          children: [
+            _SegmentedSettingRow<String>(
+              label: '外观',
+              value: _themeMode,
+              options: const [('system', '自动'), ('light', '浅色'), ('dark', '深色')],
+              onChanged: _setTheme,
+            ),
+            Divider(height: 22, color: p.hairline),
+            _SegmentedSettingRow<String>(
+              label: '字号',
+              value: prefs['font'] ?? '标准',
+              options: const [('标准', '标准'), ('大', '大'), ('特大', '特大')],
+              onChanged: (v) => ref.read(displayPrefs.notifier).set('font', v),
+            ),
+            Divider(height: 22, color: p.hairline),
+            _SegmentedSettingRow<String>(
+              label: '工具调用',
+              value: prefs['tools'] ?? '显示',
+              options: const [('显示', '显示'), ('折叠', '折叠'), ('隐藏', '隐藏')],
+              onChanged: (v) => ref.read(displayPrefs.notifier).set('tools', v),
+            ),
+            Divider(height: 22, color: p.hairline),
+            _SegmentedSettingRow<String>(
+              label: '生成时发送',
+              value: prefs['interrupt'] ?? '排队',
+              options: const [('排队', '排队'), ('直接插嘴', '直接插嘴')],
+              onChanged: (v) => ref.read(displayPrefs.notifier).set('interrupt', v),
+            ),
+            Divider(height: 22, color: p.hairline),
+            _SegmentedSettingRow<String>(
+              label: '消息通知',
+              value: prefs['notify'] ?? '仅后台',
+              options: const [('仅后台', '仅后台'), ('每条', '每条'), ('关闭', '关闭')],
+              onChanged: (v) => ref.read(displayPrefs.notifier).set('notify', v),
+            ),
+            const SizedBox(height: 12),
+            Text(
+              '排队会依次发送；直接插嘴会先停止当前回复。关闭保活后，后台消息可能延迟。',
+              style: textTheme.labelSmall?.copyWith(color: p.textSubtle, height: 1.45),
+            ),
+          ],
+        ),
+        const SizedBox(height: 18),
+
+        // Section 3: Assistant Identity
+        _SettingsSection(
+          title: '助手形象',
+          subtitle: '留空时自动使用服务端名称与 Talaria 官方飞翼徽章',
           children: [
             TextField(
               controller: _nameController,
+              onChanged: (_) => setState(() {}),
               decoration: const InputDecoration(
                 labelText: '助手名称（可选）',
                 hintText: '留空则使用服务器返回的名称',
@@ -325,6 +421,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
             const SizedBox(height: 10),
             TextField(
               controller: _avatarController,
+              onChanged: (_) => setState(() {}),
               keyboardType: TextInputType.url,
               autocorrect: false,
               decoration: const InputDecoration(
@@ -332,125 +429,137 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                 hintText: 'https://example.com/hermes.png',
               ),
             ),
-            const SizedBox(height: 12),
-            Text('外观', style: textTheme.labelMedium?.copyWith(color: scheme.onSurfaceVariant, fontWeight: FontWeight.w600)),
-            const SizedBox(height: 8),
-            Wrap(
-              spacing: 8,
-              children: [
-                for (final (mode, label, icon) in [
-                  ('system', '跟随系统', Icons.brightness_auto_rounded),
-                  ('light', '浅色', Icons.light_mode_outlined),
-                  ('dark', '深色', Icons.dark_mode_outlined),
-                ])
-                  ChoiceChip(
-                    avatar: Icon(icon, size: 17),
-                    label: Text(label),
-                    selected: _themeMode == mode,
-                    onSelected: (_) => _setTheme(mode),
+          ],
+        ),
+        const SizedBox(height: 18),
+
+        // Section 4: Android Background Service & Notifications
+        _SettingsSection(
+          title: '后台保活与原生通知',
+          subtitle: 'Android 前台服务维持 WSS 长连接，实现零第三方推送实时触达',
+          children: [
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+              decoration: BoxDecoration(
+                color: p.surfaceSoft,
+                borderRadius: BorderRadius.circular(16),
+              ),
+              child: Row(
+                children: [
+                  StatusDot(
+                    color: _serviceStatus == 'running' ? p.success : p.textSubtle,
+                    size: 8.5,
+                    pulse: _serviceStatus == 'running',
                   ),
-              ],
-            ),
-            if (profile != null) ...[
-              const SizedBox(height: 12),
-              Container(
-                padding: const EdgeInsets.all(11),
-                decoration: BoxDecoration(
-                  color: scheme.surface,
-                  borderRadius: BorderRadius.circular(14),
-                  border: Border.all(color: scheme.outlineVariant),
-                ),
-                child: Row(
-                  children: [
-                    Icon(
-                      profile.hermesReachable ? Icons.cloud_done_outlined : Icons.cloud_off_outlined,
-                      size: 19,
-                      color: profile.hermesReachable ? const Color(0xFF2E7D5B) : scheme.onSurfaceVariant,
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        '服务端：${profile.assistantName} · 模型 ${profile.model} · Hermes ${profile.hermesStatus}',
-                        style: textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      _serviceStatusLabel(_serviceStatus),
+                      style: textTheme.bodySmall?.copyWith(
+                        color: p.textPrimary,
+                        fontWeight: FontWeight.w600,
                       ),
                     ),
-                  ],
-                ),
+                  ),
+                  IconButton(
+                    tooltip: '刷新状态',
+                    visualDensity: VisualDensity.compact,
+                    onPressed: _refreshServiceStatus,
+                    icon: Icon(Icons.refresh_rounded, size: 18, color: p.textMuted),
+                  ),
+                ],
               ),
-            ],
-          ],
-        ),
-        const SizedBox(height: 12),
-        _SectionCard(
-          title: '后台保活与原生通知',
-          subtitle: 'Android 前台服务维持 WSS 长连接、原生通知与桌面实时更新（零第三方推送）',
-          children: [
+            ),
+            const SizedBox(height: 12),
             Row(
               children: [
-                Icon(
-                  _serviceStatus == 'running' ? Icons.sensors_rounded : Icons.sensors_off_outlined,
-                  size: 19,
-                  color: _serviceStatus == 'running' ? const Color(0xFF2E7D5B) : scheme.onSurfaceVariant,
-                ),
-                const SizedBox(width: 8),
                 Expanded(
-                  child: Text(
-                    '后台服务：${_serviceStatusLabel(_serviceStatus)}',
-                    style: textTheme.bodySmall?.copyWith(fontWeight: FontWeight.w600),
+                  child: FilledButton.tonalIcon(
+                    style: FilledButton.styleFrom(
+                      backgroundColor: p.accentSoft,
+                      foregroundColor: p.accent,
+                    ),
+                    onPressed: _startService,
+                    icon: const Icon(Icons.play_arrow_rounded, size: 18),
+                    label: const Text('开启保活'),
                   ),
                 ),
-                IconButton(
-                  tooltip: '刷新状态',
-                  visualDensity: VisualDensity.compact,
-                  onPressed: _refreshServiceStatus,
-                  icon: const Icon(Icons.refresh_rounded, size: 19),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: FilledButton.tonalIcon(
+                    style: FilledButton.styleFrom(
+                      backgroundColor: p.surfaceSoft,
+                      foregroundColor: p.textPrimary,
+                    ),
+                    onPressed: _stopService,
+                    icon: const Icon(Icons.stop_rounded, size: 18),
+                    label: const Text('停止服务'),
+                  ),
                 ),
               ],
             ),
             const SizedBox(height: 8),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
+            Row(
               children: [
-                FilledButton.tonalIcon(
-                  onPressed: _startService,
-                  icon: const Icon(Icons.play_arrow_rounded, size: 18),
-                  label: const Text('开启保活'),
+                Expanded(
+                  child: OutlinedButton.icon(
+                    onPressed: _requestNotification,
+                    icon: const Icon(Icons.notifications_active_outlined, size: 16),
+                    label: const Text('通知权限'),
+                  ),
                 ),
-                OutlinedButton.icon(
-                  onPressed: _stopService,
-                  icon: const Icon(Icons.stop_rounded, size: 18),
-                  label: const Text('停止服务'),
-                ),
-                OutlinedButton.icon(
-                  onPressed: _requestNotification,
-                  icon: const Icon(Icons.notifications_active_outlined, size: 17),
-                  label: const Text('通知权限'),
-                ),
-                OutlinedButton.icon(
-                  onPressed: _requestBattery,
-                  icon: const Icon(Icons.battery_saver_outlined, size: 17),
-                  label: const Text('电池白名单'),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: OutlinedButton.icon(
+                    onPressed: _requestBattery,
+                    icon: const Icon(Icons.battery_saver_outlined, size: 16),
+                    label: const Text('电池白名单'),
+                  ),
                 ),
               ],
             ),
-            const SizedBox(height: 8),
+            const SizedBox(height: 10),
             Text(
-              '提示：Android 13+ 需要通知权限；部分厂商系统还需在电池设置中将 Talaria 设为“不限制”，并允许自启动/后台运行，才能稳定接收主动消息。',
-              style: textTheme.labelSmall?.copyWith(color: scheme.onSurfaceVariant, height: 1.45),
+              '提示：Android 13+ 需要通知权限；部分厂商系统还需将 Talaria 电池策略设为“不限制”以稳定接收主动消息。',
+              style: textTheme.labelSmall?.copyWith(color: p.textSubtle, height: 1.45),
             ),
           ],
         ),
-        const SizedBox(height: 12),
-        _SectionCard(
+        const SizedBox(height: 18),
+
+        // Section 5: About
+        _SettingsSection(
           title: '关于 Talaria',
           subtitle: 'Phase 1 · 独立自托管 Hermes 个人助手客户端',
           children: [
-            Text(
-              '单一连续时间线 · OpenUI 原生渲染 v1 · 动态 Feed · MCP 主动触达\n'
-              'REST/SSE：${_urlController.text.trim().isEmpty ? '—' : _urlController.text.trim()}/api/v1\n'
-              'MCP：${_urlController.text.trim().isEmpty ? '—' : _urlController.text.trim()}/mcp',
-              style: textTheme.labelSmall?.copyWith(color: scheme.onSurfaceVariant, height: 1.55),
+            Row(
+              children: [
+                const TalariaAppBadge(size: 36, elevated: false),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Text(
+                    '单一连续时间线 · OpenUI 原生卡片 · 动态 Feed · MCP 主动触达',
+                    style: textTheme.bodySmall?.copyWith(color: p.textMuted, height: 1.45),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            Container(
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: p.surfaceSoft,
+                borderRadius: BorderRadius.circular(14),
+              ),
+              child: Text(
+                'REST/SSE：${_urlController.text.trim().isEmpty ? '—' : _urlController.text.trim()}/api/v1\n'
+                'MCP：${_urlController.text.trim().isEmpty ? '—' : _urlController.text.trim()}/mcp',
+                style: textTheme.labelSmall?.copyWith(
+                  color: p.textMuted,
+                  fontFamily: 'monospace',
+                  height: 1.55,
+                ),
+              ),
             ),
           ],
         ),
@@ -459,8 +568,12 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
   }
 }
 
-class _SectionCard extends StatelessWidget {
-  const _SectionCard({required this.title, required this.subtitle, required this.children});
+class _SettingsSection extends StatelessWidget {
+  const _SettingsSection({
+    required this.title,
+    required this.subtitle,
+    required this.children,
+  });
 
   final String title;
   final String subtitle;
@@ -468,25 +581,88 @@ class _SectionCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
+    final p = context.talaria;
     final textTheme = Theme.of(context).textTheme;
-    return Container(
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: scheme.surfaceContainerLow,
-        borderRadius: BorderRadius.circular(22),
-        border: Border.all(color: scheme.outlineVariant.withValues(alpha: 0.65)),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Text(title, style: textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w700)),
-          const SizedBox(height: 3),
-          Text(subtitle, style: textTheme.labelSmall?.copyWith(color: scheme.onSurfaceVariant, height: 1.4)),
-          const SizedBox(height: 14),
-          ...children,
-        ],
-      ),
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(6, 0, 6, 8),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                title,
+                style: textTheme.titleSmall?.copyWith(
+                  color: p.textPrimary,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const SizedBox(height: 2),
+              Text(
+                subtitle,
+                style: textTheme.labelSmall?.copyWith(color: p.textSubtle, height: 1.4),
+              ),
+            ],
+          ),
+        ),
+        Container(
+          padding: const EdgeInsets.all(16),
+          decoration: BoxDecoration(
+            color: p.elevated,
+            borderRadius: BorderRadius.circular(24),
+            boxShadow: p.cardShadow,
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: children,
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _SegmentedSettingRow<T> extends StatelessWidget {
+  const _SegmentedSettingRow({
+    required this.label,
+    required this.value,
+    required this.options,
+    required this.onChanged,
+  });
+
+  final String label;
+  final T value;
+  final List<(T, String)> options;
+  final ValueChanged<T> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.talaria;
+    return Wrap(
+      alignment: WrapAlignment.spaceBetween,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      runSpacing: 8,
+      spacing: 10,
+      children: [
+        Text(
+          label,
+          style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                fontSize: 14.5,
+                color: p.textPrimary,
+                fontWeight: FontWeight.w600,
+              ),
+        ),
+        SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: SegmentedPill<T>(
+            options: options,
+            value: value,
+            onChanged: onChanged,
+            compact: true,
+          ),
+        ),
+      ],
     );
   }
 }
