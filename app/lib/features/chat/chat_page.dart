@@ -27,6 +27,8 @@ class _ChatPageState extends ConsumerState<ChatPage> with WidgetsBindingObserver
   bool _showScrollToBottom = false;
   bool _autoFollow = true;
   bool _userDragging = false;
+  bool _pendingScrollToBottom = false;
+  bool _pendingScrollAnimate = false;
   int _programmaticScrollDepth = 0;
   double? _lastViewportDimension;
   double? _lastMaxScrollExtent;
@@ -60,11 +62,15 @@ class _ChatPageState extends ConsumerState<ChatPage> with WidgetsBindingObserver
           view == null ? 0.0 : view.viewInsets.bottom / view.devicePixelRatio;
       final grew = insetBottom > _lastViewInsetBottom + 1.0;
       _lastViewInsetBottom = insetBottom;
-      if (grew && _autoFollow && !_userDragging) {
-        if (_showScrollToBottom) {
-          setState(() => _showScrollToBottom = false);
+      if (grew && _autoFollow) {
+        if (_userDragging) {
+          _queueDeferredScroll(animate: false);
+        } else {
+          if (_showScrollToBottom) {
+            setState(() => _showScrollToBottom = false);
+          }
+          _scrollToBottom(animate: false);
         }
-        _scrollToBottom(animate: false);
       } else {
         _updateScrollVisibility();
       }
@@ -85,12 +91,33 @@ class _ChatPageState extends ConsumerState<ChatPage> with WidgetsBindingObserver
     WidgetsBinding.instance.addPostFrameCallback((_) => _updateScrollVisibility());
   }
 
+  void _clearPendingScroll() {
+    _pendingScrollToBottom = false;
+    _pendingScrollAnimate = false;
+  }
+
+  void _queueDeferredScroll({required bool animate}) {
+    _pendingScrollToBottom = true;
+    _pendingScrollAnimate = _pendingScrollAnimate || animate;
+  }
+
+  void _flushPendingScroll() {
+    if (!_pendingScrollToBottom || !_autoFollow || _userDragging) return;
+    final animate = _pendingScrollAnimate;
+    _clearPendingScroll();
+    _scheduleScroll(animate: animate);
+  }
+
   void _onScroll() {
     if (!_scrollController.hasClients) return;
     final pos = _scrollController.position;
     final distance = pos.maxScrollExtent - pos.pixels;
-    if (_programmaticScrollDepth == 0 && distance > 80) {
+    if (_programmaticScrollDepth == 0 &&
+        !_pendingScrollToBottom &&
+        pos.userScrollDirection != ScrollDirection.reverse &&
+        distance > 80) {
       _autoFollow = false;
+      _clearPendingScroll();
     }
     _updateScrollVisibility();
   }
@@ -104,8 +131,10 @@ class _ChatPageState extends ConsumerState<ChatPage> with WidgetsBindingObserver
     } else if (notification is UserScrollNotification) {
       if (notification.direction == ScrollDirection.forward) {
         _autoFollow = false;
+        _clearPendingScroll();
       } else if (notification.direction == ScrollDirection.idle) {
         _userDragging = false;
+        _flushPendingScroll();
       }
     } else if (notification is ScrollUpdateNotification) {
       final delta = notification.scrollDelta ?? 0.0;
@@ -114,12 +143,14 @@ class _ChatPageState extends ConsumerState<ChatPage> with WidgetsBindingObserver
         _userDragging = true;
         if (delta < -0.5) {
           _autoFollow = false;
+          _clearPendingScroll();
         } else if (delta > 0.5 && distance <= 36) {
           _autoFollow = true;
         }
       } else if (_programmaticScrollDepth == 0) {
         if (delta < -0.5) {
           _autoFollow = false;
+          _clearPendingScroll();
         } else if (delta > 0.5 && distance <= 36) {
           _autoFollow = true;
         }
@@ -132,6 +163,7 @@ class _ChatPageState extends ConsumerState<ChatPage> with WidgetsBindingObserver
           _autoFollow = true;
         }
       }
+      _flushPendingScroll();
     }
     _updateScrollVisibility();
     return false;
@@ -150,11 +182,14 @@ class _ChatPageState extends ConsumerState<ChatPage> with WidgetsBindingObserver
     _lastMaxScrollExtent = currentMaxExtent;
     final distance = currentMaxExtent - metrics.pixels;
     if (_autoFollow &&
-        !_userDragging &&
         _programmaticScrollDepth == 0 &&
         (viewportChanged || extentGrew) &&
         distance > 1.0) {
-      _scheduleScroll(animate: false);
+      if (_userDragging) {
+        _queueDeferredScroll(animate: false);
+      } else {
+        _scheduleScroll(animate: false);
+      }
     } else {
       _updateScrollVisibility();
     }
@@ -179,6 +214,7 @@ class _ChatPageState extends ConsumerState<ChatPage> with WidgetsBindingObserver
     }
 
     _autoFollow = false;
+    _clearPendingScroll();
     setState(() => _highlightedMessageId = messageId);
     _highlightTimer?.cancel();
     _highlightTimer = Timer(const Duration(seconds: 2), () {
@@ -327,6 +363,7 @@ class _ChatPageState extends ConsumerState<ChatPage> with WidgetsBindingObserver
         setState(() => _showScrollToBottom = false);
       }
     }
+    _clearPendingScroll();
     if (!_scrollController.hasClients) return;
     final target = _scrollController.position.maxScrollExtent;
     if (animate) {
@@ -339,7 +376,11 @@ class _ChatPageState extends ConsumerState<ChatPage> with WidgetsBindingObserver
           )
           .whenComplete(() {
         _programmaticScrollDepth = (_programmaticScrollDepth - 1).clamp(0, 99);
-        if (!mounted || !_autoFollow || _userDragging || !_scrollController.hasClients) return;
+        if (!mounted || !_autoFollow || !_scrollController.hasClients) return;
+        if (_userDragging) {
+          _queueDeferredScroll(animate: false);
+          return;
+        }
         final latest = _scrollController.position.maxScrollExtent;
         if ((latest - _scrollController.offset).abs() > 8) {
           _programmaticScrollDepth++;
@@ -358,7 +399,11 @@ class _ChatPageState extends ConsumerState<ChatPage> with WidgetsBindingObserver
         _programmaticScrollDepth = (_programmaticScrollDepth - 1).clamp(0, 99);
       }
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted || !_autoFollow || _userDragging || !_scrollController.hasClients) return;
+        if (!mounted || !_autoFollow || !_scrollController.hasClients) return;
+        if (_userDragging) {
+          _queueDeferredScroll(animate: false);
+          return;
+        }
         final settled = _scrollController.position.maxScrollExtent;
         if ((settled - _scrollController.offset).abs() > 1.0) {
           _programmaticScrollDepth++;
@@ -373,8 +418,16 @@ class _ChatPageState extends ConsumerState<ChatPage> with WidgetsBindingObserver
   }
 
   void _scheduleScroll({required bool animate}) {
+    if (_userDragging) {
+      if (_autoFollow) _queueDeferredScroll(animate: animate);
+      return;
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || !_autoFollow || _userDragging || !_scrollController.hasClients) return;
+      if (!mounted || !_autoFollow || !_scrollController.hasClients) return;
+      if (_userDragging) {
+        _queueDeferredScroll(animate: animate);
+        return;
+      }
       final target = _scrollController.position.maxScrollExtent;
       if ((_scrollController.offset - target).abs() < (animate ? 4.0 : 1.0)) return;
       _scrollToBottom(animate: animate);

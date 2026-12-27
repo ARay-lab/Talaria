@@ -1489,6 +1489,94 @@ void main() {
     final queueValueRect = tester.getRect(find.text('排队'));
     expect(queueValueRect.right, greaterThan(325.0));
   });
+
+  testWidgets(
+      'PR #42 P2: deferred auto-follow scrolls to reply tail on drag release without snapping back when scrolling up',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({
+      'talaria.server_url': 'http://fake.test',
+      'talaria.token': 'tok',
+    });
+    final prefs = await SharedPreferences.getInstance();
+    final container = ProviderContainer(
+      overrides: [sharedPreferencesProvider.overrideWithValue(prefs)],
+    );
+    addTearDown(container.dispose);
+
+    final messages = List<Message>.generate(
+      18,
+      (i) => Message(
+        id: i + 1,
+        segmentId: 1,
+        role: i.isEven ? 'user' : 'assistant',
+        contentMd: '第 ${i + 1} 条历史消息内容，用于把聊天列表撑满一屏以上。',
+        sourceType: i.isEven ? 'user' : 'agent',
+      ),
+    );
+    final chat = container.read(chatControllerProvider.notifier);
+    chat.state = chat.state.copyWith(
+      messages: messages,
+      streaming: true,
+      streamingText: '正在流式生成中…',
+    );
+
+    await tester.binding.setSurfaceSize(const Size(390, 800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          theme: TalariaTheme.light(),
+          home: const Scaffold(body: ChatPage()),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final listFinder = find.byType(ListView);
+    final controller = tester.widget<ListView>(listFinder).controller!;
+    controller.jumpTo(controller.position.maxScrollExtent);
+    await tester.pumpAndSettle();
+    final initialMaxExtent = controller.position.maxScrollExtent;
+    expect(controller.offset, closeTo(initialMaxExtent, 2.0));
+
+    // Press and drag toward bottom (finger moves up, overscrolling at bottom) and keep holding.
+    final listCenter = tester.getCenter(listFinder);
+    final gesture = await tester.startGesture(listCenter);
+    await gesture.moveBy(const Offset(0, -40));
+    await tester.pump();
+
+    // Final streaming chunk arrives while user is still holding at bottom, growing the list > 200px.
+    final tallFinalReply = [
+      ...List.generate(12, (i) => '补充的流式段落 #${i + 1}：足够把列表撑高超过 200 像素。'),
+      '最终回复末尾标记',
+    ].join('\n\n');
+    chat.state = chat.state.copyWith(streamingText: tallFinalReply);
+    await tester.pump();
+    await tester.pump();
+
+    expect(controller.position.maxScrollExtent, greaterThan(initialMaxExtent + 200));
+    // While still holding, the list must not jump underneath the user's finger.
+    expect(controller.offset, lessThan(controller.position.maxScrollExtent - 100));
+
+    // Releasing the finger without any further state update flushes the deferred scroll-to-bottom.
+    await gesture.up();
+    await tester.pumpAndSettle();
+
+    expect(controller.offset, closeTo(controller.position.maxScrollExtent, 2.0));
+    final listRect = tester.getRect(listFinder);
+    final tailFinder = find.textContaining('最终回复末尾标记', findRichText: true);
+    expect(tailFinder, findsOneWidget);
+    final tailRect = tester.getRect(tailFinder);
+    expect(tailRect.bottom, lessThanOrEqualTo(listRect.bottom + 2.0));
+
+    // Active upward browsing must still stay scrolled up and never snap back.
+    final settledBottom = controller.offset;
+    await tester.drag(listFinder, const Offset(0, 320));
+    await tester.pumpAndSettle();
+    expect(controller.offset, lessThan(settledBottom - 200));
+  });
 }
 
 class _FeedFilterTestApi extends _IssueTestApi {
