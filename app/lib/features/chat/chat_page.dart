@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -18,30 +20,59 @@ class ChatPage extends ConsumerStatefulWidget {
   ConsumerState<ChatPage> createState() => _ChatPageState();
 }
 
-class _ChatPageState extends ConsumerState<ChatPage> {
+class _ChatPageState extends ConsumerState<ChatPage> with WidgetsBindingObserver {
   final ScrollController _scrollController = ScrollController();
+  final Map<int, GlobalKey> _messageKeys = {};
   bool _showScrollToBottom = false;
   bool _autoFollow = true;
   int _programmaticScrollDepth = 0;
+  double? _lastViewportDimension;
+  double _lastViewInsetBottom = 0;
+  int? _highlightedMessageId;
+  Timer? _highlightTimer;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _scrollController.addListener(_onScroll);
   }
 
   @override
   void dispose() {
+    _highlightTimer?.cancel();
+    WidgetsBinding.instance.removeObserver(this);
     _scrollController.removeListener(_onScroll);
     _scrollController.dispose();
     super.dispose();
+  }
+
+  @override
+  void didChangeMetrics() {
+    super.didChangeMetrics();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final view = View.maybeOf(context);
+      final insetBottom =
+          view == null ? 0.0 : view.viewInsets.bottom / view.devicePixelRatio;
+      final grew = insetBottom > _lastViewInsetBottom + 1.0;
+      _lastViewInsetBottom = insetBottom;
+      if (grew && _autoFollow) {
+        if (_showScrollToBottom) {
+          setState(() => _showScrollToBottom = false);
+        }
+        _scrollToBottom(animate: false);
+      } else {
+        _updateScrollVisibility();
+      }
+    });
   }
 
   void _updateScrollVisibility() {
     if (!mounted || !_scrollController.hasClients) return;
     final pos = _scrollController.position;
     final distance = pos.maxScrollExtent - pos.pixels;
-    final farFromBottom = _programmaticScrollDepth == 0 && distance > 180;
+    final farFromBottom = _programmaticScrollDepth == 0 && !_autoFollow && distance > 180;
     if (farFromBottom != _showScrollToBottom) {
       setState(() => _showScrollToBottom = farFromBottom);
     }
@@ -54,15 +85,182 @@ class _ChatPageState extends ConsumerState<ChatPage> {
   void _onScroll() {
     if (!_scrollController.hasClients) return;
     final pos = _scrollController.position;
+    final currentViewport = pos.viewportDimension;
+    final viewportChanged =
+        _lastViewportDimension != null && (currentViewport - _lastViewportDimension!).abs() > 1.0;
+    _lastViewportDimension = currentViewport;
     final distance = pos.maxScrollExtent - pos.pixels;
     if (_programmaticScrollDepth == 0) {
-      if (distance > 80) {
+      if (viewportChanged) {
+        if (_autoFollow && distance > 4) {
+          _scheduleScroll(animate: false);
+        }
+      } else if (distance > 80) {
         _autoFollow = false;
       } else if (distance <= 40) {
         _autoFollow = true;
       }
     }
     _updateScrollVisibility();
+  }
+
+  Future<void> _focusMessage(int messageId) async {
+    if (!mounted) return;
+    var messages = ref.read(chatControllerProvider).messages;
+    var idx = messages.indexWhere((m) => m.id == messageId);
+    if (idx < 0) {
+      await ref.read(chatControllerProvider.notifier).refresh();
+      if (!mounted) return;
+      messages = ref.read(chatControllerProvider).messages;
+      idx = messages.indexWhere((m) => m.id == messageId);
+    }
+    if (idx < 0) {
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        const SnackBar(content: Text('这条通知对应的内容已不可用')),
+      );
+      return;
+    }
+
+    _autoFollow = false;
+    setState(() => _highlightedMessageId = messageId);
+    _highlightTimer?.cancel();
+    _highlightTimer = Timer(const Duration(seconds: 2), () {
+      if (mounted && _highlightedMessageId == messageId) {
+        setState(() => _highlightedMessageId = null);
+      }
+    });
+
+    Future<void> nextFrame() {
+      final completer = Completer<void>();
+      WidgetsBinding.instance.addPostFrameCallback((_) => completer.complete());
+      return completer.future;
+    }
+
+    await nextFrame();
+    if (!mounted || !_scrollController.hasClients) return;
+
+    Future<bool> tryEnsureVisible() async {
+      final key = _messageKeys[messageId];
+      if (key?.currentContext == null) return false;
+      _programmaticScrollDepth++;
+      try {
+        await Scrollable.ensureVisible(
+          key!.currentContext!,
+          duration: const Duration(milliseconds: 260),
+          curve: Curves.easeOutCubic,
+          alignment: 0.35,
+        );
+      } finally {
+        _programmaticScrollDepth = (_programmaticScrollDepth - 1).clamp(0, 99);
+        _updateScrollVisibility();
+      }
+      return true;
+    }
+
+    if (await tryEnsureVisible()) return;
+
+    final total = messages.length;
+    if (total <= 1) return;
+
+    void showFallback(Message target) {
+      if (!mounted) return;
+      final messenger = ScaffoldMessenger.maybeOf(context);
+      messenger?.showSnackBar(
+        SnackBar(
+          content: const Text('目标消息位置较远，未能自动滚动到位'),
+          action: SnackBarAction(
+            label: '查看内容',
+            onPressed: () {
+              if (!mounted) return;
+              showModalBottomSheet<void>(
+                context: context,
+                useSafeArea: true,
+                isScrollControlled: true,
+                builder: (_) => SafeArea(
+                  child: SingleChildScrollView(
+                    padding: const EdgeInsets.fromLTRB(16, 4, 16, 20),
+                    child: MessageBubble(message: target),
+                  ),
+                ),
+              );
+            },
+          ),
+        ),
+      );
+    }
+
+    // Monotonic binary search over [low, high] scroll extent converges in O(log H)
+    // even across hundreds of messages with extreme height variance.
+    double low = 0.0;
+    double high = _scrollController.position.maxScrollExtent;
+    double nextOffset = high * (idx / (total - 1)).clamp(0.0, 1.0);
+
+    for (var attempt = 0; attempt < 36; attempt++) {
+      if (!mounted || !_scrollController.hasClients) return;
+      final pos = _scrollController.position;
+      final clamped = nextOffset.clamp(0.0, pos.maxScrollExtent);
+
+      _programmaticScrollDepth++;
+      try {
+        _scrollController.jumpTo(clamped);
+      } finally {
+        _programmaticScrollDepth = (_programmaticScrollDepth - 1).clamp(0, 99);
+      }
+      await nextFrame();
+      if (!mounted || !_scrollController.hasClients) return;
+      if (await tryEnsureVisible()) return;
+
+      final currentMessages = ref.read(chatControllerProvider).messages;
+      final targetIdx = currentMessages.indexWhere((m) => m.id == messageId);
+      if (targetIdx < 0) return;
+
+      final builtIndices = <int>[];
+      for (var i = 0; i < currentMessages.length; i++) {
+        final key = _messageKeys[currentMessages[i].id];
+        if (key?.currentContext != null) builtIndices.add(i);
+      }
+      if (builtIndices.isEmpty) break;
+      final minBuilt = builtIndices.first;
+      final maxBuilt = builtIndices.last;
+      if (targetIdx >= minBuilt && targetIdx <= maxBuilt) {
+        if (await tryEnsureVisible()) return;
+        break;
+      }
+
+      final updated = _scrollController.position;
+      final step = (updated.viewportDimension * 0.65).clamp(120.0, 720.0);
+      if (targetIdx > maxBuilt) {
+        low = updated.pixels;
+        if (updated.maxScrollExtent > high) high = updated.maxScrollExtent;
+        if (high - low <= step * 0.6) {
+          nextOffset = (updated.pixels + step).clamp(0.0, updated.maxScrollExtent);
+          high = updated.maxScrollExtent;
+        } else {
+          nextOffset = (low + high) / 2;
+        }
+        if ((nextOffset - updated.pixels).abs() < 1.0 && updated.pixels >= updated.maxScrollExtent - 1.0) {
+          break;
+        }
+      } else {
+        high = updated.pixels;
+        if (high - low <= step * 0.6) {
+          nextOffset = (updated.pixels - step).clamp(0.0, updated.maxScrollExtent);
+          low = 0.0;
+        } else {
+          nextOffset = (low + high) / 2;
+        }
+        if ((nextOffset - updated.pixels).abs() < 1.0 && updated.pixels <= 1.0) {
+          break;
+        }
+      }
+    }
+
+    if (!mounted) return;
+    final targetMsg =
+        ref.read(chatControllerProvider).messages.where((m) => m.id == messageId).firstOrNull;
+    if (targetMsg != null && _messageKeys[messageId]?.currentContext == null) {
+      showFallback(targetMsg);
+    }
   }
 
   void _scrollToBottom({bool animate = true, bool resumeFollow = false}) {
@@ -102,6 +300,18 @@ class _ChatPageState extends ConsumerState<ChatPage> {
       } finally {
         _programmaticScrollDepth = (_programmaticScrollDepth - 1).clamp(0, 99);
       }
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || !_autoFollow || !_scrollController.hasClients) return;
+        final settled = _scrollController.position.maxScrollExtent;
+        if ((settled - _scrollController.offset).abs() > 1.0) {
+          _programmaticScrollDepth++;
+          try {
+            _scrollController.jumpTo(settled);
+          } finally {
+            _programmaticScrollDepth = (_programmaticScrollDepth - 1).clamp(0, 99);
+          }
+        }
+      });
     }
   }
 
@@ -109,7 +319,7 @@ class _ChatPageState extends ConsumerState<ChatPage> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || !_autoFollow || !_scrollController.hasClients) return;
       final target = _scrollController.position.maxScrollExtent;
-      if ((_scrollController.offset - target).abs() < 24) return;
+      if ((_scrollController.offset - target).abs() < (animate ? 4.0 : 1.0)) return;
       _scrollToBottom(animate: animate);
     });
   }
@@ -154,7 +364,17 @@ class _ChatPageState extends ConsumerState<ChatPage> {
     final profile = ref.watch(profileProvider).value;
     final p = context.talaria;
 
+    ref.listen<FocusMessageRequest?>(focusMessageProvider, (previous, next) {
+      if (next != null && next.nonce != previous?.nonce) {
+        _focusMessage(next.messageId);
+      }
+    });
+
     ref.listen<ChatState>(chatControllerProvider, (previous, next) {
+      if (previous?.generation != next.generation) {
+        _messageKeys.clear();
+        _highlightedMessageId = null;
+      }
       final addedMessage = (previous?.messages.length ?? 0) < next.messages.length;
       final userSent = addedMessage && next.messages.isNotEmpty && next.messages.last.isUser;
       if (userSent) {
@@ -286,13 +506,24 @@ class _ChatPageState extends ConsumerState<ChatPage> {
                               final streamIndex =
                                   anchor >= 0 ? anchor + 1 : state.messages.length;
                               return NotificationListener<ScrollMetricsNotification>(
-                                onNotification: (_) {
-                                  _updateScrollVisibility();
+                                onNotification: (notification) {
+                                  final metrics = notification.metrics;
+                                  final currentViewport = metrics.viewportDimension;
+                                  final changed = _lastViewportDimension != null &&
+                                      (currentViewport - _lastViewportDimension!).abs() > 1.0;
+                                  _lastViewportDimension = currentViewport;
+                                  if (_autoFollow &&
+                                      _programmaticScrollDepth == 0 &&
+                                      (changed || (metrics.maxScrollExtent - metrics.pixels) > 1.0)) {
+                                    _scheduleScroll(animate: false);
+                                  } else {
+                                    _updateScrollVisibility();
+                                  }
                                   return false;
                                 },
                                 child: ListView.builder(
                                   controller: _scrollController,
-                                  padding: const EdgeInsets.fromLTRB(16, 6, 16, 18),
+                                  padding: const EdgeInsets.fromLTRB(16, 22, 16, 62),
                                   itemCount: state.messages.length + (state.streaming ? 1 : 0),
                                   itemBuilder: (context, index) {
                                     if (state.streaming && index == streamIndex) {
@@ -300,6 +531,7 @@ class _ChatPageState extends ConsumerState<ChatPage> {
                                         text: state.streamingText,
                                         commentary: state.streamingCommentary,
                                         tools: state.streamingTools,
+                                        assistantName: assistantName,
                                       );
                                     }
                                     final msgIndex =
@@ -314,8 +546,11 @@ class _ChatPageState extends ConsumerState<ChatPage> {
                                       showTime,
                                     );
                                     final label = showTime ? _formatTimestamp(message.createdAt) : '';
+                                    final itemKey = message.id > 0
+                                        ? _messageKeys.putIfAbsent(message.id, GlobalKey.new)
+                                        : null;
                                     return Column(
-                                      key: ValueKey('msg-${message.id}-$msgIndex'),
+                                      key: itemKey ?? ValueKey('msg-${message.id}-$msgIndex'),
                                       crossAxisAlignment: CrossAxisAlignment.stretch,
                                       mainAxisSize: MainAxisSize.min,
                                       children: [
@@ -335,6 +570,7 @@ class _ChatPageState extends ConsumerState<ChatPage> {
                                         MessageBubble(
                                           message: message,
                                           grouped: grouped,
+                                          highlighted: _highlightedMessageId == message.id && message.id > 0,
                                         ),
                                       ],
                                     );
@@ -344,11 +580,60 @@ class _ChatPageState extends ConsumerState<ChatPage> {
                             },
                           ),
               ),
+              // Smooth extended top edge fade (meets _FloatingTopBar seamlessly)
+              Positioned(
+                top: 0,
+                left: 0,
+                right: 0,
+                height: 34,
+                child: IgnorePointer(
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.topCenter,
+                        end: Alignment.bottomCenter,
+                        colors: [
+                          p.canvas,
+                          p.canvas.withValues(alpha: 0.84),
+                          p.canvas.withValues(alpha: 0.44),
+                          p.canvas.withValues(alpha: 0.12),
+                          p.canvas.withValues(alpha: 0.0),
+                        ],
+                        stops: const [0.0, 0.28, 0.58, 0.82, 1.0],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              // Smooth extended bottom edge fade above Composer
+              Positioned(
+                bottom: 0,
+                left: 0,
+                right: 0,
+                height: 26,
+                child: IgnorePointer(
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.bottomCenter,
+                        end: Alignment.topCenter,
+                        colors: [
+                          p.canvas,
+                          p.canvas.withValues(alpha: 0.78),
+                          p.canvas.withValues(alpha: 0.34),
+                          p.canvas.withValues(alpha: 0.0),
+                        ],
+                        stops: const [0.0, 0.32, 0.68, 1.0],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
               // Muse-inspired floating scroll-to-bottom pill
               Positioned(
                 left: 0,
                 right: 0,
-                bottom: 8,
+                bottom: 10,
                 child: IgnorePointer(
                   ignoring: !_showScrollToBottom,
                   child: Center(
@@ -446,7 +731,7 @@ class _EmptyChat extends StatelessWidget {
             ),
             const SizedBox(height: 8),
             Text(
-              '直接提问、发送链接或文件，输入 / 查看全部指令。\n长期记忆与上下文都由 Hermes 保留在这条连续时间线里。',
+              '直接提问、发送链接或文件，输入 / 查看全部指令。\n长期记忆与上下文都由 $assistantName 保留在这条连续时间线里。',
               textAlign: TextAlign.center,
               style: textTheme.bodySmall?.copyWith(color: p.textMuted, height: 1.55),
             ),

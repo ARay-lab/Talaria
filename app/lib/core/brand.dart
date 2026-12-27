@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:material_ui/material_ui.dart';
 
 /// Official Talaria brand palette (Nebula Violet-Cyan).
@@ -278,8 +280,8 @@ class TalariaAppBadge extends StatelessWidget {
   }
 }
 
-/// Renders the user's custom assistant avatar URL when provided, falling back
-/// smoothly to the official TalariaAppBadge.
+/// Renders the user's custom assistant avatar (local file or URL) when provided,
+/// falling back smoothly to the official TalariaAppBadge.
 class AssistantAvatar extends StatelessWidget {
   const AssistantAvatar({
     super.key,
@@ -296,12 +298,33 @@ class AssistantAvatar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final url = avatarUrl?.trim() ?? '';
-    if (url.isEmpty) {
+    final source = avatarUrl?.trim() ?? '';
+    if (source.isEmpty) {
       return TalariaAppBadge(size: size, animated: thinking, elevated: elevated);
     }
+    final isRemote = source.startsWith('http://') || source.startsWith('https://');
     final radius = size * 0.30;
     final dark = Theme.of(context).brightness == Brightness.dark;
+    Widget fallback() => TalariaAppBadge(
+          size: size,
+          animated: thinking,
+          elevated: false,
+        );
+    final Widget imageWidget = isRemote
+        ? Image.network(
+            source,
+            width: size,
+            height: size,
+            fit: BoxFit.cover,
+            errorBuilder: (_, _, _) => fallback(),
+          )
+        : Image.file(
+            File(source),
+            width: size,
+            height: size,
+            fit: BoxFit.cover,
+            errorBuilder: (_, _, _) => fallback(),
+          );
     return Container(
       width: size,
       height: size,
@@ -321,17 +344,7 @@ class AssistantAvatar extends StatelessWidget {
       ),
       child: ClipRRect(
         borderRadius: BorderRadius.circular(radius),
-        child: Image.network(
-          url,
-          width: size,
-          height: size,
-          fit: BoxFit.cover,
-          errorBuilder: (_, _, _) => TalariaAppBadge(
-            size: size,
-            animated: thinking,
-            elevated: false,
-          ),
-        ),
+        child: imageWidget,
       ),
     );
   }

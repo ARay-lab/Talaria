@@ -11,8 +11,6 @@ import '../../openui/renderer.dart';
 import '../chat/markdown_view.dart';
 import '../chat/message_bubble.dart';
 
-enum _FeedFilter { all, unread, starred }
-
 class FeedPage extends ConsumerStatefulWidget {
   const FeedPage({
     super.key,
@@ -29,7 +27,6 @@ class FeedPage extends ConsumerStatefulWidget {
 
 class _FeedPageState extends ConsumerState<FeedPage> {
   final _customController = TextEditingController();
-  _FeedFilter _filter = _FeedFilter.all;
 
   @override
   void dispose() {
@@ -59,13 +56,14 @@ class _FeedPageState extends ConsumerState<FeedPage> {
   @override
   Widget build(BuildContext context) {
     final state = ref.watch(feedControllerProvider);
+    final filter = ref.watch(feedFilterProvider);
     final p = context.talaria;
     final textTheme = Theme.of(context).textTheme;
 
-    final filtered = switch (_filter) {
-      _FeedFilter.all => state.items,
-      _FeedFilter.unread => state.items.where((i) => !i.isRead).toList(),
-      _FeedFilter.starred => state.items.where((i) => i.isStarred).toList(),
+    final filtered = switch (filter) {
+      FeedFilter.all => state.items,
+      FeedFilter.unread => state.items.where((i) => !i.isRead).toList(),
+      FeedFilter.starred => state.items.where((i) => i.isStarred).toList(),
     };
 
     final bottomInset = MediaQuery.viewPaddingOf(context).bottom;
@@ -138,20 +136,20 @@ class _FeedPageState extends ConsumerState<FeedPage> {
                   children: [
                     _FilterPill(
                       label: '全部',
-                      selected: _filter == _FeedFilter.all,
-                      onTap: () => setState(() => _filter = _FeedFilter.all),
+                      selected: filter == FeedFilter.all,
+                      onTap: () => ref.read(feedFilterProvider.notifier).set(FeedFilter.all),
                     ),
                     const SizedBox(width: 8),
                     _FilterPill(
                       label: state.unreadCount > 0 ? '未读 · ${state.unreadCount}' : '未读',
-                      selected: _filter == _FeedFilter.unread,
-                      onTap: () => setState(() => _filter = _FeedFilter.unread),
+                      selected: filter == FeedFilter.unread,
+                      onTap: () => ref.read(feedFilterProvider.notifier).set(FeedFilter.unread),
                     ),
                     const SizedBox(width: 8),
                     _FilterPill(
                       label: '已收藏',
-                      selected: _filter == _FeedFilter.starred,
-                      onTap: () => setState(() => _filter = _FeedFilter.starred),
+                      selected: filter == FeedFilter.starred,
+                      onTap: () => ref.read(feedFilterProvider.notifier).set(FeedFilter.starred),
                     ),
                   ],
                 ),

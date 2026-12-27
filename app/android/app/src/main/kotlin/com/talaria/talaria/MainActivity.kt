@@ -6,9 +6,11 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
 import android.provider.Settings
 import android.widget.Toast
 import androidx.core.app.ActivityCompat
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -26,6 +28,7 @@ class MainActivity : FlutterActivity() {
     }
 
     private var channel: MethodChannel? = null
+    private var pendingNotificationPermissionResult: MethodChannel.Result? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -64,9 +67,10 @@ class MainActivity : FlutterActivity() {
                         ServicePrefs.saveConfig(this, baseUrl, token, assistantName)
                         val initialCursor = call.argument<Number>("initialCursor")?.toLong()
                         if (initialCursor != null) ServicePrefs.setBootstrap(this, baseUrl, initialCursor)
-                        if (ServicePrefs.isConfigured(this) && ServicePrefs.isEnabled(this)) {
+                        ServicePrefs.setEnabled(this, true)
+                        if (ServicePrefs.isConfigured(this)) {
                             BackgroundConnectionService.start(this)
-                        } else if (!ServicePrefs.isConfigured(this)) {
+                        } else {
                             BackgroundConnectionService.stop(this)
                         }
                         result.success(null)
@@ -90,8 +94,10 @@ class MainActivity : FlutterActivity() {
                         }
                         result.success(status)
                     }
-                    "requestNotificationPermission" -> result.success(requestNotificationPermission())
+                    "requestNotificationPermission" -> requestNotificationPermission(result)
+                    "isNotificationPermissionGranted" -> result.success(isNotificationPermissionGranted())
                     "requestBatteryOptimization" -> result.success(requestIgnoreBatteryOptimizations())
+                    "isBatteryOptimizationIgnored" -> result.success(isBatteryOptimizationIgnored())
                     "getPendingShare" -> result.success(ShareInbox.pending(this))
                     "consumePendingShare" -> {
                         ShareInbox.consume(this)
@@ -139,17 +145,66 @@ class MainActivity : FlutterActivity() {
         return share
     }
 
-    private fun requestNotificationPermission(): Boolean {
+    private fun isNotificationPermissionGranted(): Boolean {
+        val enabled = NotificationManagerCompat.from(this).areNotificationsEnabled()
+        if (!enabled) return false
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return true
-        if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) {
-            return true
+        return ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.POST_NOTIFICATIONS,
+        ) == PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun isBatteryOptimizationIgnored(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return true
+        val pm = getSystemService(PowerManager::class.java) ?: return false
+        return pm.isIgnoringBatteryOptimizations(packageName)
+    }
+
+    private fun openNotificationSettings() {
+        try {
+            val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                    putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+                }
+            } else {
+                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))
+            }
+            startActivity(intent)
+        } catch (_: Exception) {
         }
+    }
+
+    private fun requestNotificationPermission(result: MethodChannel.Result) {
+        if (isNotificationPermissionGranted()) {
+            result.success(true)
+            return
+        }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            openNotificationSettings()
+            result.success(false)
+            return
+        }
+        pendingNotificationPermissionResult?.success(false)
+        pendingNotificationPermissionResult = result
         ActivityCompat.requestPermissions(
             this,
             arrayOf(Manifest.permission.POST_NOTIFICATIONS),
             REQUEST_NOTIFICATION_PERMISSION,
         )
-        return false
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray,
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQUEST_NOTIFICATION_PERMISSION) {
+            val pending = pendingNotificationPermissionResult
+            pendingNotificationPermissionResult = null
+            pending?.success(isNotificationPermissionGranted())
+        }
     }
 
     private fun requestIgnoreBatteryOptimizations(): Boolean {

@@ -134,7 +134,7 @@ async def test_ten_turn_history_and_snapshot_when_observer_falls_behind(app):
     await stream.aclose()
 
 
-async def test_cancel_waiting_turn_is_immediate(app):
+async def test_cancel_waiting_turn_is_immediate(app, client, auth_headers):
     svc = app.state.services
     release = asyncio.Event()
     svc.hermes = FakeHermes(events=happy_events(), wait_event=release)
@@ -144,6 +144,11 @@ async def test_cancel_waiting_turn_is_immediate(app):
     assert await svc.chat.stop_active(queued["turn_id"])
     terminal = await asyncio.wait_for(collect(app, queued["turn_id"]), 1)
     assert terminal[-1]["type"] == "message.cancelled"
+    assert terminal[-1]["message"]["source_type"] == "cancelled_queued"
+    assert terminal[-1].get("cancelled_queued") is True
+    page = (await client.get("/api/v1/messages", headers=auth_headers)).json()
+    assert queued["turn_id"] in page["cancelled_queued_turns"]
+    assert running["turn_id"] not in page["cancelled_queued_turns"]
     release.set()
     await collect(app, running["turn_id"])
     assert len(svc.hermes.calls) == 1

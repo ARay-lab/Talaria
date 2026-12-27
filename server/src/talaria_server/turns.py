@@ -108,6 +108,8 @@ class ChatService:
         result["message"] = await self.repo.get_message(turn_id)
         if row["result_id"]:
             result["result"] = await self.repo.get_message(row["result_id"])
+            if result["result"] and result["result"].get("source_type") == "cancelled_queued":
+                result["cancelled_queued"] = True
         return result
 
     async def submit(
@@ -317,7 +319,9 @@ class ChatService:
         try:
             async with self.execution:
                 outcome = ("cancelled", "")
+                started = False
                 if not turn.stop.is_set():
+                    started = True
                     turn.state = "running"
                     async with self.repo.db.transaction() as conn:
                         await conn.execute(
@@ -343,7 +347,12 @@ class ChatService:
                 # An accepted stop wins even if the lookup ignored cancellation.
                 if turn.stop.is_set():
                     outcome = ("cancelled", "")
-                await self._finish(turn, segment["id"], *outcome)
+                await self._finish(
+                    turn,
+                    segment["id"],
+                    *outcome,
+                    queued_cancel=(outcome[0] == "cancelled" and not started),
+                )
         except Exception:
             logger.exception("turn=%s persistence failed", turn.id)
             turn.push("message.failed", error="保存回复失败，请刷新核对")
@@ -352,7 +361,7 @@ class ChatService:
                 self._active.pop(turn.id, None)
             logger.info("turn=%s status=%s elapsed=%.2f", turn.id, turn.state, time.monotonic() - start)
 
-    async def _finish(self, turn, segment_id, state, value):
+    async def _finish(self, turn, segment_id, state, value, *, queued_cancel=False):
         turn.state = state
         for item in turn.tools:
             if item["status"] == "running":
@@ -369,7 +378,7 @@ class ChatService:
                 "body": text[:160] or "回复已完成",
             }
         elif state == "cancelled":
-            source = "stopped"
+            source = "cancelled_queued" if queued_cancel else "stopped"
             text = (turn.text + "\n\n已停止生成。").strip()
         else:
             source = "system"
@@ -389,6 +398,8 @@ class ChatService:
                 status=state,
                 response_id=turn.response_id,
             )
+            if queued_cancel:
+                data["cancelled_queued"] = True
             if state == "failed":
                 data["error"] = value
             event = await self.repo.append_event(TERMINAL[state], data, notify)
@@ -415,7 +426,7 @@ class ChatService:
 
     async def _cancel_waiting(self, turn):
         try:
-            await self._finish(turn, turn.segment_id, "cancelled", "")
+            await self._finish(turn, turn.segment_id, "cancelled", "", queued_cancel=True)
         finally:
             self._active.pop(turn.id, None)
 

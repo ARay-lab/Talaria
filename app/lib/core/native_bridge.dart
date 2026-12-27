@@ -117,6 +117,16 @@ class NativeBridge {
     }
   }
 
+  static Future<bool?> isNotificationPermissionGranted() async {
+    try {
+      return await _channel.invokeMethod<bool>('isNotificationPermissionGranted');
+    } on MissingPluginException {
+      return null;
+    } on PlatformException {
+      return null;
+    }
+  }
+
   static Future<bool> requestBatteryOptimizationExemption() async {
     try {
       return await _channel.invokeMethod<bool>('requestBatteryOptimization') ?? false;
@@ -124,6 +134,16 @@ class NativeBridge {
       return false;
     } on PlatformException {
       return false;
+    }
+  }
+
+  static Future<bool?> isBatteryOptimizationIgnored() async {
+    try {
+      return await _channel.invokeMethod<bool>('isBatteryOptimizationIgnored');
+    } on MissingPluginException {
+      return null;
+    } on PlatformException {
+      return null;
     }
   }
 

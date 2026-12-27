@@ -1,0 +1,1404 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:drift/native.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:talaria/app.dart';
+import 'package:talaria/core/api_client.dart';
+import 'package:talaria/core/config.dart';
+import 'package:talaria/core/db/app_database.dart';
+import 'package:talaria/core/models.dart';
+import 'package:talaria/core/providers.dart';
+import 'package:talaria/core/theme.dart';
+import 'package:talaria/core/ui_primitives.dart';
+import 'package:talaria/features/chat/chat_page.dart';
+import 'package:talaria/features/chat/markdown_view.dart';
+import 'package:talaria/features/chat/message_bubble.dart';
+
+// 1x1 transparent PNG
+final _pngBytes = base64Decode(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=',
+);
+
+class _IssueTestApi extends TalariaApi {
+  _IssueTestApi({this.initialMessages = const []})
+      : super(const AppConfig(serverUrl: 'http://fake.test', token: 'tok'));
+
+  final List<Message> initialMessages;
+  final List<Map<String, dynamic>> sentTurns = [];
+  final List<int?> stoppedTurns = [];
+  final Map<int, StreamController<SseFrame>> controllers = {};
+  int _nextTurnId = 100;
+
+  @override
+  Future<List<Message>> getMessages({int limit = 300}) async {
+    turns = true;
+    atomicInterrupt = true;
+    return initialMessages;
+  }
+
+  @override
+  Future<Map<String, dynamic>> startTurn(Map<String, dynamic> body) async {
+    sentTurns.add(body);
+    final id = _nextTurnId++;
+    return {
+      'turn_id': id,
+      'status': 'queued',
+      'message': {
+        'id': id,
+        'segment_id': 1,
+        'role': 'user',
+        'content_md': body['text'],
+        'source_type': 'user',
+      },
+    };
+  }
+
+  @override
+  Future<void> stopTurn(int id) async {
+    stoppedTurns.add(id);
+  }
+
+  @override
+  Future<Map<String, dynamic>> turn(int id) async {
+    return {'turn_id': id, 'status': 'cancelled'};
+  }
+
+  @override
+  Stream<SseFrame> follow(int id, int seq) =>
+      controllers.putIfAbsent(id, () => StreamController<SseFrame>()).stream;
+
+  @override
+  Future<List<int>> downloadAttachment(String id) async => _pngBytes;
+
+  @override
+  Future<FeedPage> getFeed({bool includeArchived = false}) async => const FeedPage(items: [], unreadCount: 0);
+
+  @override
+  Future<ProfileInfo> getProfile() async =>
+      const ProfileInfo(assistantName: 'ServerBot', model: 'm', hermesStatus: 'ok');
+
+  @override
+  Future<List<SlashCommand>> getCommands() async => const [];
+
+  @override
+  void close() {
+    for (final c in controllers.values) {
+      c.close();
+    }
+  }
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  testWidgets('#23 & #25: short dynamic hint, single send/stop button, enter sends while streaming',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({
+      'talaria.server_url': 'http://fake.test',
+      'talaria.token': 'tok',
+      'talaria.assistant_name_override': '哈维',
+    });
+    final prefs = await SharedPreferences.getInstance();
+    final api = _IssueTestApi()..turns = true;
+    addTearDown(api.close);
+    final container = ProviderContainer(
+      overrides: [
+        sharedPreferencesProvider.overrideWithValue(prefs),
+        apiProvider.overrideWithValue(api),
+        cacheEnabledProvider.overrideWithValue(false),
+        databaseProvider.overrideWithValue(null),
+      ],
+    );
+    addTearDown(container.dispose);
+    await container.read(chatControllerProvider.notifier).initialize();
+
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          theme: TalariaTheme.light(),
+          home: const Scaffold(body: ChatPage()),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // #23: Short single-line placeholder with user's configured assistant name, no slash instruction suffix.
+    expect(find.text('发消息给 哈维…'), findsOneWidget);
+    expect(find.textContaining('输入 / 调用指令'), findsNothing);
+
+    // #25: Send button visible when idle, no stop button.
+    expect(find.byTooltip('发送'), findsOneWidget);
+    expect(find.byTooltip('停止生成'), findsNothing);
+
+    // Enter text and submit via keyboard action -> sends turn 100.
+    await tester.enterText(find.byType(TextField), '第一条');
+    await tester.testTextInput.receiveAction(TextInputAction.send);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(api.sentTurns.length, 1);
+    expect(api.sentTurns.first['text'], '第一条');
+
+    // Now streaming: button morphs into Stop (single button, no separate Send button).
+    expect(container.read(chatControllerProvider).streaming, isTrue);
+    expect(find.byTooltip('停止生成'), findsOneWidget);
+    expect(find.byTooltip('发送'), findsNothing);
+
+    // #25: Pressing Enter while streaming still submits (queued turn 101).
+    await tester.enterText(find.byType(TextField), '第二条排队');
+    await tester.testTextInput.receiveAction(TextInputAction.send);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(api.sentTurns.length, 2);
+    expect(api.sentTurns.last['text'], '第二条排队');
+    expect(find.textContaining('已排队 1 条'), findsOneWidget);
+
+    // Tapping the merged Stop button stops the active turn.
+    await tester.tap(find.byTooltip('停止生成'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(api.stoppedTurns, [100]);
+  });
+
+  testWidgets('#29, #30 & #35: left-edge swipe opens drawer, no 开启新段落 menu, no status dot on hero name pill',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({
+      'talaria.assistant_name_override': '哈维',
+    });
+    final prefs = await SharedPreferences.getInstance();
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [sharedPreferencesProvider.overrideWithValue(prefs)],
+        child: const TalariaApp(),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // #35: Hero name pill displays user's custom name without a StatusDot next to it.
+    final nameFinder = find.text('哈维');
+    expect(nameFinder, findsOneWidget);
+    final pillContainer = find.ancestor(of: nameFinder, matching: find.byType(Container)).first;
+    expect(find.descendant(of: pillContainer, matching: find.byType(StatusDot)), findsNothing);
+
+    // #30: Top-right overflow menu does not contain 开启新段落.
+    await tester.tap(find.byTooltip('会话操作'));
+    await tester.pumpAndSettle();
+    expect(find.text('开启新段落'), findsNothing);
+    expect(find.text('搜索历史消息'), findsOneWidget);
+    // Dismiss popup menu.
+    await tester.tapAt(const Offset(10, 10));
+    await tester.pumpAndSettle();
+
+    // #29: Dragging rightward from x=40 (inside 64px edge zone, outside system 20px back zone) opens drawer.
+    await tester.dragFrom(const Offset(40, 300), const Offset(220, 0));
+    await tester.pumpAndSettle();
+    expect(find.text('空间收件箱'), findsOneWidget);
+  });
+
+  testWidgets('#33, #34 & #37: user bubble renders markdown, long press shows action menu with 选择内容, left swipe quotes',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({'talaria.assistant_name_override': '哈维'});
+    final prefs = await SharedPreferences.getInstance();
+    final container = ProviderContainer(
+      overrides: [sharedPreferencesProvider.overrideWithValue(prefs)],
+    );
+    addTearDown(container.dispose);
+
+    const userMsg = Message(
+      id: 55,
+      segmentId: 1,
+      role: 'user',
+      contentMd: '**加粗文本** 与 `inline_code`',
+      sourceType: 'user',
+    );
+
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          theme: TalariaTheme.light(),
+          home: const Scaffold(
+            body: Padding(
+              padding: EdgeInsets.all(16),
+              child: MessageBubble(message: userMsg),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // #37: User bubble uses MarkdownView, stripping raw ** markers.
+    expect(find.byType(MarkdownView), findsOneWidget);
+    expect(find.textContaining('**加粗文本**', findRichText: true), findsNothing);
+    expect(find.textContaining('加粗文本', findRichText: true), findsOneWidget);
+
+    // #33: Long-press shows action menu with 选择内容 / 复制消息内容 / 引用并回复 (no SelectionArea active before choosing).
+    expect(find.byType(SelectionArea), findsNothing);
+    await tester.longPress(find.textContaining('加粗文本', findRichText: true).first);
+    await tester.pumpAndSettle();
+    expect(find.text('选择内容'), findsOneWidget);
+    expect(find.text('复制消息内容'), findsOneWidget);
+    expect(find.text('引用并回复'), findsOneWidget);
+
+    // Tapping 选择内容 enables SelectionArea and shows 完成 banner.
+    await tester.tap(find.text('选择内容'));
+    await tester.pumpAndSettle();
+    expect(find.byType(SelectionArea), findsOneWidget);
+    expect(find.text('完成'), findsOneWidget);
+
+    // Exit selection mode.
+    await tester.tap(find.text('完成'));
+    await tester.pumpAndSettle();
+    expect(find.byType(SelectionArea), findsNothing);
+
+    // #34: Swiping leftward on the bubble triggers quote.
+    await tester.drag(find.byType(MessageBubble), const Offset(-100, 0));
+    await tester.pumpAndSettle();
+    final quote = container.read(pendingQuoteProvider);
+    expect(quote, isNotNull);
+    expect(quote!.messageId, 55);
+  });
+
+  testWidgets('#28: bubble image is placed above text as 1:1 square; preview has no AppBar and swipes down to close',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    final api = _IssueTestApi();
+    addTearDown(api.close);
+    final container = ProviderContainer(
+      overrides: [
+        sharedPreferencesProvider.overrideWithValue(prefs),
+        apiProvider.overrideWithValue(api),
+      ],
+    );
+    addTearDown(container.dispose);
+
+    const msg = Message(
+      id: 77,
+      segmentId: 1,
+      role: 'user',
+      contentMd: '图片在文字上方',
+      sourceType: 'user',
+      attachments: [
+        AttachmentInfo(id: 'img1', filename: 'photo.png', kind: 'image'),
+      ],
+    );
+
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          theme: TalariaTheme.light(),
+          home: const Scaffold(
+            body: Padding(
+              padding: EdgeInsets.all(16),
+              child: MessageBubble(message: msg),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final imageFinder = find.byType(Image);
+    final textFinder = find.textContaining('图片在文字上方', findRichText: true).first;
+    expect(imageFinder, findsOneWidget);
+
+    final imgRect = tester.getRect(imageFinder);
+    final textRect = tester.getRect(textFinder);
+    // Image is above text and square (1:1).
+    expect(imgRect.bottom, lessThanOrEqualTo(textRect.top + 1));
+    expect(imgRect.width, closeTo(imgRect.height, 1.0));
+
+    // Open preview: no AppBar, no filename header, not fullscreen, swipe down closes.
+    await tester.tap(imageFinder);
+    await tester.pumpAndSettle();
+    expect(find.byType(AppBar), findsNothing);
+    expect(find.text('photo.png'), findsNothing);
+    expect(find.byType(InteractiveViewer), findsOneWidget);
+
+    // Swipe downward to dismiss preview.
+    await tester.dragFrom(const Offset(400, 300), const Offset(0, 180));
+    await tester.pumpAndSettle();
+    expect(find.byType(InteractiveViewer), findsNothing);
+  });
+
+  testWidgets('#36: notification opens chat message without modal sheet and feed notification switches to Feed',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({
+      'talaria.server_url': 'http://fake.test',
+      'talaria.token': 'tok',
+    });
+    final prefs = await SharedPreferences.getInstance();
+    final api = _IssueTestApi(
+      initialMessages: const [
+        Message(id: 1, segmentId: 1, role: 'assistant', contentMd: '第一条消息', sourceType: 'agent'),
+        Message(id: 2, segmentId: 1, role: 'assistant', contentMd: '目标通知消息', sourceType: 'agent'),
+      ],
+    );
+    addTearDown(api.close);
+
+    Map<String, dynamic>? pendingTarget = {'id': 2, 'feed': false};
+    final messenger = tester.binding.defaultBinaryMessenger;
+    const channel = MethodChannel('talaria.native');
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'takeNotification') {
+        final value = pendingTarget;
+        pendingTarget = null;
+        return value;
+      }
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          sharedPreferencesProvider.overrideWithValue(prefs),
+          apiProvider.overrideWithValue(api),
+          cacheEnabledProvider.overrideWithValue(false),
+          databaseProvider.overrideWithValue(null),
+        ],
+        child: const TalariaApp(),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Chat notification locates message without popping a ModalBottomSheet.
+    expect(find.byType(BottomSheet), findsNothing);
+    expect(find.textContaining('目标通知消息', findRichText: true), findsOneWidget);
+
+    // Now simulate a Feed notification opening while running.
+    pendingTarget = {'id': 9, 'feed': true};
+    await messenger.handlePlatformMessage(
+      'talaria.native',
+      const StandardMethodCodec().encodeMethodCall(const MethodCall('notificationOpened')),
+      (_) {},
+    );
+    await tester.pumpAndSettle();
+    expect(find.byType(BottomSheet), findsNothing);
+    expect(find.text('动态'), findsOneWidget);
+    expect(find.text('暂无动态'), findsOneWidget);
+
+    // Unmount widget tree and flush any background realtime connect timer cleanly.
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(seconds: 12));
+  });
+
+  testWidgets('#24: keyboard inset increase keeps chat pinned to latest message', (tester) async {
+    SharedPreferences.setMockInitialValues({
+      'talaria.server_url': 'http://fake.test',
+      'talaria.token': 'tok',
+    });
+    final prefs = await SharedPreferences.getInstance();
+    final container = ProviderContainer(
+      overrides: [sharedPreferencesProvider.overrideWithValue(prefs)],
+    );
+    addTearDown(container.dispose);
+
+    final messages = List<Message>.generate(
+      24,
+      (i) => Message(
+        id: i + 1,
+        segmentId: 1,
+        role: i.isEven ? 'user' : 'assistant',
+        contentMd: '第 ${i + 1} 条测试消息，用于验证键盘弹出时最新消息保持贴底可见。',
+        sourceType: i.isEven ? 'user' : 'agent',
+      ),
+    );
+    final chat = container.read(chatControllerProvider.notifier);
+    chat.state = chat.state.copyWith(messages: messages);
+
+    await tester.binding.setSurfaceSize(const Size(390, 800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          theme: TalariaTheme.light(),
+          home: const Scaffold(body: ChatPage()),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final controller = tester.widget<ListView>(find.byType(ListView)).controller!;
+    controller.jumpTo(controller.position.maxScrollExtent);
+    await tester.pumpAndSettle();
+    expect(controller.offset, closeTo(controller.position.maxScrollExtent, 2.0));
+
+    // Simulate keyboard shrinking the viewport height (800 -> 460).
+    await tester.binding.setSurfaceSize(const Size(390, 460));
+    await tester.pumpAndSettle();
+
+    expect(controller.offset, closeTo(controller.position.maxScrollExtent, 2.0));
+  });
+
+  testWidgets('#35: AssistantIdentitySettingsPage independently saves custom name', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [sharedPreferencesProvider.overrideWithValue(prefs)],
+        child: const TalariaApp(),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byTooltip('打开导航'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('设置').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('助手形象'));
+    await tester.pumpAndSettle();
+
+    await tester.enterText(find.byType(TextField).first, '小飞鞋');
+    await tester.tap(find.text('保存形象设置'));
+    await tester.pumpAndSettle();
+
+    // Pop subpage and settings home back to Chat.
+    await tester.tap(find.byTooltip('返回'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('返回'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('小飞鞋'), findsOneWidget);
+  });
+
+  testWidgets('Review P1 & P2-1: square thumbnail preserves aspect ratio (single cache axis) and zoomed preview allows vertical pan',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    final api = _IssueTestApi();
+    addTearDown(api.close);
+    final container = ProviderContainer(
+      overrides: [
+        sharedPreferencesProvider.overrideWithValue(prefs),
+        apiProvider.overrideWithValue(api),
+      ],
+    );
+    addTearDown(container.dispose);
+
+    const msg = Message(
+      id: 88,
+      segmentId: 1,
+      role: 'assistant',
+      contentMd: '比例测试',
+      sourceType: 'agent',
+      attachments: [
+        AttachmentInfo(id: 'wide1', filename: 'wide.png', kind: 'image'),
+      ],
+    );
+
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          theme: TalariaTheme.light(),
+          home: const Scaffold(
+            body: Padding(
+              padding: EdgeInsets.all(16),
+              child: MessageBubble(message: msg),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // P1: ResizeImage only specifies width (not both width and height), preserving original aspect ratio before BoxFit.cover.
+    final imageWidget = tester.widget<Image>(find.byType(Image));
+    expect(imageWidget.fit, BoxFit.cover);
+    expect(imageWidget.image, isA<ResizeImage>());
+    final resized = imageWidget.image as ResizeImage;
+    expect(resized.width, 560);
+    expect(resized.height, isNull);
+
+    // P2-1: Zooming preview detaches outer vertical dismiss drag so InteractiveViewer can pan vertically.
+    await tester.tap(find.byType(Image));
+    await tester.pumpAndSettle();
+    final viewer = tester.widget<InteractiveViewer>(find.byType(InteractiveViewer));
+    final transform = viewer.transformationController!;
+    transform.value = Matrix4.diagonal3Values(2.0, 2.0, 1.0);
+    await tester.pump();
+
+    // Outer GestureDetector must have onVerticalDragUpdate == null when zoomed.
+    final outerDetector = tester.widget<GestureDetector>(
+      find.ancestor(of: find.byType(InteractiveViewer), matching: find.byType(GestureDetector)).last,
+    );
+    expect(outerDetector.onVerticalDragUpdate, isNull);
+
+    // Dragging vertically while zoomed must NOT dismiss the preview.
+    await tester.dragFrom(const Offset(400, 300), const Offset(0, 180));
+    await tester.pumpAndSettle();
+    expect(find.byType(InteractiveViewer), findsOneWidget);
+  });
+
+  test('Review P2-2, P3-6 & P3-7: queued cancel race, offline refresh reconciliation, and reset cleanup', () async {
+    SharedPreferences.setMockInitialValues({
+      'talaria.server_url': 'http://fake.test',
+      'talaria.token': 'tok',
+    });
+    final prefs = await SharedPreferences.getInstance();
+    final api = _IssueTestApi(
+      initialMessages: const [
+        Message(id: 100, segmentId: 1, role: 'user', contentMd: 'active', sourceType: 'user'),
+        Message(id: 102, segmentId: 1, role: 'assistant', contentMd: 'done', sourceType: 'agent'),
+      ],
+    )..turns = true;
+    addTearDown(api.close);
+    final container = ProviderContainer(
+      overrides: [
+        sharedPreferencesProvider.overrideWithValue(prefs),
+        apiProvider.overrideWithValue(api),
+        cacheEnabledProvider.overrideWithValue(false),
+        databaseProvider.overrideWithValue(null),
+      ],
+    );
+    addTearDown(container.dispose);
+    final chat = container.read(chatControllerProvider.notifier);
+
+    chat.accept({
+      'turn_id': 100,
+      'status': 'running',
+      'message': {'id': 100, 'segment_id': 1, 'role': 'user', 'content_md': 'active', 'source_type': 'user'},
+    });
+    chat.accept({
+      'turn_id': 101,
+      'status': 'queued',
+      'message': {'id': 101, 'segment_id': 1, 'role': 'user', 'content_md': 'queued-cancel', 'source_type': 'user'},
+    });
+
+    // P2-2: WS chat.stopped arrives first, then late HTTP turn() response arrives with result.
+    chat.applyRealtimeEvent({
+      'type': 'chat.stopped',
+      'payload': {'turn_id': 101, 'status': 'cancelled'},
+    });
+    chat.accept({
+      'turn_id': 101,
+      'status': 'cancelled',
+      'message': {'id': 101, 'segment_id': 1, 'role': 'user', 'content_md': 'queued-cancel', 'source_type': 'user'},
+      'result': {'id': 103, 'segment_id': 1, 'role': 'assistant', 'content_md': '已停止生成。', 'source_type': 'stopped'},
+    });
+    expect(container.read(chatControllerProvider).messages.any((m) => m.id == 101 || m.id == 103), isFalse);
+    expect(container.read(chatControllerProvider).queuedMessages.containsKey(101), isFalse);
+
+    // P3-6: Offline queue item cleared on refresh when server reports pending=[].
+    chat.accept({
+      'turn_id': 104,
+      'status': 'queued',
+      'message': {'id': 104, 'segment_id': 1, 'role': 'user', 'content_md': 'stale-queued', 'source_type': 'user'},
+    });
+    expect(container.read(chatControllerProvider).queuedTurnIds, [104]);
+    await chat.refresh();
+    expect(container.read(chatControllerProvider).turns, isEmpty);
+    expect(container.read(chatControllerProvider).queuedMessages, isEmpty);
+
+    // P3-7: resetAndLoad clears selection and focus state and bumps generation.
+    container.read(selectingMessageIdProvider.notifier).select(100);
+    container.read(focusMessageProvider.notifier).focus(100);
+    final prevGen = container.read(chatControllerProvider).generation;
+    await chat.resetAndLoad();
+    expect(container.read(selectingMessageIdProvider), isNull);
+    expect(container.read(focusMessageProvider), isNull);
+    expect(container.read(chatControllerProvider).generation, greaterThan(prevGen));
+  });
+
+  testWidgets('Review P2-5: focusing offscreen message in long variable-height history converges reliably',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({
+      'talaria.server_url': 'http://fake.test',
+      'talaria.token': 'tok',
+    });
+    final prefs = await SharedPreferences.getInstance();
+    final container = ProviderContainer(
+      overrides: [sharedPreferencesProvider.overrideWithValue(prefs)],
+    );
+    addTearDown(container.dispose);
+
+    // First 25 messages are tall multi-line blocks; next 25 are single-line messages.
+    final messages = List<Message>.generate(50, (i) {
+      final id = i + 1;
+      final body = i < 25
+          ? List.filled(8, '第 $id 条超长消息段落内容用于制造显著高度差异。').join('\n\n')
+          : '短消息 #$id';
+      return Message(
+        id: id,
+        segmentId: 1,
+        role: i.isEven ? 'user' : 'assistant',
+        contentMd: body,
+        sourceType: i.isEven ? 'user' : 'agent',
+      );
+    });
+    final chat = container.read(chatControllerProvider.notifier);
+    chat.state = chat.state.copyWith(messages: messages);
+
+    await tester.binding.setSurfaceSize(const Size(390, 700));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          theme: TalariaTheme.light(),
+          home: const Scaffold(body: ChatPage()),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Start at bottom, then focus message #4 far up in the tall section.
+    final controller = tester.widget<ListView>(find.byType(ListView)).controller!;
+    controller.jumpTo(controller.position.maxScrollExtent);
+    await tester.pumpAndSettle();
+
+    container.read(focusMessageProvider.notifier).focus(4);
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('第 4 条超长消息段落内容', findRichText: true), findsWidgets);
+
+    // Flush 2s highlight timer cleanly.
+    await tester.pump(const Duration(seconds: 3));
+  });
+
+  testWidgets('Review P3-9: feed notification resets starred filter so target feed item is visible',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({
+      'talaria.server_url': 'http://fake.test',
+      'talaria.token': 'tok',
+    });
+    final prefs = await SharedPreferences.getInstance();
+    final api = _FeedFilterTestApi();
+    addTearDown(api.close);
+
+    Map<String, dynamic>? pendingTarget;
+    final messenger = tester.binding.defaultBinaryMessenger;
+    const channel = MethodChannel('talaria.native');
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'takeNotification') {
+        final v = pendingTarget;
+        pendingTarget = null;
+        return v;
+      }
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+    final container = ProviderContainer(
+      overrides: [
+        sharedPreferencesProvider.overrideWithValue(prefs),
+        apiProvider.overrideWithValue(api),
+        cacheEnabledProvider.overrideWithValue(false),
+        databaseProvider.overrideWithValue(null),
+      ],
+    );
+    addTearDown(container.dispose);
+
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: const TalariaApp(),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // User filters Feed to starred only (hiding non-starred item).
+    container.read(feedFilterProvider.notifier).set(FeedFilter.starred);
+    expect(container.read(feedFilterProvider), FeedFilter.starred);
+
+    // Trigger Feed notification -> filter resets to all and non-starred item is visible.
+    pendingTarget = {'id': 9, 'feed': true};
+    await messenger.handlePlatformMessage(
+      'talaria.native',
+      const StandardMethodCodec().encodeMethodCall(const MethodCall('notificationOpened')),
+      (_) {},
+    );
+    await tester.pumpAndSettle();
+
+    expect(container.read(feedFilterProvider), FeedFilter.all);
+    expect(find.text('非收藏新动态'), findsOneWidget);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(seconds: 12));
+  });
+
+  test('PR Review P2-1: in-flight refresh preserves newly accepted active and queued turns', () async {
+    SharedPreferences.setMockInitialValues({
+      'talaria.server_url': 'http://fake.test',
+      'talaria.token': 'tok',
+    });
+    final prefs = await SharedPreferences.getInstance();
+    final api = _ControlledRefreshApi()..turns = true;
+    addTearDown(api.close);
+    final container = ProviderContainer(
+      overrides: [
+        sharedPreferencesProvider.overrideWithValue(prefs),
+        apiProvider.overrideWithValue(api),
+        cacheEnabledProvider.overrideWithValue(false),
+        databaseProvider.overrideWithValue(null),
+      ],
+    );
+    addTearDown(container.dispose);
+    final chat = container.read(chatControllerProvider.notifier);
+
+    // Case A: New active turn arrives while refresh() is in flight with stale pending=[].
+    final gateA = Completer<List<Message>>();
+    api.nextRefreshGate = gateA;
+    api.nextPending = const [];
+    final refreshA = chat.refresh();
+
+    // Send a new turn before the earlier refresh snapshot returns.
+    final sentOk = await chat.sendMessage(text: 'in-flight active');
+    expect(sentOk, isTrue);
+    final activeId = container.read(chatControllerProvider).turns.single;
+    expect(container.read(chatControllerProvider).streaming, isTrue);
+
+    // Now the stale refresh snapshot completes without activeId.
+    gateA.complete(const [
+      Message(id: 1, segmentId: 1, role: 'assistant', contentMd: 'older', sourceType: 'agent'),
+    ]);
+    await refreshA;
+
+    // Active turn must NOT be ended or unsubscribed.
+    expect(container.read(chatControllerProvider).turns, [activeId]);
+    expect(container.read(chatControllerProvider).streaming, isTrue);
+    api.controllers[activeId]!.add(const SseFrame('message.delta', {'delta': 'live-chunk', 'seq': 1}));
+    await Future<void>.delayed(Duration.zero);
+    expect(container.read(chatControllerProvider).streamingText, 'live-chunk');
+
+    // Case B: New queued turn arrives while another refresh() is in flight with stale pending=[activeId].
+    final gateB = Completer<List<Message>>();
+    api.nextRefreshGate = gateB;
+    api.nextPending = [
+      {'turn_id': activeId, 'status': 'running'},
+    ];
+    final refreshB = chat.refresh();
+
+    final queuedOk = await chat.sendMessage(text: 'in-flight queued');
+    expect(queuedOk, isTrue);
+    final turnsBeforeB = container.read(chatControllerProvider).turns;
+    expect(turnsBeforeB.length, 2);
+    final queuedId = turnsBeforeB.last;
+    expect(container.read(chatControllerProvider).queuedMessages[queuedId]?.contentMd, 'in-flight queued');
+
+    gateB.complete(const [
+      Message(id: 1, segmentId: 1, role: 'assistant', contentMd: 'older', sourceType: 'agent'),
+    ]);
+    await refreshB;
+
+    // Queued turn must survive refresh and promote cleanly once activeId completes.
+    expect(container.read(chatControllerProvider).turns, [activeId, queuedId]);
+    expect(container.read(chatControllerProvider).queuedMessages[queuedId]?.contentMd, 'in-flight queued');
+    expect(container.read(chatControllerProvider).messages.any((m) => m.id == queuedId), isFalse);
+
+    chat.applyRealtimeEvent({
+      'type': 'chat.message',
+      'payload': {
+        'turn_id': activeId,
+        'status': 'completed',
+        'message': {
+          'id': activeId + 50,
+          'segment_id': 1,
+          'role': 'assistant',
+          'content_md': 'active-done',
+          'source_type': 'agent',
+        },
+      },
+    });
+    expect(container.read(chatControllerProvider).turns, [queuedId]);
+    expect(container.read(chatControllerProvider).messages.any((m) => m.id == queuedId), isTrue);
+  });
+
+  test('PR Review P2-2: cancelled queued turns stay hidden across refresh and cold start while stopped running turns stay visible',
+      () async {
+    SharedPreferences.setMockInitialValues({
+      'talaria.server_url': 'http://fake.test',
+      'talaria.token': 'tok',
+    });
+    final prefs = await SharedPreferences.getInstance();
+    final db = _FakeMemoryDatabase();
+
+    const normalUser = Message(id: 10, segmentId: 1, role: 'user', contentMd: 'normal', sourceType: 'user');
+    const normalReply = Message(
+      id: 11,
+      segmentId: 1,
+      role: 'assistant',
+      contentMd: 'normal reply',
+      sourceType: 'agent',
+      replyToTurnId: 10,
+    );
+    const stoppedRunningUser = Message(
+      id: 20,
+      segmentId: 1,
+      role: 'user',
+      contentMd: 'running then stopped',
+      sourceType: 'user',
+    );
+    const stoppedRunningReply = Message(
+      id: 21,
+      segmentId: 1,
+      role: 'assistant',
+      contentMd: 'partial\n\n已停止生成。',
+      sourceType: 'stopped',
+      replyToTurnId: 20,
+    );
+    const cancelledQueuedUser = Message(
+      id: 30,
+      segmentId: 1,
+      role: 'user',
+      contentMd: 'cancelled before start',
+      sourceType: 'user',
+    );
+    const cancelledQueuedReply = Message(
+      id: 31,
+      segmentId: 1,
+      role: 'assistant',
+      contentMd: '已停止生成。',
+      sourceType: 'cancelled_queued',
+      replyToTurnId: 30,
+    );
+
+    final api = _ControlledRefreshApi()
+      ..turns = true
+      ..nextMessages = const [
+        normalUser,
+        normalReply,
+        stoppedRunningUser,
+        stoppedRunningReply,
+        cancelledQueuedUser,
+        cancelledQueuedReply,
+      ]
+      ..nextCancelledQueued = {30};
+    addTearDown(api.close);
+
+    // 1. Refresh hides cancelled-queued pair (30, 31) and keeps stopped-running pair (20, 21).
+    final c1 = ProviderContainer(
+      overrides: [
+        sharedPreferencesProvider.overrideWithValue(prefs),
+        apiProvider.overrideWithValue(api),
+        cacheEnabledProvider.overrideWithValue(true),
+        databaseProvider.overrideWithValue(db),
+      ],
+    );
+    addTearDown(c1.dispose);
+    await c1.read(chatControllerProvider.notifier).refresh();
+    await Future<void>.delayed(Duration.zero);
+
+    final idsAfterRefresh = c1.read(chatControllerProvider).messages.map((m) => m.id).toList();
+    expect(idsAfterRefresh, [10, 11, 20, 21]);
+    expect(db.storedMessages.keys, isNot(contains(30)));
+    expect(db.storedMessages.keys, isNot(contains(31)));
+    expect(db.storedCancelledByServer['http://fake.test'], contains(30));
+
+    // 2. Cold start from cache (even if stale cache still had 30/31) hides them before network finishes.
+    db.storedMessages[30] = cancelledQueuedUser;
+    db.storedMessages[31] = cancelledQueuedReply;
+    final coldGate = Completer<List<Message>>();
+    api.nextRefreshGate = coldGate;
+    final c2 = ProviderContainer(
+      overrides: [
+        sharedPreferencesProvider.overrideWithValue(prefs),
+        apiProvider.overrideWithValue(api),
+        cacheEnabledProvider.overrideWithValue(true),
+        databaseProvider.overrideWithValue(db),
+      ],
+    );
+    addTearDown(c2.dispose);
+    final initFuture = c2.read(chatControllerProvider.notifier).initialize();
+    await Future<void>.delayed(Duration.zero);
+
+    // Before HTTP returns, cached cold-start view already hides 30 & 31 and shows 20 & 21.
+    expect(c2.read(chatControllerProvider).messages.map((m) => m.id).toList(), [10, 11, 20, 21]);
+
+    coldGate.complete(api.nextMessages);
+    await initFuture;
+    expect(c2.read(chatControllerProvider).messages.map((m) => m.id).toList(), [10, 11, 20, 21]);
+  });
+
+  testWidgets('PR Review P2-3: focusing target message in 300-message skewed-height history brings it into viewport',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({
+      'talaria.server_url': 'http://fake.test',
+      'talaria.token': 'tok',
+    });
+    final prefs = await SharedPreferences.getInstance();
+    final container = ProviderContainer(
+      overrides: [sharedPreferencesProvider.overrideWithValue(prefs)],
+    );
+    addTearDown(container.dispose);
+
+    // 300 messages with extreme skew: first 150 are very tall, last 150 are 1-line short.
+    final messages = List<Message>.generate(300, (i) {
+      final id = i + 1;
+      final body = i < 150
+          ? List.filled(10, '第 $id 条超长历史回复段落，用于拉大与短消息之间的像素高度差。').join('\n\n')
+          : '短消息条目 #$id';
+      return Message(
+        id: id,
+        segmentId: 1,
+        role: i.isEven ? 'user' : 'assistant',
+        contentMd: body,
+        sourceType: i.isEven ? 'user' : 'agent',
+      );
+    });
+    final chat = container.read(chatControllerProvider.notifier);
+    chat.state = chat.state.copyWith(messages: messages);
+
+    await tester.binding.setSurfaceSize(const Size(390, 700));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          theme: TalariaTheme.light(),
+          home: const Scaffold(body: ChatPage()),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final listFinder = find.byType(ListView);
+    final controller = tester.widget<ListView>(listFinder).controller!;
+    controller.jumpTo(controller.position.maxScrollExtent);
+    await tester.pumpAndSettle();
+
+    final viewportRect = tester.getRect(listFinder);
+
+    // Worst-case boundary target #155 (just after 150 huge messages).
+    container.read(focusMessageProvider.notifier).focus(155);
+    await tester.pumpAndSettle();
+    final target155 = find.text('短消息条目 #155', findRichText: true);
+    expect(target155, findsOneWidget);
+    final rect155 = tester.getRect(target155);
+    expect(rect155.bottom, greaterThan(viewportRect.top));
+    expect(rect155.top, lessThan(viewportRect.bottom));
+
+    // Also focus message #12 near the very top inside the huge-message region.
+    container.read(focusMessageProvider.notifier).focus(12);
+    await tester.pumpAndSettle();
+    final target12 = find.textContaining('第 12 条超长历史回复段落', findRichText: true).first;
+    final rect12 = tester.getRect(target12);
+    expect(rect12.bottom, greaterThan(viewportRect.top));
+    expect(rect12.top, lessThan(viewportRect.bottom));
+
+    await tester.pump(const Duration(seconds: 3));
+  });
+
+  test('PR Review 2 P2-2: SSE queued-cancel removes promoted turn and late WS marker reconciles ended turn; running stop stays visible',
+      () async {
+    SharedPreferences.setMockInitialValues({
+      'talaria.server_url': 'http://fake.test',
+      'talaria.token': 'tok',
+    });
+    final prefs = await SharedPreferences.getInstance();
+    final db = _FakeMemoryDatabase();
+    final api = _ControlledRefreshApi()..turns = true;
+    addTearDown(api.close);
+
+    final container = ProviderContainer(
+      overrides: [
+        sharedPreferencesProvider.overrideWithValue(prefs),
+        apiProvider.overrideWithValue(api),
+        cacheEnabledProvider.overrideWithValue(true),
+        databaseProvider.overrideWithValue(db),
+      ],
+    );
+    addTearDown(container.dispose);
+    final chat = container.read(chatControllerProvider.notifier);
+
+    // Subcase A: A (100) finishes via SSE, promoting B (101); then B's SSE delivers message.cancelled with cancelled_queued.
+    chat.accept({
+      'turn_id': 100,
+      'status': 'running',
+      'message': {'id': 100, 'segment_id': 1, 'role': 'user', 'content_md': 'A', 'source_type': 'user'},
+    });
+    chat.accept({
+      'turn_id': 101,
+      'status': 'queued',
+      'message': {'id': 101, 'segment_id': 1, 'role': 'user', 'content_md': 'B-queued', 'source_type': 'user'},
+    });
+
+    // A completes via SSE -> B (101) is promoted into state.messages and SSE subscribes to 101.
+    api.controllers[100]!.add(SseFrame('message.completed', {
+      'message': {'id': 105, 'segment_id': 1, 'role': 'assistant', 'content_md': 'reply-A', 'source_type': 'agent'},
+    }));
+    await Future<void>.delayed(Duration.zero);
+    expect(container.read(chatControllerProvider).turns, [101]);
+    expect(container.read(chatControllerProvider).messages.any((m) => m.id == 101), isTrue);
+
+    // B's SSE delivers cancelled_queued terminal frame -> removes already-promoted 101 and skips 106.
+    api.controllers[101]!.add(SseFrame('message.cancelled', {
+      'cancelled_queued': true,
+      'message': {
+        'id': 106,
+        'segment_id': 1,
+        'role': 'assistant',
+        'content_md': '已停止生成。',
+        'source_type': 'cancelled_queued',
+      },
+    }));
+    await Future<void>.delayed(Duration.zero);
+    expect(container.read(chatControllerProvider).messages.map((m) => m.id).toList(), [100, 105]);
+    expect(db.storedCancelledByServer['http://fake.test'], contains(101));
+
+    // Subcase B: C (110) finishes via SSE without cancelled_queued marker, then late WS delivers cancelled_queued -> cleans up 110 & 111.
+    chat.accept({
+      'turn_id': 110,
+      'status': 'running',
+      'message': {'id': 110, 'segment_id': 1, 'role': 'user', 'content_md': 'C-late-ws', 'source_type': 'user'},
+    });
+    api.controllers[110]!.add(SseFrame('message.cancelled', {
+      'message': {'id': 111, 'segment_id': 1, 'role': 'assistant', 'content_md': '已停止生成。', 'source_type': 'stopped'},
+    }));
+    await Future<void>.delayed(Duration.zero);
+    expect(container.read(chatControllerProvider).messages.any((m) => m.id == 110), isTrue);
+    expect(container.read(chatControllerProvider).messages.any((m) => m.id == 111), isTrue);
+
+    chat.applyRealtimeEvent({
+      'type': 'chat.stopped',
+      'payload': {
+        'turn_id': 110,
+        'status': 'cancelled',
+        'cancelled_queued': true,
+        'message': {
+          'id': 111,
+          'segment_id': 1,
+          'role': 'assistant',
+          'content_md': '已停止生成。',
+          'source_type': 'cancelled_queued',
+        },
+      },
+    });
+    await Future<void>.delayed(Duration.zero);
+    expect(container.read(chatControllerProvider).messages.any((m) => m.id == 110 || m.id == 111), isFalse);
+    expect(db.storedCancelledByServer['http://fake.test'], contains(110));
+
+    // Subcase C: Running turn D (120) stopped via SSE (source_type='stopped') stays visible.
+    chat.accept({
+      'turn_id': 120,
+      'status': 'running',
+      'message': {'id': 120, 'segment_id': 1, 'role': 'user', 'content_md': 'D-running', 'source_type': 'user'},
+    });
+    api.controllers[120]!.add(SseFrame('message.cancelled', {
+      'message': {
+        'id': 121,
+        'segment_id': 1,
+        'role': 'assistant',
+        'content_md': 'partial\n\n已停止生成。',
+        'source_type': 'stopped',
+      },
+    }));
+    await Future<void>.delayed(Duration.zero);
+    expect(container.read(chatControllerProvider).messages.any((m) => m.id == 120), isTrue);
+    expect(container.read(chatControllerProvider).messages.any((m) => m.id == 121), isTrue);
+  });
+
+  test('PR Review 2 P2-3: switching servers isolates cancelled-queued turn IDs across refresh and cold start',
+      () async {
+    SharedPreferences.setMockInitialValues({
+      'talaria.server_url': 'http://server-a.test',
+      'talaria.token': 'tok-a',
+    });
+    final prefs = await SharedPreferences.getInstance();
+    final db = _FakeMemoryDatabase();
+
+    final apiA = _ControlledRefreshApi(
+      config: const AppConfig(serverUrl: 'http://server-a.test', token: 'tok-a'),
+    )
+      ..turns = true
+      ..nextMessages = const [
+        Message(id: 30, segmentId: 1, role: 'user', contentMd: 'A-cancelled', sourceType: 'user'),
+        Message(
+          id: 31,
+          segmentId: 1,
+          role: 'assistant',
+          contentMd: '已停止生成。',
+          sourceType: 'cancelled_queued',
+          replyToTurnId: 30,
+        ),
+      ]
+      ..nextCancelledQueued = {30};
+    addTearDown(apiA.close);
+
+    final apiB = _ControlledRefreshApi(
+      config: const AppConfig(serverUrl: 'http://server-b.test', token: 'tok-b'),
+    )
+      ..turns = true
+      ..nextMessages = const [
+        Message(id: 30, segmentId: 1, role: 'user', contentMd: 'B-normal-30', sourceType: 'user'),
+        Message(
+          id: 31,
+          segmentId: 1,
+          role: 'assistant',
+          contentMd: 'B-normal-reply-31',
+          sourceType: 'agent',
+          replyToTurnId: 30,
+        ),
+      ]
+      ..nextCancelledQueued = const {};
+    addTearDown(apiB.close);
+
+    TalariaApi activeApi = apiA;
+    final container = ProviderContainer(
+      overrides: [
+        sharedPreferencesProvider.overrideWithValue(prefs),
+        apiProvider.overrideWith((ref) {
+          ref.watch(configProvider.select((c) => (c.baseUrl, c.token)));
+          return activeApi;
+        }),
+        cacheEnabledProvider.overrideWithValue(true),
+        databaseProvider.overrideWithValue(db),
+      ],
+    );
+    addTearDown(container.dispose);
+
+    // 1. Load Server A: turn 30 is hidden and cached under server-a.
+    await container.read(chatControllerProvider.notifier).initialize();
+    await Future<void>.delayed(Duration.zero);
+    expect(container.read(chatControllerProvider).messages, isEmpty);
+    expect(db.storedCancelledByServer['http://server-a.test'], {30});
+
+    // 2. Switch to Server B where IDs 30 & 31 are legitimate normal messages.
+    activeApi = apiB;
+    await container.read(configProvider.notifier).saveConfig(
+          const AppConfig(serverUrl: 'http://server-b.test', token: 'tok-b'),
+        );
+    await container.read(chatControllerProvider.notifier).resetAndLoad();
+    await Future<void>.delayed(Duration.zero);
+
+    expect(container.read(chatControllerProvider).messages.map((m) => m.id).toList(), [30, 31]);
+    expect(db.storedCancelledByServer['http://server-b.test'], isEmpty);
+
+    // Subsequent refresh on Server B keeps 30 & 31 visible.
+    await container.read(chatControllerProvider.notifier).refresh();
+    expect(container.read(chatControllerProvider).messages.map((m) => m.id).toList(), [30, 31]);
+
+    // 3. Cold start on Server B loads 30 & 31 from Server B cache without being filtered by Server A's {30}.
+    final coldGate = Completer<List<Message>>();
+    apiB.nextRefreshGate = coldGate;
+    final coldContainer = ProviderContainer(
+      overrides: [
+        sharedPreferencesProvider.overrideWithValue(prefs),
+        apiProvider.overrideWithValue(apiB),
+        cacheEnabledProvider.overrideWithValue(true),
+        databaseProvider.overrideWithValue(db),
+      ],
+    );
+    addTearDown(coldContainer.dispose);
+    final initB = coldContainer.read(chatControllerProvider.notifier).initialize();
+    await Future<void>.delayed(Duration.zero);
+    expect(coldContainer.read(chatControllerProvider).messages.map((m) => m.id).toList(), [30, 31]);
+    coldGate.complete(apiB.nextMessages);
+    await initB;
+    expect(coldContainer.read(chatControllerProvider).messages.map((m) => m.id).toList(), [30, 31]);
+  });
+
+  test('PR Review 3 P2: real AppDatabase skips unattributed legacy cache and purges it atomically on server B write',
+      () async {
+    SharedPreferences.setMockInitialValues({
+      'talaria.server_url': 'http://server-b.test',
+      'talaria.token': 'tok-b',
+    });
+    final prefs = await SharedPreferences.getInstance();
+    final db = AppDatabase(NativeDatabase.memory());
+    addTearDown(db.close);
+
+    // Pre-populate legacy cache rows WITHOUT cached_messages_server attribution (pre-upgrade A cache).
+    await db.cacheMessages(const [
+      Message(
+        id: 1,
+        segmentId: 1,
+        role: 'user',
+        contentMd: 'legacy-A-only-msg',
+        sourceType: 'user',
+        createdAt: '2026-12-26T00:00:00Z',
+      ),
+      Message(
+        id: 99,
+        segmentId: 1,
+        role: 'assistant',
+        contentMd: 'legacy-A-unique-99',
+        sourceType: 'agent',
+        createdAt: '2026-12-26T00:01:00Z',
+      ),
+    ]);
+    expect(await db.getMeta('cached_messages_server'), isNull);
+    expect((await db.readCachedMessages()).map((m) => m.id).toList(), [1, 99]);
+
+    // Switch directly to server B before server A ever refreshed.
+    final apiB = _ControlledRefreshApi(
+      config: const AppConfig(serverUrl: 'http://server-b.test', token: 'tok-b'),
+    )
+      ..turns = true
+      ..nextMessages = const [
+        Message(
+          id: 1,
+          segmentId: 1,
+          role: 'user',
+          contentMd: 'server-B-msg-1',
+          sourceType: 'user',
+          createdAt: '2026-12-27T00:00:00Z',
+        ),
+        Message(
+          id: 2,
+          segmentId: 1,
+          role: 'assistant',
+          contentMd: 'server-B-reply-2',
+          sourceType: 'agent',
+          createdAt: '2026-12-27T00:01:00Z',
+        ),
+      ];
+    addTearDown(apiB.close);
+
+    final refreshGate = Completer<List<Message>>();
+    apiB.nextRefreshGate = refreshGate;
+
+    final c1 = ProviderContainer(
+      overrides: [
+        sharedPreferencesProvider.overrideWithValue(prefs),
+        apiProvider.overrideWithValue(apiB),
+        cacheEnabledProvider.overrideWithValue(true),
+        databaseProvider.overrideWithValue(db),
+      ],
+    );
+    addTearDown(c1.dispose);
+
+    // 1. Before network response: unattributed legacy A cache must NOT leak into B's timeline.
+    final initFuture = c1.read(chatControllerProvider.notifier).initialize();
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(c1.read(chatControllerProvider).messages, isEmpty);
+
+    // 2. After B's refresh completes: only B's messages appear (legacy A-unique #99 is NOT merged or retained in DB).
+    refreshGate.complete(apiB.nextMessages);
+    await initFuture;
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(c1.read(chatControllerProvider).messages.map((m) => m.id).toList(), [1, 2]);
+    expect(c1.read(chatControllerProvider).messages.first.contentMd, 'server-B-msg-1');
+    expect(await db.getMeta('cached_messages_server'), 'http://server-b.test');
+    expect((await db.readCachedMessages(serverKey: 'http://server-b.test')).map((m) => m.id).toList(), [1, 2]);
+
+    // 3. Cold start on B: reads only B's cached messages (no legacy A rows).
+    final coldGate = Completer<List<Message>>();
+    apiB.nextRefreshGate = coldGate;
+    final c2 = ProviderContainer(
+      overrides: [
+        sharedPreferencesProvider.overrideWithValue(prefs),
+        apiProvider.overrideWithValue(apiB),
+        cacheEnabledProvider.overrideWithValue(true),
+        databaseProvider.overrideWithValue(db),
+      ],
+    );
+    addTearDown(c2.dispose);
+
+    final coldInit = c2.read(chatControllerProvider.notifier).initialize();
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(c2.read(chatControllerProvider).messages.map((m) => m.id).toList(), [1, 2]);
+    expect(c2.read(chatControllerProvider).messages.first.contentMd, 'server-B-msg-1');
+    coldGate.complete(apiB.nextMessages);
+    await coldInit;
+    expect(c2.read(chatControllerProvider).messages.map((m) => m.id).toList(), [1, 2]);
+  });
+}
+
+class _FeedFilterTestApi extends _IssueTestApi {
+  @override
+  Future<FeedPage> getFeed({bool includeArchived = false}) async => const FeedPage(
+        items: [
+          FeedItem(id: 9, title: '非收藏新动态', summary: '摘要内容', isStarred: false),
+        ],
+        unreadCount: 1,
+      );
+}
+
+class _ControlledRefreshApi extends _IssueTestApi {
+  _ControlledRefreshApi({AppConfig? config})
+      : _overrideConfig = config,
+        super();
+
+  final AppConfig? _overrideConfig;
+
+  @override
+  AppConfig get config => _overrideConfig ?? super.config;
+
+  Completer<List<Message>>? nextRefreshGate;
+  List<Map<String, dynamic>> nextPending = const [];
+  Set<int> nextCancelledQueued = const {};
+  List<Message> nextMessages = const [];
+
+  @override
+  Future<List<Message>> getMessages({int limit = 300}) async {
+    turns = true;
+    atomicInterrupt = true;
+    if (nextRefreshGate != null) {
+      final result = await nextRefreshGate!.future;
+      pending = List<Map<String, dynamic>>.of(nextPending);
+      cancelledQueuedTurns = Set<int>.of(nextCancelledQueued);
+      return result;
+    }
+    pending = List<Map<String, dynamic>>.of(nextPending);
+    cancelledQueuedTurns = Set<int>.of(nextCancelledQueued);
+    return nextMessages;
+  }
+}
+
+class _FakeMemoryDatabase implements AppDatabase {
+  String? currentMessagesServer;
+  final Map<int, Message> storedMessages = {};
+  final Map<String, Set<int>> storedCancelledByServer = {};
+
+  @override
+  Future<void> cacheMessages(List<Message> messages, {String? serverKey}) async {
+    if (serverKey != null && serverKey.isNotEmpty) {
+      if (currentMessagesServer != serverKey) {
+        storedMessages.clear();
+      }
+      currentMessagesServer = serverKey;
+    }
+    for (final m in messages) {
+      if (m.id > 0) storedMessages[m.id] = m;
+    }
+  }
+
+  @override
+  Future<void> deleteCachedMessages(Iterable<int> ids, {String? serverKey}) async {
+    if (serverKey != null &&
+        serverKey.isNotEmpty &&
+        currentMessagesServer != serverKey) {
+      return;
+    }
+    for (final id in ids) {
+      storedMessages.remove(id);
+    }
+  }
+
+  @override
+  Future<List<Message>> readCachedMessages({int limit = 300, String? serverKey}) async {
+    if (serverKey != null &&
+        serverKey.isNotEmpty &&
+        currentMessagesServer != serverKey) {
+      return const [];
+    }
+    final list = storedMessages.values.toList()..sort((a, b) => a.id.compareTo(b.id));
+    return list;
+  }
+
+  @override
+  Future<Set<int>> readCancelledQueuedTurns(String serverKey) async =>
+      Set<int>.of(storedCancelledByServer[serverKey] ?? const {});
+
+  @override
+  Future<void> cacheCancelledQueuedTurns(String serverKey, Set<int> ids) async {
+    storedCancelledByServer[serverKey] = Set<int>.of(ids);
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}

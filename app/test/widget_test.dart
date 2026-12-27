@@ -31,11 +31,13 @@ void main() {
     await tester.ensureVisible(find.text('设置').last);
     await tester.tap(find.text('设置').last);
     await tester.pumpAndSettle();
+    await tester.tap(find.text('外观'));
+    await tester.pumpAndSettle();
     expect(find.text('特大'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('unconfigured app opens Chat with drawer navigation and settings', (tester) async {
+  testWidgets('unconfigured app opens Chat with drawer navigation and independent Muse settings', (tester) async {
     SharedPreferences.setMockInitialValues({});
     final prefs = await SharedPreferences.getInstance();
 
@@ -62,15 +64,42 @@ void main() {
     expect(find.text('空间收件箱'), findsOneWidget);
     expect(find.text('设置'), findsOneWidget);
 
+    // Open independent Settings route and inspect Muse-style grouped entries (#26, #27, #39).
     await tester.ensureVisible(find.text('设置').last);
     await tester.tap(find.text('设置').last);
     await tester.pumpAndSettle();
     expect(find.text('连接'), findsOneWidget);
+    expect(find.text('助手形象'), findsOneWidget);
+    expect(find.text('外观'), findsOneWidget);
+    expect(find.text('对话'), findsOneWidget);
+    expect(find.text('通知'), findsOneWidget);
+    expect(find.text('关于 Talaria'), findsOneWidget);
+    expect(find.text('开启保活'), findsNothing);
+    expect(find.text('停止服务'), findsNothing);
+    expect(find.text('后台保活与原生通知'), findsNothing);
+
+    // Enter Connection subpage.
+    await tester.tap(find.text('连接'));
+    await tester.pumpAndSettle();
     expect(find.text('测试连接'), findsOneWidget);
     expect(find.text('保存并连接'), findsOneWidget);
-    await tester.drag(find.byType(ListView).last, const Offset(0, -940));
+    await tester.tap(find.byTooltip('返回'));
     await tester.pumpAndSettle();
-    expect(find.text('后台保活与原生通知'), findsOneWidget);
+
+    // Enter Notification subpage (permissions moved here, no manual keep-alive buttons).
+    await tester.tap(find.text('通知'));
+    await tester.pumpAndSettle();
+    expect(find.text('通知权限'), findsOneWidget);
+    expect(find.text('电池白名单'), findsOneWidget);
+    expect(find.text('开启保活'), findsNothing);
+    expect(find.text('停止服务'), findsNothing);
+    await tester.tap(find.byTooltip('返回'));
+    await tester.pumpAndSettle();
+
+    // Return from Settings route back to Chat (does not exit app).
+    await tester.tap(find.byTooltip('返回'));
+    await tester.pumpAndSettle();
+    expect(find.text('和 Hermes 聊聊吧'), findsOneWidget);
 
     await tester.tap(find.byTooltip('打开导航'));
     await tester.pumpAndSettle();
@@ -126,7 +155,7 @@ void main() {
     expect(seen[2].$2, 'note-2');
   });
 
-  testWidgets('ChatPage places StreamingBubble directly after active turn above queued user message', (tester) async {
+  testWidgets('ChatPage keeps queued user message out of timeline and shows it in composer queue panel', (tester) async {
     SharedPreferences.setMockInitialValues({
       'talaria.server_url': 'http://fake.test',
       'talaria.token': 'tok',
@@ -166,9 +195,16 @@ void main() {
 
     final yFirst = tester.getTopLeft(find.text('first-question')).dy;
     final yStream = tester.getTopLeft(find.text('streaming-reply-15')).dy;
-    final yQueued = tester.getTopLeft(find.text('queued-interrupt')).dy;
     expect(yFirst, lessThan(yStream));
-    expect(yStream, lessThan(yQueued));
+    // Queued message stays out of timeline messages and appears in Composer's top queue card.
+    expect(container.read(chatControllerProvider).messages.any((m) => m.id == 16), isFalse);
+    expect(find.textContaining('已排队 1 条 · queued-interrupt'), findsOneWidget);
+
+    // Expanding the queue panel lists individual queued items.
+    await tester.tap(find.textContaining('已排队 1 条'));
+    await tester.pumpAndSettle();
+    expect(find.text('queued-interrupt'), findsOneWidget);
+    expect(find.byTooltip('取消此条排队消息'), findsOneWidget);
   });
 }
 

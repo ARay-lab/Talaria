@@ -22,11 +22,21 @@ class MessageBubble extends ConsumerWidget {
     required this.message,
     this.showAvatar = false,
     this.grouped = false,
+    this.highlighted = false,
   });
 
   final Message message;
   final bool showAvatar;
   final bool grouped;
+  final bool highlighted;
+
+  String _assistantName(WidgetRef ref) {
+    final config = ref.read(configProvider);
+    if (config.assistantNameOverride.trim().isNotEmpty) {
+      return config.assistantNameOverride.trim();
+    }
+    return ref.read(profileProvider).value?.assistantName ?? 'Hermes';
+  }
 
   Future<void> _copyMessage(BuildContext context) async {
     final text = message.contentMd.trim();
@@ -42,9 +52,10 @@ class MessageBubble extends ConsumerWidget {
   void _quoteMessage(WidgetRef ref) {
     final text = message.contentMd.trim();
     if (text.isEmpty) return;
+    final assistantName = _assistantName(ref);
     ref.read(pendingQuoteProvider.notifier).set(
           PendingQuote(
-            title: message.isUser ? '你之前的消息' : 'Hermes 的回复',
+            title: message.isUser ? '你之前的消息' : '$assistantName 的回复',
             content: text,
             messageId: message.id > 0 ? message.id : null,
           ),
@@ -63,6 +74,16 @@ class MessageBubble extends ConsumerWidget {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
+            if (message.id > 0)
+              ListTile(
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+                leading: Icon(Icons.text_fields_rounded, color: p.textPrimary, size: 20),
+                title: const Text('选择内容'),
+                onTap: () {
+                  Navigator.of(ctx).pop();
+                  ref.read(selectingMessageIdProvider.notifier).select(message.id);
+                },
+              ),
             ListTile(
               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
               leading: Icon(Icons.copy_rounded, color: p.textPrimary, size: 20),
@@ -155,10 +176,15 @@ class MessageBubble extends ConsumerWidget {
       );
     }
 
+    final isSelecting = message.id > 0 && ref.watch(selectingMessageIdProvider) == message.id;
+
     if (message.isUser) {
       return _UserBubble(
         message: message,
         grouped: grouped,
+        highlighted: highlighted,
+        selectable: isSelecting,
+        onExitSelect: () => ref.read(selectingMessageIdProvider.notifier).clear(),
         onLongPress: () => _showMessageActions(context, ref),
         onQuote: () => _quoteMessage(ref),
         onCopyAll: () => _copyMessage(context),
@@ -167,6 +193,9 @@ class MessageBubble extends ConsumerWidget {
 
     final isError = message.sourceType == 'system';
     final quote = message.quoteRef;
+    final imageAttachments = message.attachments.where((a) => a.isImage).toList();
+    final fileAttachments = message.attachments.where((a) => !a.isImage).toList();
+    final hasText = message.contentMd.trim().isNotEmpty;
     final radius = grouped
         ? const BorderRadius.only(
             topLeft: Radius.circular(8),
@@ -187,23 +216,33 @@ class MessageBubble extends ConsumerWidget {
         top: grouped ? 0 : 2,
         right: 14,
       ),
-      child: GestureDetector(
+      child: _SwipeToQuoteWrapper(
+        enabled: !isSelecting && hasText,
         onLongPress: () => _showMessageActions(context, ref),
+        onQuote: () => _quoteMessage(ref),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             if (quote != null) _QuoteBlock(quote: quote),
-            Container(
+            AnimatedContainer(
+              duration: const Duration(milliseconds: 240),
               width: double.infinity,
               padding: const EdgeInsets.fromLTRB(16, 13, 16, 13),
               decoration: BoxDecoration(
                 color: isError ? p.dangerSoft : p.aiBubble,
                 borderRadius: radius,
+                border: highlighted || isSelecting
+                    ? Border.all(color: p.accent, width: 1.6)
+                    : null,
               ),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 mainAxisSize: MainAxisSize.min,
                 children: [
+                  if (isSelecting)
+                    _SelectionBanner(
+                      onDone: () => ref.read(selectingMessageIdProvider.notifier).clear(),
+                    ),
                   if (isError)
                     Padding(
                       padding: const EdgeInsets.only(bottom: 6),
@@ -221,14 +260,22 @@ class MessageBubble extends ConsumerWidget {
                         ],
                       ),
                     ),
-                  MarkdownView(
-                    message.contentMd,
-                    baseStyle: Theme.of(context).textTheme.bodyMedium,
-                    onQuote: () => _quoteMessage(ref),
-                    onCopyAll: () => _copyMessage(context),
-                  ),
-                  if (message.attachments.isNotEmpty)
-                    AttachmentList(attachments: message.attachments),
+                  if (imageAttachments.isNotEmpty)
+                    AttachmentList(
+                      attachments: imageAttachments,
+                      aboveText: true,
+                      hasFollowingText: hasText,
+                    ),
+                  if (hasText)
+                    MarkdownView(
+                      message.contentMd,
+                      baseStyle: Theme.of(context).textTheme.bodyMedium,
+                      selectable: isSelecting,
+                      onQuote: () => _quoteMessage(ref),
+                      onCopyAll: () => _copyMessage(context),
+                    ),
+                  if (fileAttachments.isNotEmpty)
+                    AttachmentList(attachments: fileAttachments),
                   if (message.openuiDsl != null && message.openuiDsl!.trim().isNotEmpty)
                     Padding(
                       padding: const EdgeInsets.only(top: 10),
@@ -271,10 +318,206 @@ class MessageBubble extends ConsumerWidget {
   }
 }
 
+class _SelectionBanner extends StatelessWidget {
+  const _SelectionBanner({required this.onDone, this.onUserBubble = false});
+
+  final VoidCallback onDone;
+  final bool onUserBubble;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.talaria;
+    final fg = onUserBubble ? p.userBubbleText : p.accent;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Row(
+        children: [
+          Icon(Icons.text_fields_rounded, size: 14, color: fg),
+          const SizedBox(width: 6),
+          Expanded(
+            child: Text(
+              '选择模式 · 拖动选取文字',
+              style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                    color: fg,
+                    fontWeight: FontWeight.w600,
+                  ),
+            ),
+          ),
+          Semantics(
+            button: true,
+            label: '完成选择',
+            child: SizedBox(
+              height: 48,
+              child: Material(
+                color: Colors.transparent,
+                borderRadius: BorderRadius.circular(999),
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(999),
+                  onTap: onDone,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 14),
+                    child: Center(
+                      child: Text(
+                        '完成',
+                        style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                              color: fg,
+                              fontWeight: FontWeight.w700,
+                            ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _SwipeToQuoteWrapper extends StatefulWidget {
+  const _SwipeToQuoteWrapper({
+    required this.enabled,
+    required this.onLongPress,
+    required this.onQuote,
+    required this.child,
+  });
+
+  final bool enabled;
+  final VoidCallback onLongPress;
+  final VoidCallback onQuote;
+  final Widget child;
+
+  @override
+  State<_SwipeToQuoteWrapper> createState() => _SwipeToQuoteWrapperState();
+}
+
+class _SwipeToQuoteWrapperState extends State<_SwipeToQuoteWrapper>
+    with SingleTickerProviderStateMixin {
+  static const double _maxDrag = 72.0;
+  static const double _triggerThreshold = 52.0;
+
+  double _dragOffset = 0.0;
+  bool _crossedThreshold = false;
+  late final AnimationController _resetController;
+  Animation<double>? _resetAnimation;
+
+  @override
+  void initState() {
+    super.initState();
+    _resetController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 180),
+    )..addListener(() {
+        if (_resetAnimation != null && mounted) {
+          setState(() => _dragOffset = _resetAnimation!.value);
+        }
+      });
+  }
+
+  @override
+  void dispose() {
+    _resetController.dispose();
+    super.dispose();
+  }
+
+  void _animateBack() {
+    _resetAnimation = Tween<double>(begin: _dragOffset, end: 0.0).animate(
+      CurvedAnimation(parent: _resetController, curve: Curves.easeOutCubic),
+    );
+    _resetController.forward(from: 0.0);
+  }
+
+  void _onDragUpdate(DragUpdateDetails details) {
+    if (!widget.enabled) return;
+    _resetController.stop();
+    final next = (_dragOffset + details.delta.dx).clamp(-_maxDrag, 0.0);
+    if (next != _dragOffset) {
+      if (!_crossedThreshold && next <= -_triggerThreshold) {
+        _crossedThreshold = true;
+        HapticFeedback.lightImpact();
+      } else if (_crossedThreshold && next > -_triggerThreshold) {
+        _crossedThreshold = false;
+      }
+      setState(() => _dragOffset = next);
+    }
+  }
+
+  void _onDragEnd(DragEndDetails details) {
+    if (!widget.enabled) return;
+    final velocity = details.primaryVelocity ?? 0.0;
+    final shouldQuote = _dragOffset <= -_triggerThreshold || (_dragOffset < -24 && velocity < -450);
+    _crossedThreshold = false;
+    if (shouldQuote) {
+      widget.onQuote();
+    }
+    if (_dragOffset != 0.0) _animateBack();
+  }
+
+  void _onDragCancel() {
+    _crossedThreshold = false;
+    if (_dragOffset != 0.0) _animateBack();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!widget.enabled) return widget.child;
+    final p = context.talaria;
+    final progress = (-_dragOffset / _triggerThreshold).clamp(0.0, 1.0);
+    return GestureDetector(
+      behavior: HitTestBehavior.translucent,
+      onLongPress: widget.onLongPress,
+      onHorizontalDragUpdate: _onDragUpdate,
+      onHorizontalDragEnd: _onDragEnd,
+      onHorizontalDragCancel: _onDragCancel,
+      child: Stack(
+        alignment: Alignment.centerRight,
+        children: [
+          if (_dragOffset < -4)
+            Positioned(
+              right: 4,
+              child: Opacity(
+                opacity: progress,
+                child: Transform.scale(
+                  scale: 0.72 + 0.28 * progress,
+                  child: Container(
+                    width: 34,
+                    height: 34,
+                    decoration: BoxDecoration(
+                      color: progress >= 1.0 ? p.accent : p.surfaceSoft,
+                      shape: BoxShape.circle,
+                    ),
+                    child: Icon(
+                      Icons.format_quote_rounded,
+                      size: 18,
+                      color: progress >= 1.0
+                          ? (p.accent.computeLuminance() > 0.35
+                              ? const Color(0xFF0F1221)
+                              : Colors.white)
+                          : p.accent,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          Transform.translate(
+            offset: Offset(_dragOffset, 0),
+            child: widget.child,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 class _UserBubble extends StatelessWidget {
   const _UserBubble({
     required this.message,
     required this.grouped,
+    required this.highlighted,
+    required this.selectable,
+    required this.onExitSelect,
     required this.onLongPress,
     required this.onQuote,
     required this.onCopyAll,
@@ -282,6 +525,9 @@ class _UserBubble extends StatelessWidget {
 
   final Message message;
   final bool grouped;
+  final bool highlighted;
+  final bool selectable;
+  final VoidCallback onExitSelect;
   final VoidCallback onLongPress;
   final VoidCallback onQuote;
   final VoidCallback onCopyAll;
@@ -290,6 +536,9 @@ class _UserBubble extends StatelessWidget {
   Widget build(BuildContext context) {
     final p = context.talaria;
     final quote = message.quoteRef;
+    final imageAttachments = message.attachments.where((a) => a.isImage).toList();
+    final fileAttachments = message.attachments.where((a) => !a.isImage).toList();
+    final hasText = message.contentMd.trim().isNotEmpty;
     final radius = grouped
         ? const BorderRadius.only(
             topLeft: Radius.circular(22),
@@ -309,54 +558,54 @@ class _UserBubble extends StatelessWidget {
         top: grouped ? 0 : 2,
         left: 44,
       ),
-      child: GestureDetector(
+      child: _SwipeToQuoteWrapper(
+        enabled: !selectable && hasText,
         onLongPress: onLongPress,
+        onQuote: onQuote,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.end,
           children: [
             if (quote != null) _QuoteBlock(quote: quote, alignEnd: true),
-            Container(
+            AnimatedContainer(
+              duration: const Duration(milliseconds: 240),
               constraints: BoxConstraints(maxWidth: MediaQuery.sizeOf(context).width * 0.82),
               padding: const EdgeInsets.fromLTRB(16, 11, 16, 11),
               decoration: BoxDecoration(
                 color: p.userBubble,
                 borderRadius: radius,
+                border: highlighted || selectable
+                    ? Border.all(color: p.accent, width: 1.6)
+                    : null,
               ),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  if (message.contentMd.trim().isNotEmpty)
-                    SelectableText(
+                  if (selectable)
+                    _SelectionBanner(onDone: onExitSelect, onUserBubble: true),
+                  if (imageAttachments.isNotEmpty)
+                    AttachmentList(
+                      attachments: imageAttachments,
+                      onUserBubble: true,
+                      aboveText: true,
+                      hasFollowingText: hasText,
+                    ),
+                  if (hasText)
+                    MarkdownView(
                       message.contentMd,
-                      contextMenuBuilder: (context, state) => AdaptiveTextSelectionToolbar.buttonItems(
-                        anchors: state.contextMenuAnchors,
-                        buttonItems: [
-                          ...state.contextMenuButtonItems,
-                          ContextMenuButtonItem(
-                            label: '引用并回复',
-                            onPressed: () {
-                              ContextMenuController.removeAny();
-                              onQuote();
-                            },
-                          ),
-                          ContextMenuButtonItem(
-                            label: '复制全文',
-                            onPressed: () {
-                              ContextMenuController.removeAny();
-                              onCopyAll();
-                            },
-                          ),
-                        ],
-                      ),
-                      style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                      compact: true,
+                      selectable: selectable,
+                      onUserBubble: true,
+                      onQuote: onQuote,
+                      onCopyAll: onCopyAll,
+                      baseStyle: Theme.of(context).textTheme.bodyMedium?.copyWith(
                             color: p.userBubbleText,
                             fontWeight: FontWeight.w500,
                             height: 1.46,
                           ),
                     ),
-                  if (message.attachments.isNotEmpty)
-                    AttachmentList(attachments: message.attachments, onUserBubble: true),
+                  if (fileAttachments.isNotEmpty)
+                    AttachmentList(attachments: fileAttachments, onUserBubble: true),
                 ],
               ),
             ),
@@ -422,16 +671,19 @@ class StreamingBubble extends StatelessWidget {
     required this.text,
     required this.commentary,
     required this.tools,
+    this.assistantName = 'Hermes',
   });
 
   final String text;
   final String commentary;
   final List<ToolTraceEntry> tools;
+  final String assistantName;
 
   @override
   Widget build(BuildContext context) {
     final p = context.talaria;
     final hasText = text.trim().isNotEmpty;
+
     return Padding(
       padding: const EdgeInsets.only(bottom: 10, top: 2, right: 14),
       child: Container(
@@ -480,9 +732,13 @@ class StreamingBubble extends StatelessWidget {
                   const SizedBox(width: 10),
                   const _TypingDots(),
                   const SizedBox(width: 8),
-                  Text(
-                    'Hermes 正在思考…',
-                    style: Theme.of(context).textTheme.bodySmall?.copyWith(color: p.textMuted),
+                  Flexible(
+                    child: Text(
+                      '$assistantName 正在思考…',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.bodySmall?.copyWith(color: p.textMuted),
+                    ),
                   ),
                 ],
               ),
@@ -582,27 +838,33 @@ class AttachmentList extends ConsumerWidget {
     required this.attachments,
     this.onPrimary = false,
     this.onUserBubble = false,
+    this.aboveText = false,
+    this.hasFollowingText = false,
   });
 
   final List<AttachmentInfo> attachments;
   final bool onPrimary;
   final bool onUserBubble;
+  final bool aboveText;
+  final bool hasFollowingText;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final userStyle = onPrimary || onUserBubble;
     return Padding(
-      padding: const EdgeInsets.only(top: 8),
+      padding: aboveText
+          ? EdgeInsets.only(bottom: hasFollowingText ? 8 : 0)
+          : const EdgeInsets.only(top: 8),
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
+        crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
         children: [
-          for (final attachment in attachments)
-            if (attachment.isImage) ...[
-              _AttachmentImage(attachment: attachment, onUserBubble: userStyle),
-              const SizedBox(height: 6),
+          for (var i = 0; i < attachments.length; i++)
+            if (attachments[i].isImage) ...[
+              _AttachmentImage(attachment: attachments[i], onUserBubble: userStyle),
+              if (i < attachments.length - 1) const SizedBox(height: 6),
             ] else
-              _FileAttachmentTile(attachment: attachment, onUserBubble: userStyle),
+              _FileAttachmentTile(attachment: attachments[i], onUserBubble: userStyle),
         ],
       ),
     );
@@ -649,6 +911,24 @@ class _AttachmentImage extends ConsumerWidget {
   final AttachmentInfo attachment;
   final bool onUserBubble;
 
+  void _openPreview(BuildContext context, Uint8List bytes) {
+    showGeneralDialog<void>(
+      context: context,
+      barrierDismissible: true,
+      barrierLabel: '关闭图片预览',
+      barrierColor: Colors.transparent,
+      transitionDuration: const Duration(milliseconds: 200),
+      pageBuilder: (ctx, animation, secondaryAnimation) => _ImagePreviewOverlay(
+        bytes: bytes,
+        semanticLabel: attachment.filename,
+      ),
+      transitionBuilder: (ctx, animation, secondaryAnimation, child) => FadeTransition(
+        opacity: CurvedAnimation(parent: animation, curve: Curves.easeOut),
+        child: child,
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final p = context.talaria;
@@ -662,44 +942,194 @@ class _AttachmentImage extends ConsumerWidget {
           onPressed: () => ref.invalidate(source),
         );
     return ref.watch(source).when(
-          loading: () => Container(
-            height: 120,
-            decoration: BoxDecoration(
-              color: p.surfaceSoft,
-              borderRadius: BorderRadius.circular(14),
+          loading: () => ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 196),
+            child: AspectRatio(
+              aspectRatio: 1,
+              child: Container(
+                decoration: BoxDecoration(
+                  color: p.surfaceSoft,
+                  borderRadius: BorderRadius.circular(14),
+                ),
+                child: const Center(child: CircularProgressIndicator(strokeWidth: 2)),
+              ),
             ),
-            child: const Center(child: CircularProgressIndicator(strokeWidth: 2)),
           ),
           error: (error, _) => failed(error is TalariaApiException ? error.message : '图片加载失败'),
-          data: (bytes) => InkWell(
-            borderRadius: BorderRadius.circular(14),
-            onTap: () => showDialog<void>(
-              context: context,
-              builder: (context) => Dialog.fullscreen(
-                child: Scaffold(
-                  appBar: AppBar(title: Text(attachment.filename)),
-                  body: Center(
-                    child: InteractiveViewer(
-                      maxScale: 6,
-                      child: Image.memory(bytes, fit: BoxFit.contain),
+          data: (bytes) => ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 196),
+            child: AspectRatio(
+              aspectRatio: 1,
+              child: InkWell(
+                borderRadius: BorderRadius.circular(14),
+                onTap: () => _openPreview(context, bytes),
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(14),
+                  child: Image.memory(
+                    bytes,
+                    cacheWidth: 560,
+                    fit: BoxFit.cover,
+                    semanticLabel: attachment.filename,
+                    errorBuilder: (_, _, _) => failed('无法解码图片'),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+  }
+}
+
+class _ImagePreviewOverlay extends StatefulWidget {
+  const _ImagePreviewOverlay({
+    required this.bytes,
+    required this.semanticLabel,
+  });
+
+  final Uint8List bytes;
+  final String semanticLabel;
+
+  @override
+  State<_ImagePreviewOverlay> createState() => _ImagePreviewOverlayState();
+}
+
+class _ImagePreviewOverlayState extends State<_ImagePreviewOverlay>
+    with SingleTickerProviderStateMixin {
+  final TransformationController _transform = TransformationController();
+  late final AnimationController _snapController;
+  Animation<double>? _snapAnimation;
+  double _dragY = 0.0;
+  bool _zoomed = false;
+
+  void _onTransformChanged() {
+    final nextZoomed = _transform.value.getMaxScaleOnAxis() > 1.05;
+    if (nextZoomed != _zoomed && mounted) {
+      setState(() {
+        _zoomed = nextZoomed;
+        if (_zoomed && _dragY != 0.0) {
+          _snapController.stop();
+          _dragY = 0.0;
+        }
+      });
+    }
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _transform.addListener(_onTransformChanged);
+    _snapController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 180),
+    )..addListener(() {
+        if (_snapAnimation != null && mounted) {
+          setState(() => _dragY = _snapAnimation!.value);
+        }
+      });
+  }
+
+  @override
+  void dispose() {
+    _transform.removeListener(_onTransformChanged);
+    _snapController.dispose();
+    _transform.dispose();
+    super.dispose();
+  }
+
+  void _onVerticalDragUpdate(DragUpdateDetails details) {
+    if (_zoomed) return;
+    _snapController.stop();
+    final next = (_dragY + details.delta.dy).clamp(0.0, 420.0);
+    if (next != _dragY) {
+      setState(() => _dragY = next);
+    }
+  }
+
+  void _onVerticalDragEnd(DragEndDetails details) {
+    if (_zoomed) return;
+    final velocity = details.primaryVelocity ?? 0.0;
+    if (_dragY >= 96.0 || (_dragY > 24.0 && velocity > 480.0)) {
+      Navigator.of(context).pop();
+      return;
+    }
+    _snapAnimation = Tween<double>(begin: _dragY, end: 0.0).animate(
+      CurvedAnimation(parent: _snapController, curve: Curves.easeOutCubic),
+    );
+    _snapController.forward(from: 0.0);
+  }
+
+  void _onVerticalDragCancel() {
+    if (_dragY != 0.0) {
+      _snapAnimation = Tween<double>(begin: _dragY, end: 0.0).animate(
+        CurvedAnimation(parent: _snapController, curve: Curves.easeOutCubic),
+      );
+      _snapController.forward(from: 0.0);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final size = MediaQuery.sizeOf(context);
+    final dismissProgress = (_dragY / 260.0).clamp(0.0, 1.0);
+    final backdropAlpha = (0.72 * (1.0 - dismissProgress * 0.75)).clamp(0.12, 0.72);
+    final scale = 1.0 - dismissProgress * 0.12;
+
+    return Material(
+      color: Colors.transparent,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: () => Navigator.of(context).pop(),
+        onVerticalDragUpdate: _zoomed ? null : _onVerticalDragUpdate,
+        onVerticalDragEnd: _zoomed ? null : _onVerticalDragEnd,
+        onVerticalDragCancel: _zoomed ? null : _onVerticalDragCancel,
+        child: ColoredBox(
+          color: Colors.black.withValues(alpha: backdropAlpha),
+          child: Center(
+            child: Transform.translate(
+              offset: Offset(0, _dragY),
+              child: Transform.scale(
+                scale: scale,
+                child: GestureDetector(
+                  // Swallow taps on the image itself so tapping outside dismisses.
+                  onTap: () {},
+                  child: ConstrainedBox(
+                    constraints: BoxConstraints(
+                      maxWidth: size.width * 0.90,
+                      maxHeight: size.height * 0.78,
+                    ),
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(20),
+                        boxShadow: [
+                          BoxShadow(
+                            color: Colors.black.withValues(alpha: 0.38),
+                            blurRadius: 28,
+                            offset: const Offset(0, 10),
+                          ),
+                        ],
+                      ),
+                      child: ClipRRect(
+                        borderRadius: BorderRadius.circular(20),
+                        child: InteractiveViewer(
+                          transformationController: _transform,
+                          minScale: 1.0,
+                          maxScale: 6.0,
+                          child: Image.memory(
+                            widget.bytes,
+                            fit: BoxFit.contain,
+                            semanticLabel: widget.semanticLabel,
+                          ),
+                        ),
+                      ),
                     ),
                   ),
                 ),
               ),
             ),
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(14),
-              child: Image.memory(
-                bytes,
-                height: 196,
-                cacheHeight: 570,
-                fit: BoxFit.contain,
-                semanticLabel: attachment.filename,
-                errorBuilder: (_, _, _) => failed('无法解码图片'),
-              ),
-            ),
           ),
-        );
+        ),
+      ),
+    );
   }
 }
 

@@ -119,6 +119,7 @@ class TalariaApi {
   bool turns = false;
   List<Map<String, dynamic>> pending = [];
   Set<String> submitted = {};
+  Set<int> cancelledQueuedTurns = {};
 
   Future<Map<String, dynamic>> _request(String path, {Map<String, dynamic>? body}) async {
     final uri = config.endpoint(path);
@@ -165,6 +166,10 @@ class TalariaApi {
       turns = data['turn_protocol'] == 1;
       pending = (data['pending'] as List? ?? []).cast<Map<String, dynamic>>();
       submitted = (data['submitted_cards'] as List? ?? []).cast<String>().toSet();
+      cancelledQueuedTurns = (data['cancelled_queued_turns'] as List? ?? [])
+          .whereType<num>()
+          .map((e) => e.toInt())
+          .toSet();
     }
     final list = (data is Map && data['messages'] is List) ? data['messages'] as List : const [];
     return list.whereType<Map>().map((e) => Message.fromJson(e.cast<String, dynamic>())).toList();
