@@ -35,6 +35,14 @@ async def list_messages(
         "submitted_cards": [
             r[0] for r in await repo.db.fetchall("SELECT card_id FROM turns WHERE card_id IS NOT NULL")
         ],
+        "cancelled_queued_turns": [
+            r[0]
+            for r in await repo.db.fetchall(
+                "SELECT t.turn_id FROM turns t "
+                "JOIN messages m ON m.id = t.result_id "
+                "WHERE m.source_type = 'cancelled_queued'"
+            )
+        ],
     }
 
 

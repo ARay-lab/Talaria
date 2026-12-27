@@ -162,22 +162,54 @@ class _ChatPageState extends ConsumerState<ChatPage> with WidgetsBindingObserver
     final total = messages.length;
     if (total <= 1) return;
 
-    // Initial ratio estimate, then iteratively step toward the target index based
-    // on which message indices are actually built in the current viewport.
-    final initialTarget =
-        _scrollController.position.maxScrollExtent * (idx / (total - 1)).clamp(0.0, 1.0);
-    _programmaticScrollDepth++;
-    try {
-      _scrollController.jumpTo(initialTarget);
-    } finally {
-      _programmaticScrollDepth = (_programmaticScrollDepth - 1).clamp(0, 99);
+    void showFallback(Message target) {
+      if (!mounted) return;
+      final messenger = ScaffoldMessenger.maybeOf(context);
+      messenger?.showSnackBar(
+        SnackBar(
+          content: const Text('目标消息位置较远，未能自动滚动到位'),
+          action: SnackBarAction(
+            label: '查看内容',
+            onPressed: () {
+              if (!mounted) return;
+              showModalBottomSheet<void>(
+                context: context,
+                useSafeArea: true,
+                isScrollControlled: true,
+                builder: (_) => SafeArea(
+                  child: SingleChildScrollView(
+                    padding: const EdgeInsets.fromLTRB(16, 4, 16, 20),
+                    child: MessageBubble(message: target),
+                  ),
+                ),
+              );
+            },
+          ),
+        ),
+      );
     }
-    await nextFrame();
-    if (!mounted || !_scrollController.hasClients) return;
-    if (await tryEnsureVisible()) return;
 
-    for (var attempt = 0; attempt < 24; attempt++) {
+    // Monotonic binary search over [low, high] scroll extent converges in O(log H)
+    // even across hundreds of messages with extreme height variance.
+    double low = 0.0;
+    double high = _scrollController.position.maxScrollExtent;
+    double nextOffset = high * (idx / (total - 1)).clamp(0.0, 1.0);
+
+    for (var attempt = 0; attempt < 36; attempt++) {
       if (!mounted || !_scrollController.hasClients) return;
+      final pos = _scrollController.position;
+      final clamped = nextOffset.clamp(0.0, pos.maxScrollExtent);
+
+      _programmaticScrollDepth++;
+      try {
+        _scrollController.jumpTo(clamped);
+      } finally {
+        _programmaticScrollDepth = (_programmaticScrollDepth - 1).clamp(0, 99);
+      }
+      await nextFrame();
+      if (!mounted || !_scrollController.hasClients) return;
+      if (await tryEnsureVisible()) return;
+
       final currentMessages = ref.read(chatControllerProvider).messages;
       final targetIdx = currentMessages.indexWhere((m) => m.id == messageId);
       if (targetIdx < 0) return;
@@ -195,22 +227,39 @@ class _ChatPageState extends ConsumerState<ChatPage> with WidgetsBindingObserver
         break;
       }
 
-      final pos = _scrollController.position;
-      final step = (pos.viewportDimension * 0.85).clamp(120.0, 900.0);
-      final nextOffset = targetIdx > maxBuilt
-          ? (pos.pixels + step).clamp(0.0, pos.maxScrollExtent)
-          : (pos.pixels - step).clamp(0.0, pos.maxScrollExtent);
-      if ((nextOffset - pos.pixels).abs() < 1.0) break;
-
-      _programmaticScrollDepth++;
-      try {
-        _scrollController.jumpTo(nextOffset);
-      } finally {
-        _programmaticScrollDepth = (_programmaticScrollDepth - 1).clamp(0, 99);
+      final updated = _scrollController.position;
+      final step = (updated.viewportDimension * 0.65).clamp(120.0, 720.0);
+      if (targetIdx > maxBuilt) {
+        low = updated.pixels;
+        if (updated.maxScrollExtent > high) high = updated.maxScrollExtent;
+        if (high - low <= step * 0.6) {
+          nextOffset = (updated.pixels + step).clamp(0.0, updated.maxScrollExtent);
+          high = updated.maxScrollExtent;
+        } else {
+          nextOffset = (low + high) / 2;
+        }
+        if ((nextOffset - updated.pixels).abs() < 1.0 && updated.pixels >= updated.maxScrollExtent - 1.0) {
+          break;
+        }
+      } else {
+        high = updated.pixels;
+        if (high - low <= step * 0.6) {
+          nextOffset = (updated.pixels - step).clamp(0.0, updated.maxScrollExtent);
+          low = 0.0;
+        } else {
+          nextOffset = (low + high) / 2;
+        }
+        if ((nextOffset - updated.pixels).abs() < 1.0 && updated.pixels <= 1.0) {
+          break;
+        }
       }
-      await nextFrame();
-      if (!mounted) return;
-      if (await tryEnsureVisible()) return;
+    }
+
+    if (!mounted) return;
+    final targetMsg =
+        ref.read(chatControllerProvider).messages.where((m) => m.id == messageId).firstOrNull;
+    if (targetMsg != null && _messageKeys[messageId]?.currentContext == null) {
+      showFallback(targetMsg);
     }
   }
 

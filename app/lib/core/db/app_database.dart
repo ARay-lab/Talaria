@@ -86,6 +86,23 @@ class AppDatabase extends _$AppDatabase {
     });
   }
 
+  Future<void> deleteCachedMessages(Iterable<int> ids) async {
+    final list = ids.where((id) => id > 0).toList();
+    if (list.isEmpty) return;
+    await (delete(cachedMessages)..where((t) => t.id.isIn(list))).go();
+  }
+
+  Future<Set<int>> readCancelledQueuedTurns() async {
+    final decoded = _decodeJson(await getMeta('cancelled_queued_turns') ?? '[]', const []);
+    if (decoded is! List) return <int>{};
+    return decoded.whereType<num>().map((e) => e.toInt()).where((id) => id > 0).toSet();
+  }
+
+  Future<void> cacheCancelledQueuedTurns(Set<int> ids) async {
+    final sorted = ids.where((id) => id > 0).toList()..sort();
+    await setMeta('cancelled_queued_turns', _jsonEncode(sorted));
+  }
+
   Future<List<Message>> readCachedMessages({int limit = 300}) async {
     final query = select(cachedMessages)..orderBy([(t) => OrderingTerm.desc(t.id)])..limit(limit);
     final rows = await query.get();

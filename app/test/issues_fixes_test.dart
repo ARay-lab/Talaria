@@ -9,6 +9,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:talaria/app.dart';
 import 'package:talaria/core/api_client.dart';
 import 'package:talaria/core/config.dart';
+import 'package:talaria/core/db/app_database.dart';
 import 'package:talaria/core/models.dart';
 import 'package:talaria/core/providers.dart';
 import 'package:talaria/core/theme.dart';
@@ -726,6 +727,269 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump(const Duration(seconds: 12));
   });
+
+  test('PR Review P2-1: in-flight refresh preserves newly accepted active and queued turns', () async {
+    SharedPreferences.setMockInitialValues({
+      'talaria.server_url': 'http://fake.test',
+      'talaria.token': 'tok',
+    });
+    final prefs = await SharedPreferences.getInstance();
+    final api = _ControlledRefreshApi()..turns = true;
+    addTearDown(api.close);
+    final container = ProviderContainer(
+      overrides: [
+        sharedPreferencesProvider.overrideWithValue(prefs),
+        apiProvider.overrideWithValue(api),
+        cacheEnabledProvider.overrideWithValue(false),
+        databaseProvider.overrideWithValue(null),
+      ],
+    );
+    addTearDown(container.dispose);
+    final chat = container.read(chatControllerProvider.notifier);
+
+    // Case A: New active turn arrives while refresh() is in flight with stale pending=[].
+    final gateA = Completer<List<Message>>();
+    api.nextRefreshGate = gateA;
+    api.nextPending = const [];
+    final refreshA = chat.refresh();
+
+    // Send a new turn before the earlier refresh snapshot returns.
+    final sentOk = await chat.sendMessage(text: 'in-flight active');
+    expect(sentOk, isTrue);
+    final activeId = container.read(chatControllerProvider).turns.single;
+    expect(container.read(chatControllerProvider).streaming, isTrue);
+
+    // Now the stale refresh snapshot completes without activeId.
+    gateA.complete(const [
+      Message(id: 1, segmentId: 1, role: 'assistant', contentMd: 'older', sourceType: 'agent'),
+    ]);
+    await refreshA;
+
+    // Active turn must NOT be ended or unsubscribed.
+    expect(container.read(chatControllerProvider).turns, [activeId]);
+    expect(container.read(chatControllerProvider).streaming, isTrue);
+    api.controllers[activeId]!.add(const SseFrame('message.delta', {'delta': 'live-chunk', 'seq': 1}));
+    await Future<void>.delayed(Duration.zero);
+    expect(container.read(chatControllerProvider).streamingText, 'live-chunk');
+
+    // Case B: New queued turn arrives while another refresh() is in flight with stale pending=[activeId].
+    final gateB = Completer<List<Message>>();
+    api.nextRefreshGate = gateB;
+    api.nextPending = [
+      {'turn_id': activeId, 'status': 'running'},
+    ];
+    final refreshB = chat.refresh();
+
+    final queuedOk = await chat.sendMessage(text: 'in-flight queued');
+    expect(queuedOk, isTrue);
+    final turnsBeforeB = container.read(chatControllerProvider).turns;
+    expect(turnsBeforeB.length, 2);
+    final queuedId = turnsBeforeB.last;
+    expect(container.read(chatControllerProvider).queuedMessages[queuedId]?.contentMd, 'in-flight queued');
+
+    gateB.complete(const [
+      Message(id: 1, segmentId: 1, role: 'assistant', contentMd: 'older', sourceType: 'agent'),
+    ]);
+    await refreshB;
+
+    // Queued turn must survive refresh and promote cleanly once activeId completes.
+    expect(container.read(chatControllerProvider).turns, [activeId, queuedId]);
+    expect(container.read(chatControllerProvider).queuedMessages[queuedId]?.contentMd, 'in-flight queued');
+    expect(container.read(chatControllerProvider).messages.any((m) => m.id == queuedId), isFalse);
+
+    chat.applyRealtimeEvent({
+      'type': 'chat.message',
+      'payload': {
+        'turn_id': activeId,
+        'status': 'completed',
+        'message': {
+          'id': activeId + 50,
+          'segment_id': 1,
+          'role': 'assistant',
+          'content_md': 'active-done',
+          'source_type': 'agent',
+        },
+      },
+    });
+    expect(container.read(chatControllerProvider).turns, [queuedId]);
+    expect(container.read(chatControllerProvider).messages.any((m) => m.id == queuedId), isTrue);
+  });
+
+  test('PR Review P2-2: cancelled queued turns stay hidden across refresh and cold start while stopped running turns stay visible',
+      () async {
+    SharedPreferences.setMockInitialValues({
+      'talaria.server_url': 'http://fake.test',
+      'talaria.token': 'tok',
+    });
+    final prefs = await SharedPreferences.getInstance();
+    final db = _FakeMemoryDatabase();
+
+    const normalUser = Message(id: 10, segmentId: 1, role: 'user', contentMd: 'normal', sourceType: 'user');
+    const normalReply = Message(
+      id: 11,
+      segmentId: 1,
+      role: 'assistant',
+      contentMd: 'normal reply',
+      sourceType: 'agent',
+      replyToTurnId: 10,
+    );
+    const stoppedRunningUser = Message(
+      id: 20,
+      segmentId: 1,
+      role: 'user',
+      contentMd: 'running then stopped',
+      sourceType: 'user',
+    );
+    const stoppedRunningReply = Message(
+      id: 21,
+      segmentId: 1,
+      role: 'assistant',
+      contentMd: 'partial\n\n已停止生成。',
+      sourceType: 'stopped',
+      replyToTurnId: 20,
+    );
+    const cancelledQueuedUser = Message(
+      id: 30,
+      segmentId: 1,
+      role: 'user',
+      contentMd: 'cancelled before start',
+      sourceType: 'user',
+    );
+    const cancelledQueuedReply = Message(
+      id: 31,
+      segmentId: 1,
+      role: 'assistant',
+      contentMd: '已停止生成。',
+      sourceType: 'cancelled_queued',
+      replyToTurnId: 30,
+    );
+
+    final api = _ControlledRefreshApi()
+      ..turns = true
+      ..nextMessages = const [
+        normalUser,
+        normalReply,
+        stoppedRunningUser,
+        stoppedRunningReply,
+        cancelledQueuedUser,
+        cancelledQueuedReply,
+      ]
+      ..nextCancelledQueued = {30};
+    addTearDown(api.close);
+
+    // 1. Refresh hides cancelled-queued pair (30, 31) and keeps stopped-running pair (20, 21).
+    final c1 = ProviderContainer(
+      overrides: [
+        sharedPreferencesProvider.overrideWithValue(prefs),
+        apiProvider.overrideWithValue(api),
+        cacheEnabledProvider.overrideWithValue(true),
+        databaseProvider.overrideWithValue(db),
+      ],
+    );
+    addTearDown(c1.dispose);
+    await c1.read(chatControllerProvider.notifier).refresh();
+    await Future<void>.delayed(Duration.zero);
+
+    final idsAfterRefresh = c1.read(chatControllerProvider).messages.map((m) => m.id).toList();
+    expect(idsAfterRefresh, [10, 11, 20, 21]);
+    expect(db.storedMessages.keys, isNot(contains(30)));
+    expect(db.storedMessages.keys, isNot(contains(31)));
+    expect(db.storedCancelledQueued, contains(30));
+
+    // 2. Cold start from cache (even if stale cache still had 30/31) hides them before network finishes.
+    db.storedMessages[30] = cancelledQueuedUser;
+    db.storedMessages[31] = cancelledQueuedReply;
+    final coldGate = Completer<List<Message>>();
+    api.nextRefreshGate = coldGate;
+    final c2 = ProviderContainer(
+      overrides: [
+        sharedPreferencesProvider.overrideWithValue(prefs),
+        apiProvider.overrideWithValue(api),
+        cacheEnabledProvider.overrideWithValue(true),
+        databaseProvider.overrideWithValue(db),
+      ],
+    );
+    addTearDown(c2.dispose);
+    final initFuture = c2.read(chatControllerProvider.notifier).initialize();
+    await Future<void>.delayed(Duration.zero);
+
+    // Before HTTP returns, cached cold-start view already hides 30 & 31 and shows 20 & 21.
+    expect(c2.read(chatControllerProvider).messages.map((m) => m.id).toList(), [10, 11, 20, 21]);
+
+    coldGate.complete(api.nextMessages);
+    await initFuture;
+    expect(c2.read(chatControllerProvider).messages.map((m) => m.id).toList(), [10, 11, 20, 21]);
+  });
+
+  testWidgets('PR Review P2-3: focusing target message in 300-message skewed-height history brings it into viewport',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({
+      'talaria.server_url': 'http://fake.test',
+      'talaria.token': 'tok',
+    });
+    final prefs = await SharedPreferences.getInstance();
+    final container = ProviderContainer(
+      overrides: [sharedPreferencesProvider.overrideWithValue(prefs)],
+    );
+    addTearDown(container.dispose);
+
+    // 300 messages with extreme skew: first 150 are very tall, last 150 are 1-line short.
+    final messages = List<Message>.generate(300, (i) {
+      final id = i + 1;
+      final body = i < 150
+          ? List.filled(10, '第 $id 条超长历史回复段落，用于拉大与短消息之间的像素高度差。').join('\n\n')
+          : '短消息条目 #$id';
+      return Message(
+        id: id,
+        segmentId: 1,
+        role: i.isEven ? 'user' : 'assistant',
+        contentMd: body,
+        sourceType: i.isEven ? 'user' : 'agent',
+      );
+    });
+    final chat = container.read(chatControllerProvider.notifier);
+    chat.state = chat.state.copyWith(messages: messages);
+
+    await tester.binding.setSurfaceSize(const Size(390, 700));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          theme: TalariaTheme.light(),
+          home: const Scaffold(body: ChatPage()),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final listFinder = find.byType(ListView);
+    final controller = tester.widget<ListView>(listFinder).controller!;
+    controller.jumpTo(controller.position.maxScrollExtent);
+    await tester.pumpAndSettle();
+
+    final viewportRect = tester.getRect(listFinder);
+
+    // Worst-case boundary target #155 (just after 150 huge messages).
+    container.read(focusMessageProvider.notifier).focus(155);
+    await tester.pumpAndSettle();
+    final target155 = find.text('短消息条目 #155', findRichText: true);
+    expect(target155, findsOneWidget);
+    final rect155 = tester.getRect(target155);
+    expect(rect155.bottom, greaterThan(viewportRect.top));
+    expect(rect155.top, lessThan(viewportRect.bottom));
+
+    // Also focus message #12 near the very top inside the huge-message region.
+    container.read(focusMessageProvider.notifier).focus(12);
+    await tester.pumpAndSettle();
+    final target12 = find.textContaining('第 12 条超长历史回复段落', findRichText: true).first;
+    final rect12 = tester.getRect(target12);
+    expect(rect12.bottom, greaterThan(viewportRect.top));
+    expect(rect12.top, lessThan(viewportRect.bottom));
+
+    await tester.pump(const Duration(seconds: 3));
+  });
 }
 
 class _FeedFilterTestApi extends _IssueTestApi {
@@ -736,4 +1000,64 @@ class _FeedFilterTestApi extends _IssueTestApi {
         ],
         unreadCount: 1,
       );
+}
+
+class _ControlledRefreshApi extends _IssueTestApi {
+  _ControlledRefreshApi() : super();
+
+  Completer<List<Message>>? nextRefreshGate;
+  List<Map<String, dynamic>> nextPending = const [];
+  Set<int> nextCancelledQueued = const {};
+  List<Message> nextMessages = const [];
+
+  @override
+  Future<List<Message>> getMessages({int limit = 300}) async {
+    turns = true;
+    atomicInterrupt = true;
+    if (nextRefreshGate != null) {
+      final result = await nextRefreshGate!.future;
+      pending = List<Map<String, dynamic>>.of(nextPending);
+      cancelledQueuedTurns = Set<int>.of(nextCancelledQueued);
+      return result;
+    }
+    pending = List<Map<String, dynamic>>.of(nextPending);
+    cancelledQueuedTurns = Set<int>.of(nextCancelledQueued);
+    return nextMessages;
+  }
+}
+
+class _FakeMemoryDatabase implements AppDatabase {
+  final Map<int, Message> storedMessages = {};
+  Set<int> storedCancelledQueued = {};
+
+  @override
+  Future<void> cacheMessages(List<Message> messages) async {
+    for (final m in messages) {
+      if (m.id > 0) storedMessages[m.id] = m;
+    }
+  }
+
+  @override
+  Future<void> deleteCachedMessages(Iterable<int> ids) async {
+    for (final id in ids) {
+      storedMessages.remove(id);
+    }
+  }
+
+  @override
+  Future<List<Message>> readCachedMessages({int limit = 300}) async {
+    final list = storedMessages.values.toList()..sort((a, b) => a.id.compareTo(b.id));
+    return list;
+  }
+
+  @override
+  Future<Set<int>> readCancelledQueuedTurns() async => Set<int>.of(storedCancelledQueued);
+
+  @override
+  Future<void> cacheCancelledQueuedTurns(Set<int> ids) async {
+    storedCancelledQueued = Set<int>.of(ids);
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }

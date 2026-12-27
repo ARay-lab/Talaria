@@ -251,6 +251,21 @@ class ChatController extends Notifier<ChatState> {
 
   void clearError() => state = state.copyWith(clearError: true);
 
+  List<Message> _filterHiddenMessages(List<Message> input, Set<int> hiddenTurnIds) {
+    final hidden = <int>{...hiddenTurnIds};
+    for (final m in input) {
+      if (m.sourceType == 'cancelled_queued' && m.replyToTurnId != null) {
+        hidden.add(m.replyToTurnId!);
+      }
+    }
+    return input.where((m) {
+      if (m.sourceType == 'cancelled_queued') return false;
+      if (hidden.contains(m.id)) return false;
+      if (m.replyToTurnId != null && hidden.contains(m.replyToTurnId)) return false;
+      return true;
+    }).toList();
+  }
+
   Future<void> initialize() async {
     if (_initialized) return;
     if (!ref.read(configProvider).isConfigured) return;
@@ -260,9 +275,14 @@ class ChatController extends Notifier<ChatState> {
       final db = _db();
       if (db != null) {
         try {
+          final cachedCancelled = await db.readCancelledQueuedTurns();
           final cached = await db.readCachedMessages();
-          if (_current(gen) && cached.isNotEmpty && state.messages.isEmpty) {
-            state = state.copyWith(messages: _sorted(cached));
+          if (_current(gen)) {
+            _cancelledQueued.addAll(cachedCancelled);
+            final visible = _filterHiddenMessages(cached, _cancelledQueued);
+            if (visible.isNotEmpty && state.messages.isEmpty) {
+              state = state.copyWith(messages: _sorted(visible));
+            }
           }
         } catch (_) {}
       }
@@ -280,32 +300,63 @@ class ChatController extends Notifier<ChatState> {
   Future<void> _load(int gen) async {
     final api = _api();
     if (api == null) return;
+    final turnsBeforeLoad = state.turns.toSet();
     state = state.copyWith(loading: state.messages.isEmpty);
     try {
       final messages = await api.getMessages();
       if (!_current(gen)) return;
+
+      for (final id in api.cancelledQueuedTurns) {
+        _cancelledQueued.add(id);
+      }
+      for (final m in messages) {
+        if (m.sourceType == 'cancelled_queued' && m.replyToTurnId != null) {
+          _cancelledQueued.add(m.replyToTurnId!);
+        }
+      }
+
+      final hiddenMessageIds = <int>{
+        ..._cancelledQueued,
+        for (final m in messages)
+          if (m.sourceType == 'cancelled_queued' ||
+              _cancelledQueued.contains(m.id) ||
+              (m.replyToTurnId != null && _cancelledQueued.contains(m.replyToTurnId)))
+            m.id,
+      };
+
       final pendingIds = [
         for (final t in api.pending)
-          if (t['turn_id'] is int) t['turn_id'] as int,
+          if (t['turn_id'] is int && !_ended.contains(t['turn_id'])) t['turn_id'] as int,
       ]..sort();
       final pendingSet = pendingIds.toSet();
-      final queuedIds = pendingIds.length > 1 ? pendingIds.skip(1).toSet() : const <int>{};
       final previousActive = state.turns.firstOrNull;
-      final staleTurns = state.turns.where((t) => !pendingSet.contains(t)).toList();
+      // Only reconcile turns that were already tracked before this HTTP snapshot started.
+      // Turns accepted while the refresh was in flight must be preserved.
+      final staleTurns = state.turns
+          .where((t) => turnsBeforeLoad.contains(t) && !pendingSet.contains(t))
+          .toList();
       for (final stale in staleTurns) {
         _ended.add(stale);
       }
-      final reconciledTurns = state.turns.where(pendingSet.contains).toList();
+      final staleSet = staleTurns.toSet();
+      final reconciledTurns = state.turns.where((t) => !staleSet.contains(t)).toList();
+      final liveTurns = {...reconciledTurns, ...pendingIds}.toList()..sort();
+      final liveQueuedIds = liveTurns.length > 1 ? liveTurns.skip(1).toSet() : const <int>{};
+
+      final visibleExisting = _filterHiddenMessages(state.messages, _cancelledQueued);
+      final visibleFetched = _filterHiddenMessages(messages, _cancelledQueued);
       final merged = {
-        for (final m in [...state.messages, ...messages]) m.id: m,
+        for (final m in [...visibleExisting, ...visibleFetched]) m.id: m,
       };
       final nextQueued = <int, Message>{};
-      for (final qid in queuedIds) {
+      for (final qid in liveQueuedIds) {
         final msg = merged.remove(qid) ?? state.queuedMessages[qid];
         if (msg != null) nextQueued[qid] = msg;
       }
+
+      final visibleMessages = _sorted(merged.values.toList());
       state = state.copyWith(
-        messages: _sorted(merged.values.toList()),
+        messages: visibleMessages,
         queuedMessages: nextQueued,
         turns: reconciledTurns,
         streaming: reconciledTurns.isNotEmpty && state.streaming,
@@ -320,18 +371,33 @@ class ChatController extends Notifier<ChatState> {
       if (previousActive != null && previousActive != state.turns.firstOrNull) {
         _subscribe();
       }
-      unawaited(_cacheMessages(messages));
+      final cacheable = visibleFetched.where((m) => !liveQueuedIds.contains(m.id)).toList();
+      unawaited(_cacheMessages(cacheable, pruneIds: hiddenMessageIds));
     } catch (e) {
       if (_current(gen)) state = state.copyWith(loading: false, error: '加载消息失败：$e');
     }
   }
 
-  Future<void> _cacheMessages(List<Message> messages) async {
+  Future<void> _cacheMessages(List<Message> messages, {Set<int> pruneIds = const {}}) async {
     if (!ref.read(cacheEnabledProvider)) return;
     final db = _db();
     if (db == null) return;
     try {
       await db.cacheMessages(messages);
+      if (pruneIds.isNotEmpty) {
+        await db.deleteCachedMessages(pruneIds);
+      }
+      await db.cacheCancelledQueuedTurns(_cancelledQueued);
+    } catch (_) {}
+  }
+
+  Future<void> _persistCancelledQueued(int turnId, {int? resultId}) async {
+    if (!ref.read(cacheEnabledProvider)) return;
+    final db = _db();
+    if (db == null) return;
+    try {
+      await db.deleteCachedMessages([turnId, if (resultId != null) resultId]);
+      await db.cacheCancelledQueuedTurns(_cancelledQueued);
     } catch (_) {}
   }
 
@@ -454,9 +520,15 @@ class ChatController extends Notifier<ChatState> {
     }
 
     if (isTerminal) {
-      final cancelledWhileQueued = status == 'cancelled' && wasQueued;
+      final explicitQueuedCancel = data['cancelled_queued'] == true ||
+          incomingMessage?.sourceType == 'cancelled_queued' ||
+          incomingResult?.sourceType == 'cancelled_queued';
+      final cancelledWhileQueued = status == 'cancelled' && (wasQueued || explicitQueuedCancel);
       if (cancelledWhileQueued) {
         _cancelledQueued.add(turnId);
+        final resultId = incomingResult?.id ??
+            (incomingMessage != null && !incomingMessage.isUser ? incomingMessage.id : null);
+        unawaited(_persistCancelledQueued(turnId, resultId: resultId));
       } else {
         if (incomingMessage != null) addIncomingMessage(incomingMessage);
         if (incomingResult != null) addIncomingMessage(incomingResult);
