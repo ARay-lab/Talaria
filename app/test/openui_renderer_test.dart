@@ -46,18 +46,25 @@ root = Card([Title("HomeLab"), Metric("CPU", "38%", "正常"), LinkCard("监控�
     expect(tester.widget<FilledButton>(find.ancestor(of: find.text('重启服务'), matching: find.byType(FilledButton))).onPressed, isNull);
   });
 
-  testWidgets('single choice list emits selection immediately', (tester) async {
-    const dsl = 'root = Card([Title("选择"), ChoiceList("decision", [Choice("now", "立即重启"), Choice("later", "稍后提醒")], multi: false)])';
+  testWidgets('single choice list waits for submit', (tester) async {
+    const dsl =
+        'root = Card([Title("选择"), ChoiceList("decision", [Choice("now", "立即重启"), Choice("later", "稍后提醒")], multi: false)])';
     final calls = <(String, Map<String, dynamic>)>[];
     await tester.pumpWidget(harness(dsl, (id, payload) async {
       calls.add((id, payload));
     }));
     await tester.tap(find.text('立即重启'));
     await tester.pumpAndSettle();
+    expect(calls, isEmpty);
+    await tester.tap(find.text('提交'));
+    await tester.pumpAndSettle();
     expect(calls.length, 1);
-    expect(calls.first.$1, 'choice:decision');
-    expect(calls.first.$2['values'], ['now']);
-    expect(tester.widget<FilterChip>(find.ancestor(of: find.text('立即重启'), matching: find.byType(FilterChip))).selected, isTrue);
+    expect(calls.first.$1, 'submit');
+    expect(calls.first.$2['choices']['decision'], ['now']);
+    expect(
+      tester.widget<FilterChip>(find.ancestor(of: find.text('立即重启'), matching: find.byType(FilterChip))).selected,
+      isTrue,
+    );
   });
 
   testWidgets('multi choice list toggles choices', (tester) async {
@@ -70,11 +77,13 @@ root = Card([Title("HomeLab"), Metric("CPU", "38%", "正常"), LinkCard("监控�
     await tester.pumpAndSettle();
     await tester.tap(find.ancestor(of: find.text('B'), matching: find.byType(FilterChip)));
     await tester.pumpAndSettle();
-    expect(calls.last.$1, 'choice:tags');
-    expect(calls.last.$2['values'], ['a', 'b']);
+    expect(calls, isEmpty);
     await tester.tap(find.ancestor(of: find.text('A'), matching: find.byType(FilterChip)));
     await tester.pumpAndSettle();
-    expect(calls.last.$2['values'], ['b']);
+    expect(calls, isEmpty);
+    await tester.tap(find.text('提交'));
+    await tester.pumpAndSettle();
+    expect(calls.single.$2['choices']['tags'], ['b']);
   });
 
   testWidgets('quick form collects typed values and submits', (tester) async {
@@ -97,5 +106,28 @@ root = Card([Title("HomeLab"), Metric("CPU", "38%", "正常"), LinkCard("监控�
 
     await tester.pumpWidget(harness('api = Card([Title("x")])', (_, __) async {}));
     expect(find.text('OpenUI 卡片暂时没有可渲染内容'), findsOneWidget);
+  });
+
+  testWidgets('combined action submits all selected fields once', (tester) async {
+    const dsl =
+        'root = Card([ChoiceList("main",[Choice("rice","米饭")]),ChoiceList("side",[Choice("egg","鸡蛋")],multi:true),ActionButtons([Action("submit_all","提交")])])';
+    final calls = <Map<String, dynamic>>[];
+    await tester.pumpWidget(
+      harness(dsl, (action, body) async {
+        calls.add(body);
+      }),
+    );
+    for (final value in ['米饭', '鸡蛋']) {
+      await tester.tap(find.text(value));
+      await tester.pump();
+    }
+    expect(calls, isEmpty);
+    await tester.tap(find.text('提交'));
+    await tester.pumpAndSettle();
+    expect(calls.single['choices'], {
+      'main': ['rice'],
+      'side': ['egg'],
+    });
+    expect(find.text('已提交'), findsOneWidget);
   });
 }

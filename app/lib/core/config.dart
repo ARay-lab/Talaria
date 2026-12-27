@@ -102,5 +102,22 @@ class ConfigNotifier extends Notifier<AppConfig> {
   }
 }
 
-final configProvider =
-    NotifierProvider<ConfigNotifier, AppConfig>(ConfigNotifier.new);
+final configProvider = NotifierProvider<ConfigNotifier, AppConfig>(ConfigNotifier.new);
+
+class DisplayPrefs extends Notifier<Map<String, String>> {
+  @override
+  Map<String, String> build() {
+    final prefs = ref.watch(sharedPreferencesProvider);
+    return {
+      for (final entry in const {'tools': '显示', 'font': '标准', 'interrupt': '排队', 'notify': '仅后台'}.entries)
+        entry.key: prefs.getString('talaria.' + entry.key) ?? entry.value,
+    };
+  }
+
+  Future<void> set(String key, String value) async {
+    state = {...state, key: value};
+    await ref.read(sharedPreferencesProvider).setString('talaria.$key', value);
+  }
+}
+
+final displayPrefs = NotifierProvider<DisplayPrefs, Map<String, String>>(DisplayPrefs.new);

@@ -4,11 +4,12 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../core/config.dart';
-import '../core/models.dart' show Message, ProfileInfo;
+import '../core/models.dart' show Message, ProfileInfo, AttachmentInfo;
 import '../core/native_bridge.dart';
 import '../core/providers.dart';
 import '../core/realtime.dart';
 import 'chat/chat_page.dart';
+import 'chat/message_bubble.dart';
 import 'feed/feed_page.dart' as feed_page;
 import 'settings/settings_page.dart';
 import 'share/share_intake_sheet.dart';
@@ -30,15 +31,17 @@ class _HomeShellState extends ConsumerState<HomeShell> {
   @override
   void initState() {
     super.initState();
-    NativeBridge.setShareHandler(_handleNativeShare);
+    NativeBridge.setShareHandler(_handleNativeShare, onNotification: _notification);
+    unawaited(NativeBridge.setNotificationMode(ref.read(displayPrefs)['notify']));
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       if (!mounted) return;
-      _connectRealtime(ref.read(configProvider));
       final chat = ref.read(chatControllerProvider.notifier);
       final feed = ref.read(feedControllerProvider.notifier);
       await Future.wait([chat.initialize(), feed.initialize()]);
       if (!mounted) return;
+      _connectRealtime(ref.read(configProvider));
       await _checkPendingShare();
+      if (mounted) await _notification();
     });
   }
 
@@ -64,17 +67,20 @@ class _HomeShellState extends ConsumerState<HomeShell> {
   void _connectRealtime(AppConfig config) {
     _disposeRealtime();
     final profile = ref.read(profileProvider).value;
-    unawaited(NativeBridge.syncConfig(
-      config,
-      assistantName: config.assistantNameOverride.trim().isNotEmpty
-          ? config.assistantNameOverride.trim()
-          : profile?.assistantName,
-    ));
+    unawaited(
+      NativeBridge.syncConfig(
+        config,
+        initialCursor: ref.read(apiProvider)?.cursor,
+        assistantName: config.assistantNameOverride.trim().isNotEmpty
+            ? config.assistantNameOverride.trim()
+            : profile?.assistantName,
+      ),
+    );
     if (!config.isConfigured) {
       ref.read(chatControllerProvider.notifier).setOnline(false);
       return;
     }
-    final realtime = TalariaRealtime(config);
+    final realtime = TalariaRealtime(config, since: ref.read(apiProvider)?.cursor ?? 0);
     _realtime = realtime;
     _eventSub = realtime.events.listen(_onRealtimeEvent);
     _statusSub = realtime.status.listen((online) {
@@ -88,13 +94,8 @@ class _HomeShellState extends ConsumerState<HomeShell> {
     final type = '${envelope['type'] ?? ''}';
     if (type.startsWith('chat.')) {
       ref.read(chatControllerProvider.notifier).applyRealtimeEvent(envelope);
-      if (type == 'chat.error' || type == 'chat.stopped' || type == 'chat.divider') {
-        unawaited(ref.read(chatControllerProvider.notifier).refresh());
-      }
     } else if (type.startsWith('feed.')) {
       unawaited(ref.read(feedControllerProvider.notifier).refresh());
-    } else if (type == 'interaction.created') {
-      // Card selection state is optimistic locally; nothing else to refresh.
     } else if (type == 'profile.updated') {
       ref.invalidate(profileProvider);
     }
@@ -130,11 +131,9 @@ class _HomeShellState extends ConsumerState<HomeShell> {
       if (!mounted || result == null) return;
       if (result == 'chat') {
         setState(() => _index = 0);
-        final chat = ref.read(chatControllerProvider.notifier);
-        unawaited(chat.refresh());
-        Future<void>.delayed(const Duration(milliseconds: 900), () {
-          if (mounted) unawaited(chat.refresh());
-        });
+        if (!ref.read(chatControllerProvider).supportsTurns) {
+          unawaited(ref.read(chatControllerProvider.notifier).refresh());
+        }
       } else if (result == 'feed') {
         setState(() => _index = 1);
         unawaited(ref.read(feedControllerProvider.notifier).refresh());
@@ -144,6 +143,102 @@ class _HomeShellState extends ConsumerState<HomeShell> {
     } finally {
       _openingShare = false;
     }
+  }
+
+  Future<void> _notification() async {
+    final target = await NativeBridge.takeNotification();
+    if (!mounted || target == null) return;
+    final feed = target['feed'] == true;
+    final id = target['id'];
+    setState(() => _index = feed ? 1 : 0);
+    final api = ref.read(apiProvider);
+    Message? message;
+    try {
+      if (feed) {
+        await ref.read(feedControllerProvider.notifier).refresh();
+      } else if (id is int) {
+        message = await ref.read(chatControllerProvider.notifier).notificationMessage(id);
+      }
+    } catch (_) {
+      if (mounted && identical(api, ref.read(apiProvider))) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('无法打开通知内容，请检查连接或消息是否仍存在')));
+      }
+      return;
+    }
+    if (!mounted || !identical(api, ref.read(apiProvider))) return;
+    final item = ref.read(feedControllerProvider).items.where((m) => m.id == id).firstOrNull;
+    if (feed ? item == null : message == null) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('这条通知对应的内容已不可用')));
+      return;
+    }
+    await showModalBottomSheet<void>(
+      context: context,
+      useSafeArea: true,
+      isScrollControlled: true,
+      builder: (_) => SafeArea(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(16),
+          child: feed
+              ? feed_page.FeedCard(
+                  item: item!,
+                  onTalk: () {
+                    Navigator.pop(context);
+                    ref.read(chatControllerProvider.notifier).toggleQuoteFromFeed(item);
+                    setState(() => _index = 0);
+                  },
+                )
+              : MessageBubble(message: message!),
+        ),
+      ),
+    );
+  }
+
+  void _openInbox() {
+    final api = ref.read(apiProvider);
+    Navigator.pop(context);
+    if (api == null) return;
+    final data = api.inbox();
+    showModalBottomSheet<void>(
+      context: context,
+      useSafeArea: true,
+      showDragHandle: true,
+      builder: (_) => FutureBuilder(
+        future: data,
+        builder: (context, snapshot) {
+          if (snapshot.hasError) return const Center(child: Text('无法读取收件箱，请检查服务端版本与连接'));
+          if (!snapshot.hasData) return const Center(child: CircularProgressIndicator());
+          final rows = (snapshot.data!['entries'] as List).reversed;
+          return ListView(
+            padding: const EdgeInsets.all(16),
+            children: [
+              Text('空间收件箱', style: Theme.of(context).textTheme.titleLarge),
+              if (rows.isEmpty) const Text('还没有分享内容'),
+              for (final row in rows)
+                Card(
+                  child: Padding(
+                    padding: const EdgeInsets.all(12),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        for (final key in ['note', 'text', 'url'])
+                          if ((row[key] ?? '').toString().isNotEmpty) SelectableText(row[key].toString()),
+                        for (final file in row['attachments'] ?? [])
+                          if (file is String) Text('$file · 旧记录缺少附件关联'),
+                        AttachmentList(
+                          attachments: (row['attachments'] as List? ?? [])
+                              .whereType<Map<String, dynamic>>()
+                              .map(AttachmentInfo.fromJson)
+                              .toList(),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+            ],
+          );
+        },
+      ),
+    );
   }
 
   void _openSearch() {
@@ -170,6 +265,9 @@ class _HomeShellState extends ConsumerState<HomeShell> {
 
   @override
   Widget build(BuildContext context) {
+    ref.listen(displayPrefs.select((v) => v['notify']), (_, value) {
+      unawaited(NativeBridge.setNotificationMode(value));
+    });
     final config = ref.watch(configProvider);
     final chat = ref.watch(chatControllerProvider);
     final feed = ref.watch(feedControllerProvider);
@@ -181,8 +279,16 @@ class _HomeShellState extends ConsumerState<HomeShell> {
       final connectionChanged =
           previous.baseUrl != next.baseUrl || previous.token != next.token;
       if (connectionChanged) {
-        _connectRealtime(next);
-        unawaited(ref.read(chatControllerProvider.notifier).resetAndLoad());
+        _disposeRealtime();
+        unawaited(
+          ref.read(chatControllerProvider.notifier).resetAndLoad().then((_) {
+            if (!mounted) return;
+            final current = ref.read(configProvider);
+            if (current.baseUrl == next.baseUrl && current.token == next.token) {
+              _connectRealtime(current);
+            }
+          }),
+        );
         unawaited(ref.read(feedControllerProvider.notifier).resetAndLoad());
       } else {
         unawaited(NativeBridge.syncConfig(
@@ -249,21 +355,32 @@ class _HomeShellState extends ConsumerState<HomeShell> {
               tooltip: '会话操作',
               icon: Icon(Icons.more_horiz_rounded, color: scheme.onSurfaceVariant),
               onSelected: _onChatMenu,
-              itemBuilder: (_) => const [
-                PopupMenuItem(
-                  value: 'compact',
-                  child: Row(children: [Icon(Icons.compress_rounded, size: 19), SizedBox(width: 10), Text('压缩上下文')]),
-                ),
-                PopupMenuItem(
+              itemBuilder: (_) => [
+                if (ref.read(commandsProvider).value?.any((c) => c.name == 'compact') ?? false)
+                  const PopupMenuItem(
+                    value: 'compact',
+                    child: Row(
+                      children: [Icon(Icons.compress_rounded, size: 19), SizedBox(width: 10), Text('压缩上下文')],
+                    ),
+                  ),
+                const PopupMenuItem(
                   value: 'new',
-                  child: Row(children: [Icon(Icons.auto_awesome_motion_rounded, size: 19), SizedBox(width: 10), Text('开启新段落')]),
+                  child: Row(
+                    children: [
+                      Icon(Icons.auto_awesome_motion_rounded, size: 19),
+                      SizedBox(width: 10),
+                      Text('开启新段落'),
+                    ],
+                  ),
                 ),
-                PopupMenuItem(
+                const PopupMenuItem(
                   value: 'search',
-                  child: Row(children: [Icon(Icons.manage_search_rounded, size: 19), SizedBox(width: 10), Text('搜索历史消息')]),
+                  child: Row(
+                    children: [Icon(Icons.manage_search_rounded, size: 19), SizedBox(width: 10), Text('搜索历史消息')],
+                  ),
                 ),
-                PopupMenuDivider(),
-                PopupMenuItem(
+                const PopupMenuDivider(),
+                const PopupMenuItem(
                   value: 'settings',
                   child: Row(children: [Icon(Icons.tune_rounded, size: 19), SizedBox(width: 10), Text('设置')]),
                 ),
@@ -309,7 +426,7 @@ class _HomeShellState extends ConsumerState<HomeShell> {
       ),
       child: SafeArea(
         bottom: false,
-        child: Column(
+        child: ListView(
           children: [
             Padding(
               padding: const EdgeInsets.fromLTRB(22, 20, 20, 14),
@@ -363,13 +480,12 @@ class _HomeShellState extends ConsumerState<HomeShell> {
               subtitle: '长期目标追踪 · Phase 2',
               enabled: false,
             ),
-            const _DrawerItem(
-              icon: Icons.widgets_outlined,
-              label: '我的空间',
-              subtitle: '专属迷你应用 · Phase 3',
-              enabled: false,
+            _DrawerItem(
+              icon: Icons.inbox_outlined,
+              label: '空间收件箱',
+              enabled: config.isConfigured,
+              onTap: _openInbox,
             ),
-            const Spacer(),
             Divider(height: 1, color: scheme.outlineVariant.withValues(alpha: 0.7)),
             _DrawerItem(
               icon: Icons.settings_outlined,
@@ -433,7 +549,13 @@ class _AssistantPill extends StatelessWidget {
     final avatar = config.assistantAvatarOverride.trim().isNotEmpty
         ? config.assistantAvatarOverride.trim()
         : profile?.avatarUrl;
-    final status = chat.streaming ? '思考中…' : (chat.online ? '在线' : '离线');
+    final status = chat.command.isNotEmpty
+        ? '执行 ' + chat.command
+        : chat.activity.isNotEmpty
+        ? chat.activity
+        : chat.streaming
+        ? '思考中…'
+        : (chat.online ? '在线' : '离线');
     final dotColor = chat.streaming
         ? const Color(0xFFD49B2A)
         : chat.online
@@ -473,11 +595,13 @@ class _AssistantPill extends StatelessWidget {
                   children: [
                     Container(width: 6, height: 6, decoration: BoxDecoration(color: dotColor, shape: BoxShape.circle)),
                     const SizedBox(width: 4),
-                    Text(
-                      status,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: textTheme.labelSmall?.copyWith(color: scheme.onSurfaceVariant, height: 1.15),
+                    Flexible(
+                      child: Text(
+                        status,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: textTheme.labelSmall?.copyWith(color: scheme.onSurfaceVariant, height: 1.15),
+                      ),
                     ),
                   ],
                 ),
@@ -641,32 +765,36 @@ class _MessageSearchDialogState extends State<_MessageSearchDialog> {
                       ),
                     )
                   : results.isEmpty
-                      ? Center(
-                          child: Text(
-                            '没有匹配「${_controller.text.trim()}」的消息',
-                            style: Theme.of(context).textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
+                  ? Center(
+                      child: Text(
+                        '没有匹配「${_controller.text.trim()}」的消息',
+                        style: Theme.of(context).textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
+                      ),
+                    )
+                  : ListView.separated(
+                      itemCount: results.length,
+                      separatorBuilder: (_, _) =>
+                          Divider(height: 1, color: scheme.outlineVariant.withValues(alpha: 0.6)),
+                      itemBuilder: (context, index) {
+                        final message = results[index];
+                        final snippet = message.contentMd.replaceAll(RegExp(r'\s+'), ' ').trim();
+                        return ListTile(
+                          dense: true,
+                          contentPadding: const EdgeInsets.symmetric(horizontal: 4),
+                          leading: Icon(
+                            message.isUser ? Icons.person_outline_rounded : Icons.auto_awesome_rounded,
+                            size: 19,
+                            color: scheme.onSurfaceVariant,
                           ),
-                        )
-                      : ListView.separated(
-                          itemCount: results.length,
-                          separatorBuilder: (_, _) => Divider(height: 1, color: scheme.outlineVariant.withValues(alpha: 0.6)),
-                          itemBuilder: (context, index) {
-                            final message = results[index];
-                            final snippet = message.contentMd.replaceAll(RegExp(r'\s+'), ' ').trim();
-                            return ListTile(
-                              dense: true,
-                              contentPadding: const EdgeInsets.symmetric(horizontal: 4),
-                              leading: Icon(
-                                message.isUser ? Icons.person_outline_rounded : Icons.auto_awesome_rounded,
-                                size: 19,
-                                color: scheme.onSurfaceVariant,
-                              ),
-                              title: Text(snippet, maxLines: 2, overflow: TextOverflow.ellipsis),
-                              subtitle: Text(message.isUser ? '你' : 'Hermes', style: Theme.of(context).textTheme.labelSmall),
-                              onTap: () => Navigator.of(context).pop(),
-                            );
-                          },
-                        ),
+                          title: Text(snippet, maxLines: 2, overflow: TextOverflow.ellipsis),
+                          subtitle: Text(
+                            message.isUser ? '你' : 'Hermes',
+                            style: Theme.of(context).textTheme.labelSmall,
+                          ),
+                          onTap: () => Navigator.of(context).pop(),
+                        );
+                      },
+                    ),
             ),
           ],
         ),

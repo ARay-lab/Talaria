@@ -1,10 +1,13 @@
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path_provider/path_provider.dart';
 
 import '../../core/models.dart';
+import '../../core/config.dart';
+import '../../core/api_client.dart';
 import '../../core/providers.dart';
 import '../../openui/parser.dart';
 import '../../openui/renderer.dart';
@@ -128,29 +131,37 @@ class MessageBubble extends ConsumerWidget {
                           ),
                         ),
                       MarkdownView(message.contentMd, baseStyle: Theme.of(context).textTheme.bodyMedium),
-                      if (message.attachments.isNotEmpty) _AttachmentList(attachments: message.attachments),
+                      if (message.attachments.isNotEmpty) AttachmentList(attachments: message.attachments),
                       if (message.openuiDsl != null && message.openuiDsl!.trim().isNotEmpty)
                         Padding(
                           padding: const EdgeInsets.only(top: 10),
                           child: OpenUIRenderer(
+                            submitted: ref.watch(
+                              chatControllerProvider.select(
+                                (s) => s.cards.contains('message-' + message.id.toString()),
+                              ),
+                            ),
                             document: parseOpenUI(message.openuiDsl!),
                             cardId: 'message-${message.id}',
                             messageId: message.id > 0 ? message.id : null,
                             onSubmit: (actionId, payload) async {
                               final api = ref.read(apiProvider);
-                              if (api == null) return;
-                              await api.postInteraction(
-                                cardId: 'message-${message.id}',
-                                actionId: actionId,
-                                payload: payload,
-                                messageId: message.id > 0 ? message.id : null,
+                              if (api == null || !api.turns) throw StateError('请升级服务端');
+                              final chat = ref.read(chatControllerProvider.notifier);
+                              chat.accept(
+                                await api.postInteraction(
+                                  cardId: 'message-${message.id}',
+                                  actionId: actionId,
+                                  payload: payload,
+                                  messageId: message.id > 0 ? message.id : null,
+                                ),
                               );
                             },
                           ),
                         ),
                       if (message.toolTrace.isNotEmpty) ...[
                         const SizedBox(height: 6),
-                        for (final entry in message.toolTrace) ToolCapsule(entry: entry),
+                        _ToolList(message.toolTrace),
                       ],
                     ],
                   ),
@@ -200,7 +211,8 @@ class _UserBubble extends StatelessWidget {
                     message.contentMd,
                     style: Theme.of(context).textTheme.bodyMedium?.copyWith(color: scheme.onPrimary, height: 1.4),
                   ),
-                if (message.attachments.isNotEmpty) _AttachmentList(attachments: message.attachments, onPrimary: true),
+                if (message.attachments.isNotEmpty)
+                  AttachmentList(attachments: message.attachments, onPrimary: true),
               ],
             ),
           ),
@@ -311,7 +323,7 @@ class StreamingBubble extends StatelessWidget {
                         Text('Hermes 正在思考…', style: Theme.of(context).textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant)),
                       ],
                     ),
-                  for (final tool in tools) ToolCapsule(entry: tool),
+                  if (tools.isNotEmpty) _ToolList(tools),
                 ],
               ),
             ),
@@ -368,8 +380,8 @@ class _TypingDotsState extends State<_TypingDots> with SingleTickerProviderState
   }
 }
 
-class _AttachmentList extends ConsumerWidget {
-  const _AttachmentList({required this.attachments, this.onPrimary = false});
+class AttachmentList extends ConsumerWidget {
+  const AttachmentList({super.key, required this.attachments, this.onPrimary = false});
 
   final List<AttachmentInfo> attachments;
   final bool onPrimary;
@@ -394,41 +406,75 @@ class _AttachmentList extends ConsumerWidget {
   }
 }
 
+class _ToolList extends ConsumerWidget {
+  const _ToolList(this.tools);
+  final List<ToolTraceEntry> tools;
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final mode = ref.watch(displayPrefs.select((m) => m['tools']));
+    if (mode == '隐藏') return const SizedBox.shrink();
+    final children = [for (final tool in tools) ToolCapsule(key: ValueKey(tool.id), entry: tool)];
+    if (mode == '折叠') {
+      return ExpansionTile(
+        tilePadding: EdgeInsets.zero,
+        title: Text('调用了 ' + tools.length.toString() + ' 个工具', style: Theme.of(context).textTheme.bodySmall),
+        children: children,
+      );
+    }
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: children);
+  }
+}
+
+final _imageBytes = FutureProvider.autoDispose.family<Uint8List, String>((ref, id) async {
+  final api = ref.watch(apiProvider);
+  if (api == null || !RegExp(r'^[a-zA-Z0-9_-]+$').hasMatch(id)) throw const FormatException('缺少附件编号');
+  return Uint8List.fromList(await api.downloadAttachment(id));
+}, retry: (_, _) => null);
+
 class _AttachmentImage extends ConsumerWidget {
   const _AttachmentImage({required this.attachment, required this.onPrimary});
-
   final AttachmentInfo attachment;
   final bool onPrimary;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final api = ref.watch(apiProvider);
-    final scheme = Theme.of(context).colorScheme;
-    if (api == null) return const SizedBox.shrink();
-    final url = attachment.url.startsWith('http') ? attachment.url : '${api.config.baseUrl}${attachment.url}';
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(12),
-      child: Image.network(
-        url,
-        headers: {'Authorization': 'Bearer ${api.config.token}'},
-        height: 190,
-        width: double.infinity,
-        fit: BoxFit.cover,
-        errorBuilder: (_, _, _) => Container(
-          height: 120,
-          color: onPrimary ? Colors.white.withValues(alpha: 0.16) : scheme.surfaceContainerHighest,
-          alignment: Alignment.center,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(Icons.image_outlined, color: onPrimary ? scheme.onPrimary : scheme.onSurfaceVariant),
-              const SizedBox(height: 4),
-              Text(attachment.filename, style: Theme.of(context).textTheme.labelSmall),
-            ],
-          ),
-        ),
-      ),
+    final source = _imageBytes(attachment.id);
+    Widget failed(String error) => TextButton.icon(
+      style: TextButton.styleFrom(foregroundColor: onPrimary ? Theme.of(context).colorScheme.onPrimary : null),
+      icon: const Icon(Icons.refresh_rounded),
+      label: Text('$error · 点按重试', maxLines: 2, overflow: TextOverflow.ellipsis),
+      onPressed: () => ref.invalidate(source),
     );
+    return ref
+        .watch(source)
+        .when(
+          loading: () => const SizedBox(height: 120, child: Center(child: CircularProgressIndicator())),
+          error: (error, _) => failed(error is TalariaApiException ? error.message : '图片加载失败'),
+          data: (bytes) => InkWell(
+            onTap: () => showDialog<void>(
+              context: context,
+              builder: (context) => Dialog.fullscreen(
+                child: Scaffold(
+                  appBar: AppBar(title: Text(attachment.filename)),
+                  body: Center(
+                    child: InteractiveViewer(maxScale: 6, child: Image.memory(bytes, fit: BoxFit.contain)),
+                  ),
+                ),
+              ),
+            ),
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(12),
+              child: Image.memory(
+                bytes,
+                height: 190,
+                cacheHeight: 570,
+                fit: BoxFit.contain,
+                semanticLabel: attachment.filename,
+                errorBuilder: (_, e, s) => failed('无法解码图片'),
+              ),
+            ),
+          ),
+        );
   }
 }
 
@@ -442,6 +488,8 @@ class _FileAttachmentTile extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final scheme = Theme.of(context).colorScheme;
     final fg = onPrimary ? scheme.onPrimary : scheme.onSurface;
+    final name = attachment.filename.toLowerCase();
+    final textFile = attachment.mimeType.startsWith('text/') || name.endsWith('.md') || name.endsWith('.txt');
     final sizeKb = (attachment.size / 1024).toStringAsFixed(attachment.size < 1024 * 10 ? 1 : 0);
     return Container(
       margin: const EdgeInsets.only(bottom: 4),
@@ -460,8 +508,18 @@ class _FileAttachmentTile extends ConsumerWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisSize: MainAxisSize.min,
               children: [
-                Text(attachment.filename, maxLines: 1, overflow: TextOverflow.ellipsis, style: Theme.of(context).textTheme.labelMedium?.copyWith(color: fg, fontWeight: FontWeight.w600)),
-                Text('$sizeKb KB', style: Theme.of(context).textTheme.labelSmall?.copyWith(color: onPrimary ? scheme.onPrimary.withValues(alpha: 0.75) : scheme.onSurfaceVariant)),
+                Text(
+                  attachment.filename,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: Theme.of(context).textTheme.labelMedium?.copyWith(color: fg, fontWeight: FontWeight.w600),
+                ),
+                Text(
+                  textFile && attachment.size > 65536 ? '$sizeKb KB · 助手仅读取前 64 KiB' : '$sizeKb KB',
+                  style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                    color: onPrimary ? scheme.onPrimary.withValues(alpha: 0.75) : scheme.onSurfaceVariant,
+                  ),
+                ),
               ],
             ),
           ),

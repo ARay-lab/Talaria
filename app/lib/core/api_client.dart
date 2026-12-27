@@ -19,7 +19,7 @@ class TalariaApiException implements Exception {
 
 String _detail(http.Response response) {
   try {
-    final body = jsonDecode(response.body);
+    final body = jsonDecode(utf8.decode(response.bodyBytes));
     if (body is Map && body['detail'] != null) return '${body['detail']}';
   } catch (_) {}
   return response.body.isEmpty
@@ -114,9 +114,58 @@ class TalariaApi {
     await getProfile();
   }
 
+  int? cursor;
+  bool atomicInterrupt = false;
+  bool turns = false;
+  List<Map<String, dynamic>> pending = [];
+  Set<String> submitted = {};
+
+  Future<Map<String, dynamic>> _request(String path, {Map<String, dynamic>? body}) async {
+    final uri = config.endpoint(path);
+    final response =
+        await (body == null
+                ? _client.get(uri, headers: _auth)
+                : _client.post(
+                    uri,
+                    headers: {..._auth, 'Content-Type': 'application/json'},
+                    body: jsonEncode(body),
+                  ))
+            .timeout(const Duration(seconds: 20));
+    return (await _decode(response) as Map).cast<String, dynamic>();
+  }
+
+  Future<Map<String, dynamic>> startTurn(Map<String, dynamic> body) => _request('/api/v1/turns', body: body);
+  Future<Map<String, dynamic>> turn(int id) => _request('/api/v1/turns/$id');
+  Future<Message> getMessage(int id) async =>
+      Message.fromJson(await _request('/api/v1/messages/$id'));
+
+  Future<Map<String, dynamic>> inbox() => _request('/api/v1/spaces/inbox');
+
+  Stream<SseFrame> follow(int id, int seq) async* {
+    final request = http.Request('GET', config.endpoint('/api/v1/turns/$id/stream', {'since': '$seq'}));
+    request.headers.addAll({..._auth, 'Accept': 'text/event-stream'});
+    final response = await _client.send(request).timeout(const Duration(seconds: 15));
+    if (response.statusCode != 200) {
+      await response.stream.drain();
+      throw TalariaApiException('无法恢复回复', statusCode: response.statusCode);
+    }
+    yield* parseSseLines(
+      response.stream.timeout(const Duration(seconds: 40)).transform(utf8.decoder).transform(const LineSplitter()),
+    );
+  }
+
   Future<List<Message>> getMessages({int limit = 300}) async {
-    final response = await _client.get(config.endpoint('/api/v1/messages', {'limit': '$limit'}), headers: _auth);
+    final response = await _client
+        .get(config.endpoint('/api/v1/messages', {'limit': '$limit'}), headers: _auth)
+        .timeout(const Duration(seconds: 15));
     final data = await _decode(response);
+    if (data is Map) {
+      cursor = data['latest_event_id'] as int?;
+      atomicInterrupt = data['atomic_interrupt'] == true;
+      turns = data['turn_protocol'] == 1;
+      pending = (data['pending'] as List? ?? []).cast<Map<String, dynamic>>();
+      submitted = (data['submitted_cards'] as List? ?? []).cast<String>().toSet();
+    }
     final list = (data is Map && data['messages'] is List) ? data['messages'] as List : const [];
     return list.whereType<Map>().map((e) => Message.fromJson(e.cast<String, dynamic>())).toList();
   }
@@ -144,6 +193,10 @@ class TalariaApi {
     yield* parseSseLines(lines);
   }
 
+  Future<void> stopTurn(int id) async {
+    await _request('/api/v1/messages/stop?turn_id=$id', body: {});
+  }
+
   Future<bool> stopMessage() async {
     final response = await _client.post(config.endpoint('/api/v1/messages/stop'), headers: _auth);
     final data = await _decode(response);
@@ -158,20 +211,24 @@ class TalariaApi {
   }
 
   Future<Map<String, dynamic>> executeCommand(String command) async {
-    final response = await _client.post(
-      config.endpoint('/api/v1/commands/exec'),
-      headers: {..._auth, 'Content-Type': 'application/json'},
-      body: jsonEncode({'command': command}),
-    );
+    final response = await _client
+        .post(
+          config.endpoint('/api/v1/commands/exec'),
+          headers: {..._auth, 'Content-Type': 'application/json'},
+          body: jsonEncode({'command': command}),
+        )
+        .timeout(const Duration(seconds: 20));
     final data = await _decode(response);
     return data is Map ? data.cast<String, dynamic>() : <String, dynamic>{};
   }
 
   Future<FeedPage> getFeed({bool includeArchived = false}) async {
-    final response = await _client.get(
-      config.endpoint('/api/v1/feed', {'include_archived': includeArchived ? 'true' : 'false'}),
-      headers: _auth,
-    );
+    final response = await _client
+        .get(
+          config.endpoint('/api/v1/feed', {'include_archived': includeArchived ? 'true' : 'false'}),
+          headers: _auth,
+        )
+        .timeout(const Duration(seconds: 15));
     final data = await _decode(response);
     if (data is! Map) return const FeedPage();
     final items = (data['items'] as List? ?? const [])
@@ -208,6 +265,7 @@ class TalariaApi {
       config.endpoint('/api/v1/interactions'),
       headers: {..._auth, 'Content-Type': 'application/json'},
       body: jsonEncode({
+        if (turns) 'client_request_id': 'card-$cardId',
         'card_id': cardId,
         if (actionId != null) 'action_id': actionId,
         'payload': payload,
@@ -272,31 +330,39 @@ class TalariaApi {
   Future<List<int>> downloadAttachment(String id) async {
     final response = await _client.get(attachmentUri(id), headers: _auth).timeout(const Duration(seconds: 30));
     if (response.statusCode >= 400) {
-      throw TalariaApiException('下载失败', statusCode: response.statusCode);
+      throw TalariaApiException(switch (response.statusCode) {
+        401 => '附件鉴权失败',
+        404 => '附件不存在',
+        _ => '下载失败',
+      }, statusCode: response.statusCode);
     }
     return response.bodyBytes;
   }
 
   Future<Map<String, dynamic>> share({
     required String target,
+    String? requestId,
     String text = '',
     String? url,
     String? note,
     List<String> attachmentIds = const [],
     int? spaceId,
   }) async {
-    final response = await _client.post(
-      config.endpoint('/api/v1/share'),
-      headers: {..._auth, 'Content-Type': 'application/json'},
-      body: jsonEncode({
-        'target': target,
-        'text': text,
-        if (url != null && url.isNotEmpty) 'url': url,
-        if (note != null && note.isNotEmpty) 'note': note,
-        'attachment_ids': attachmentIds,
-        if (spaceId != null) 'space_id': spaceId,
-      }),
-    );
+    final response = await _client
+        .post(
+          config.endpoint('/api/v1/share'),
+          headers: {..._auth, 'Content-Type': 'application/json'},
+          body: jsonEncode({
+            'target': target,
+            if (requestId != null) 'client_request_id': requestId,
+            'text': text,
+            if (url != null && url.isNotEmpty) 'url': url,
+            if (note != null && note.isNotEmpty) 'note': note,
+            'attachment_ids': attachmentIds,
+            if (spaceId != null) 'space_id': spaceId,
+          }),
+        )
+        .timeout(const Duration(seconds: 25));
     final data = await _decode(response);
     return data is Map ? data.cast<String, dynamic>() : <String, dynamic>{};
   }

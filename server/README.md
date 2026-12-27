@@ -37,26 +37,36 @@ Talaria uses the OpenAI-compatible Hermes API:
   - Keepalive comments (`: keepalive`) are skipped by the parser.
 - Headers sent by Talaria:
   - `Authorization: Bearer <HERMES_API_KEY>`
-  - `X-Hermes-Session-Key: <HERMES_SESSION_KEY>` (stable long-term memory scope)
-  - `Idempotency-Key: <user message id>`
-- `DELETE /v1/responses/{id}` best-effort stop.
+  - `X-Hermes-Session-Key` keeps the configured binding on the existing segment. Each `/new` persists an independent binding.
+  - `Idempotency-Key` uses `talaria-<segment_external_id>-<message_id>` so fresh databases or separate Talaria instances do not collide in Hermes's global admission ledger.
 
-### Full slash command pass-through
+### Turn lifecycle
 
-Hermes `api_server` does not expose an HTTP command registry/execute endpoint in
-current upstream versions. Talaria therefore implements:
+Run one Uvicorn worker per SQLite database. The server owns a FIFO of accepted turns.
+Disconnecting a mobile SSE observer leaves the upstream request running. Explicit
+stop closes that turn's upstream stream. Already executed tools cannot be undone.
+Never use DELETE on stored responses to stop generation. In a restart, Talaria
+checks stored response IDs and marks unconfirmed turns failed without resending them.
 
-1. **Discovery**: merges baseline commands, optional `TALARIA_COMMANDS_FILE` manifest
-   and `GET <HERMES_BASE_URL>/api/commands` when a bridge is available.
-2. **Pass-through**: every `/xxx` string is sent unchanged. If
-   `HERMES_COMMAND_BRIDGE_URL` is configured, Talaria POSTs
-   `{"command": "/xxx args", "message_id": "..."}` to `/api/commands/exec`; otherwise
-   it forwards the raw text to Hermes `/v1/responses`.
-3. **Semantic dividers**:
-   - `/new` creates a new context segment/conversation, inserts `── 新对话段落 ──` and keeps history in the single timeline.
-   - `/compact` and `/compress` forward the command, then insert `── 上下文已压缩 ──`.
+Back up SQLite (including WAL via SQLite backup) and attachments before upgrading.
+Upgrade the server first. Tables are added on startup. Keep the existing data directory.
+Wait for the queue to drain before rollback. Native clients detect `turn_protocol: 1`
+in the history response and retain legacy chat support on older servers.
 
-`hermes-skill/commands.example.json` shows the manifest format.
+Images (PNG, JPEG, WebP or GIF) are passed as inline `input_image` parts. UTF-8 text is
+limited to 64 KiB per file. The upload limit also applies to the combined size per turn.
+Other formats are stored for download. The selected model must support vision for images.
+
+### Slash commands
+
+Without a bridge, `/new`, `/status` and `/help` run locally. Other commands return an
+explicit error without calling the model. Send one command per request.
+With `HERMES_COMMAND_BRIDGE_URL` configured, the server reads `GET /api/commands`
+from that bridge and merges the optional `TALARIA_COMMANDS_FILE` manifest and baseline
+suggestions. `POST /api/commands/exec` receives `command`, `message_id`, `session_key`
+and `conversation`. Return `{"reply":"...", "success":true}`. Only an explicit
+successful `/compact` or `/compress` inserts a compression divider. Limit commands
+to 15 seconds and check the upstream outcome before manually retrying a timeout.
 
 ## MCP connection for Hermes
 
@@ -90,7 +100,10 @@ All REST and WS endpoints require Bearer auth. WSS accepts `Authorization` heade
 | `GET /api/v1/events?since=` | Event log catch-up |
 | `WS /api/v1/ws?since=` | Replay + live event envelopes; client ping `{"type":"ping"}` → `{"type":"pong"}` |
 | `GET/POST /api/v1/messages` | Chat history / SSE chat turn (`message.user`, `message.delta`, `tool.progress`, `message.completed`, `message.failed`) |
-| `POST /api/v1/messages/stop` | Stop active turns (idempotent) |
+| `POST /api/v1/turns` | Accept a turn with optional stable `client_request_id`. A retry must reuse the same payload and ID. |
+| `GET /api/v1/turns/{id}`, `GET /api/v1/turns/{id}/stream?since={seq}` | Inspect a turn or subscribe to SSE with snapshot fallback |
+| `POST /api/v1/messages/stop?turn_id={id}` | Cancel one running or queued turn. Omitting the ID is allowed only for a single turn. |
+| `GET /api/v1/spaces/inbox` | Shared inbox entries and attachment metadata |
 | `GET /api/v1/commands`, `POST /api/v1/commands/exec` | Dynamic commands / lossless pass-through |
 | `POST /api/v1/interactions` | OpenUI card action / form submission |
 | `POST /api/v1/attachments`, `GET /api/v1/attachments/{id}` | Upload / authenticated download (default 25 MB limit) |

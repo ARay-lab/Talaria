@@ -2,9 +2,7 @@ import json
 
 import httpx
 import pytest
-
 from talaria_server.hermes.client import HermesClient
-from talaria_server.hermes.parser import HermesEvent
 
 
 def _stream_body():
@@ -44,7 +42,7 @@ async def test_stream_turn_sends_responses_payload_and_headers(settings):
             segment_external_id="seg-1",
             message_id="42",
             quote={"title": "Feed"},
-            attachment_names=["a.png"],
+            attachments=[],
         )
     ]
     assert captured["path"] == "/v1/responses"
@@ -53,17 +51,16 @@ async def test_stream_turn_sends_responses_payload_and_headers(settings):
     assert captured["json"]["conversation"] == "talaria-seg-1"
     assert "hello" in captured["json"]["input"]
     assert "Feed" in captured["json"]["input"]
-    assert "a.png" in captured["json"]["input"]
     assert captured["headers"]["authorization"] == "Bearer hermes-key"
     assert captured["headers"]["x-hermes-session-key"] == "talaria-test"
-    assert captured["headers"]["idempotency-key"] == "42"
+    assert captured["headers"]["idempotency-key"] == "talaria-seg-1-42"
     assert [e.kind for e in events] == ["delta", "completed"]
     assert events[-1].text == "Hi there"
     await client.close()
 
 
 @pytest.mark.asyncio
-async def test_health_and_models_and_stop(settings):
+async def test_health_and_models_and_recovery(settings):
     calls = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -72,15 +69,15 @@ async def test_health_and_models_and_stop(settings):
             return httpx.Response(200, json={"status": "ok"})
         if request.url.path == "/v1/models":
             return httpx.Response(200, json={"data": [{"id": "hermes-agent"}]})
-        if request.method == "DELETE" and request.url.path == "/v1/responses/resp_1":
-            return httpx.Response(200, json={"deleted": True})
+        if request.method == "GET" and request.url.path == "/v1/responses/resp_1":
+            return httpx.Response(200, json={"status": "completed"})
         return httpx.Response(404)
 
     client = HermesClient(settings, transport=httpx.MockTransport(handler))
     assert await client.health() == {"status": "ok", "reachable": True}
     assert await client.list_models() == ["hermes-agent"]
-    assert await client.stop("resp_1") is True
-    assert ("DELETE", "/v1/responses/resp_1") in calls
+    assert (await client.get_response("resp_1"))["status"] == "completed"
+    assert not any(method == "DELETE" for method, _ in calls)
     await client.close()
 
 

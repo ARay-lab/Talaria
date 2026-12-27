@@ -110,15 +110,10 @@ class TalariaTheme {
     final text = base.textTheme;
     return base.copyWith(
       textTheme: text.copyWith(
-        headlineSmall: text.headlineSmall?.copyWith(
-          fontWeight: FontWeight.w700,
-          letterSpacing: -0.4,
-        ),
-        titleMedium: text.titleMedium?.copyWith(
-          fontWeight: FontWeight.w600,
-          letterSpacing: -0.1,
-        ),
-        bodyMedium: text.bodyMedium?.copyWith(height: 1.45),
+        headlineSmall: text.headlineSmall?.copyWith(fontWeight: FontWeight.w700, letterSpacing: -0.4),
+        titleMedium: text.titleMedium?.copyWith(fontWeight: FontWeight.w600, letterSpacing: -0.1),
+        bodyMedium: text.bodyMedium?.copyWith(fontSize: 16, height: 1.5),
+        bodySmall: text.bodySmall?.copyWith(fontSize: 14, height: 1.45),
       ),
       filledButtonTheme: FilledButtonThemeData(
         style: FilledButton.styleFrom(

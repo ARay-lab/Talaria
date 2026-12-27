@@ -2,7 +2,8 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:markdown/markdown.dart' as md;
-import 'package:url_launcher/url_launcher.dart';
+
+import '../../core/links.dart';
 
 class MarkdownView extends StatelessWidget {
   const MarkdownView(
@@ -49,20 +50,32 @@ List<Widget> _buildBlocks(BuildContext context, List<md.Node> nodes, TextStyle s
 
     if (RegExp(r'^h[1-6]$').hasMatch(tag)) {
       final level = int.tryParse(tag.substring(1)) ?? 2;
-      final size = switch (level) { 1 => 22.0, 2 => 19.0, 3 => 17.0, 4 => 15.5, _ => 14.5 };
-      widgets.add(Padding(
-        padding: EdgeInsets.only(top: compact ? 4 : 8, bottom: 6),
-        child: SelectableText.rich(
-          TextSpan(
-            children: _inlineSpans(context, _childrenOf(node), style.copyWith(fontSize: size, fontWeight: FontWeight.w700, height: 1.25)),
+      final size = switch (level) {
+        1 => 22.0,
+        2 => 19.0,
+        3 => 17.0,
+        4 => 15.5,
+        _ => 14.5,
+      };
+      widgets.add(
+        Padding(
+          padding: EdgeInsets.only(top: compact ? 4 : 8, bottom: 6),
+          child: _SelectableParagraph(
+            spans: _inlineSpans(
+              context,
+              _childrenOf(node),
+              style.copyWith(fontSize: size, fontWeight: FontWeight.w700, height: 1.25),
+            ),
           ),
         ),
-      ));
+      );
     } else if (tag == 'p') {
-      widgets.add(Padding(
-        padding: EdgeInsets.only(bottom: compact ? 4 : 8),
-        child: SelectableText.rich(TextSpan(children: _inlineSpans(context, _childrenOf(node), style))),
-      ));
+      widgets.add(
+        Padding(
+          padding: EdgeInsets.only(bottom: compact ? 4 : 8),
+          child: _SelectableParagraph(spans: _inlineSpans(context, _childrenOf(node), style)),
+        ),
+      );
     } else if (tag == 'pre') {
       final codeElement = _childrenOf(node).whereType<md.Element>().where((e) => e.tag == 'code').firstOrNull;
       final code = (codeElement ?? node).textContent.replaceFirst(RegExp(r'\n$'), '');
@@ -76,44 +89,58 @@ List<Widget> _buildBlocks(BuildContext context, List<md.Node> nodes, TextStyle s
         child: CodeBlockView(code: code, language: language),
       ));
     } else if (tag == 'blockquote') {
-      widgets.add(Padding(
-        padding: const EdgeInsets.only(bottom: 8),
-        child: Container(
-          padding: const EdgeInsets.only(left: 12, top: 2, bottom: 2),
-          decoration: BoxDecoration(border: Border(left: BorderSide(color: scheme.primary.withValues(alpha: 0.6), width: 3))),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisSize: MainAxisSize.min,
-            children: _buildBlocks(context, _childrenOf(node), style.copyWith(color: scheme.onSurfaceVariant), compact: compact),
+      widgets.add(
+        Padding(
+          padding: const EdgeInsets.only(bottom: 8),
+          child: Container(
+            padding: const EdgeInsets.only(left: 12, top: 2, bottom: 2),
+            decoration: BoxDecoration(
+              border: Border(left: BorderSide(color: scheme.primary.withValues(alpha: 0.6), width: 3)),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: _buildBlocks(
+                context,
+                _childrenOf(node),
+                style.copyWith(color: scheme.onSurfaceVariant),
+                compact: compact,
+              ),
+            ),
           ),
         ),
-      ));
+      );
     } else if (tag == 'ul' || tag == 'ol') {
       final items = _childrenOf(node).whereType<md.Element>().where((e) => e.tag == 'li').toList();
       final children = <Widget>[];
       for (var i = 0; i < items.length; i++) {
-        children.add(Padding(
-          padding: const EdgeInsets.only(bottom: 4),
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              SizedBox(
-                width: 24,
-                child: Padding(
-                  padding: const EdgeInsets.only(top: 1),
-                  child: Text(tag == 'ol' ? '${i + 1}.' : '•', style: style.copyWith(color: scheme.onSurfaceVariant)),
+        children.add(
+          Padding(
+            padding: const EdgeInsets.only(bottom: 4),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                SizedBox(
+                  width: 24,
+                  child: Padding(
+                    padding: const EdgeInsets.only(top: 1),
+                    child: Text(
+                      tag == 'ol' ? '${i + 1}.' : '•',
+                      style: style.copyWith(color: scheme.onSurfaceVariant),
+                    ),
+                  ),
                 ),
-              ),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
-                  children: _buildBlocks(context, _childrenOf(items[i]), style, compact: true),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: _buildBlocks(context, _childrenOf(items[i]), style, compact: true),
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
-        ));
+        );
       }
       widgets.add(Padding(padding: EdgeInsets.only(bottom: compact ? 4 : 6), child: Column(mainAxisSize: MainAxisSize.min, children: children)));
     } else if (tag == 'table') {
@@ -127,14 +154,52 @@ List<Widget> _buildBlocks(BuildContext context, List<md.Node> nodes, TextStyle s
       if (nested.isNotEmpty) {
         widgets.addAll(nested);
       } else if (node.textContent.trim().isNotEmpty) {
-        widgets.add(Padding(
-          padding: const EdgeInsets.only(bottom: 6),
-          child: SelectableText.rich(TextSpan(children: _inlineSpans(context, _childrenOf(node), style))),
-        ));
+        widgets.add(
+          Padding(
+            padding: const EdgeInsets.only(bottom: 6),
+            child: _SelectableParagraph(spans: _inlineSpans(context, _childrenOf(node), style)),
+          ),
+        );
       }
     }
   }
   return widgets;
+}
+
+class _SelectableParagraph extends StatefulWidget {
+  const _SelectableParagraph({required this.spans});
+  final List<InlineSpan> spans;
+  @override
+  State<_SelectableParagraph> createState() => _SelectableParagraphState();
+}
+
+class _SelectableParagraphState extends State<_SelectableParagraph> {
+  void _release(List<InlineSpan> spans) {
+    for (final span in spans.whereType<TextSpan>()) {
+      span.recognizer?.dispose();
+    }
+  }
+
+  @override
+  void didUpdateWidget(_SelectableParagraph oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.spans, widget.spans)) _release(oldWidget.spans);
+  }
+
+  @override
+  void dispose() {
+    _release(widget.spans);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final span = TextSpan(children: widget.spans);
+    if (widget.spans.whereType<TextSpan>().any((s) => s.recognizer != null)) {
+      return SelectionArea(child: Text.rich(span));
+    }
+    return SelectableText.rich(span);
+  }
 }
 
 List<InlineSpan> _inlineSpans(BuildContext context, List<md.Node> nodes, TextStyle style) {
@@ -154,26 +219,24 @@ List<InlineSpan> _inlineSpans(BuildContext context, List<md.Node> nodes, TextSty
       case 'del':
         spans.addAll(_inlineSpans(context, _childrenOf(node), style.copyWith(decoration: TextDecoration.lineThrough)));
       case 'code':
-        spans.add(TextSpan(
-          text: node.textContent,
-          style: style.copyWith(
-            fontFamily: 'monospace',
-            fontSize: (style.fontSize ?? 14) * 0.9,
-            backgroundColor: scheme.surfaceContainerHighest.withValues(alpha: 0.8),
+        spans.add(
+          TextSpan(
+            text: node.textContent,
+            style: style.copyWith(
+              fontFamily: 'monospace',
+              fontSize: (style.fontSize ?? 14) * 0.9,
+              backgroundColor: scheme.surfaceContainerHighest.withValues(alpha: 0.8),
+            ),
           ),
-        ));
+        );
       case 'a':
         final href = node.attributes['href'] ?? '';
-        final linkStyle = style.copyWith(color: scheme.primary, decoration: TextDecoration.underline, decorationColor: scheme.primary);
-        final recognizer = TapGestureRecognizer()
-          ..onTap = () async {
-            final uri = Uri.tryParse(href);
-            if (uri != null) {
-              try {
-                await launchUrl(uri, mode: LaunchMode.externalApplication);
-              } catch (_) {}
-            }
-          };
+        final linkStyle = style.copyWith(
+          color: scheme.primary,
+          decoration: TextDecoration.underline,
+          decorationColor: scheme.primary,
+        );
+        final recognizer = TapGestureRecognizer()..onTap = () => openWebLink(context, href);
         spans.add(TextSpan(text: node.textContent, style: linkStyle, recognizer: recognizer));
       case 'br':
         spans.add(const TextSpan(text: '\n'));
@@ -238,20 +301,22 @@ class _MarkdownTable extends StatelessWidget {
                   visualDensity: VisualDensity.compact,
                   icon: const Icon(Icons.fullscreen_rounded, size: 20),
                   onPressed: () {
-                    Navigator.of(context).push(MaterialPageRoute<void>(
-                      builder: (_) => Scaffold(
-                        appBar: AppBar(title: const Text('表格')),
-                        body: SafeArea(
-                          child: SingleChildScrollView(
-                            padding: const EdgeInsets.all(16),
+                    Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) => Scaffold(
+                          appBar: AppBar(title: const Text('表格')),
+                          body: SafeArea(
                             child: SingleChildScrollView(
-                              scrollDirection: Axis.horizontal,
-                              child: _buildTable(context, headerRow.cells, body, columns),
+                              padding: const EdgeInsets.all(16),
+                              child: SingleChildScrollView(
+                                scrollDirection: Axis.horizontal,
+                                child: _buildTable(context, headerRow.cells, body, columns),
+                              ),
                             ),
                           ),
                         ),
                       ),
-                    ));
+                    );
                   },
                 ),
               ],
@@ -284,9 +349,13 @@ class _MarkdownTable extends StatelessWidget {
         for (var i = 0; i < columns; i++)
           DataColumn(
             label: i < headers.length
-                ? SelectableText.rich(TextSpan(
-                    children: _inlineSpans(context, _childrenOf(headers[i]), cellStyle.copyWith(fontWeight: FontWeight.w700)),
-                  ))
+                ? _SelectableParagraph(
+                    spans: _inlineSpans(
+                      context,
+                      _childrenOf(headers[i]),
+                      cellStyle.copyWith(fontWeight: FontWeight.w700),
+                    ),
+                  )
                 : const Text(''),
           ),
       ],
@@ -297,7 +366,7 @@ class _MarkdownTable extends StatelessWidget {
               for (var i = 0; i < columns; i++)
                 DataCell(
                   i < row.cells.length
-                      ? SelectableText.rich(TextSpan(children: _inlineSpans(context, _childrenOf(row.cells[i]), cellStyle)))
+                      ? _SelectableParagraph(spans: _inlineSpans(context, _childrenOf(row.cells[i]), cellStyle))
                       : const Text(''),
                 ),
             ],
@@ -326,7 +395,10 @@ class _CodeBlockViewState extends State<CodeBlockView> {
     final scheme = Theme.of(context).colorScheme;
     final code = widget.code;
     final codeWidget = SelectableText.rich(
-      TextSpan(style: const TextStyle(fontFamily: 'monospace', fontSize: 12.5, height: 1.5), children: _highlight(code, scheme)),
+      TextSpan(
+        style: const TextStyle(fontFamily: 'monospace', fontSize: 14, height: 1.5),
+        children: _highlight(code, scheme),
+      ),
     );
     return Container(
       width: double.infinity,

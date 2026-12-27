@@ -109,6 +109,11 @@ class _ChatPageState extends ConsumerState<ChatPage> {
                     style: Theme.of(context).textTheme.bodySmall?.copyWith(color: scheme.onErrorContainer),
                   ),
                 ),
+                if (state.activity == '等待恢复')
+                  TextButton(
+                    onPressed: () => ref.read(chatControllerProvider.notifier).retryConnection(),
+                    child: const Text('重连'),
+                  ),
                 IconButton(
                   tooltip: '关闭提示',
                   visualDensity: VisualDensity.compact,
@@ -123,22 +128,37 @@ class _ChatPageState extends ConsumerState<ChatPage> {
               ? const Center(child: CircularProgressIndicator(strokeWidth: 2.4))
               : state.isEmpty
                   ? _EmptyChat(assistantName: assistantName, onOpenSettings: widget.onOpenSettings)
-                  : ListView.builder(
-                      controller: _scrollController,
-                      padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
-                      itemCount: state.messages.length + (state.streaming ? 1 : 0),
-                      itemBuilder: (context, index) {
-                        if (index < state.messages.length) {
-                          final message = state.messages[index];
-                          return MessageBubble(
-                            key: ValueKey('msg-${message.id}-$index'),
-                            message: message,
-                          );
-                        }
-                        return StreamingBubble(
-                          text: state.streamingText,
-                          commentary: state.streamingCommentary,
-                          tools: state.streamingTools,
+                  : Builder(
+                      builder: (context) {
+                        final activeTurn = state.turns.firstOrNull;
+                        final anchor = activeTurn == null
+                            ? -1
+                            : state.messages.indexWhere((m) => m.id == activeTurn);
+                        final streamIndex =
+                            anchor >= 0 ? anchor + 1 : state.messages.length;
+                        return ListView.builder(
+                          controller: _scrollController,
+                          padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
+                          itemCount:
+                              state.messages.length + (state.streaming ? 1 : 0),
+                          itemBuilder: (context, index) {
+                            if (state.streaming && index == streamIndex) {
+                              return StreamingBubble(
+                                text: state.streamingText,
+                                commentary: state.streamingCommentary,
+                                tools: state.streamingTools,
+                              );
+                            }
+                            final msgIndex =
+                                state.streaming && index > streamIndex
+                                    ? index - 1
+                                    : index;
+                            final message = state.messages[msgIndex];
+                            return MessageBubble(
+                              key: ValueKey('msg-${message.id}-$msgIndex'),
+                              message: message,
+                            );
+                          },
                         );
                       },
                     ),

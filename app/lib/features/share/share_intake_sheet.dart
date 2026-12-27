@@ -18,9 +18,15 @@ class ShareIntakeSheet extends ConsumerStatefulWidget {
 }
 
 class _ShareIntakeSheetState extends ConsumerState<ShareIntakeSheet> {
+  static int _seq = 0;
   final _note = TextEditingController();
   bool _busy = false;
+  late String _requestId = _newRequestId();
+  String? _lastTarget;
+  final _uploaded = <String, String>{};
   String? _error;
+
+  String _newRequestId() => '${DateTime.now().microsecondsSinceEpoch}-${++_seq}';
 
   @override
   void dispose() {
@@ -42,6 +48,11 @@ class _ShareIntakeSheetState extends ConsumerState<ShareIntakeSheet> {
     try {
       final attachmentIds = <String>[];
       for (final path in widget.content.filePaths) {
+        final existing = _uploaded[path];
+        if (existing != null) {
+          attachmentIds.add(existing);
+          continue;
+        }
         final file = File(path);
         if (!await file.exists()) continue;
         final bytes = await file.readAsBytes();
@@ -49,9 +60,15 @@ class _ShareIntakeSheetState extends ConsumerState<ShareIntakeSheet> {
           filename: p.basename(path),
           bytes: bytes,
         );
+        _uploaded[path] = uploaded.id;
         attachmentIds.add(uploaded.id);
       }
-      await api.share(
+      if (_lastTarget != null && _lastTarget != target) {
+        _requestId = _newRequestId();
+      }
+      _lastTarget = target;
+      final response = await api.share(
+        requestId: _requestId,
         target: target,
         text: widget.content.text,
         url: widget.content.url.isEmpty ? null : widget.content.url,
@@ -59,6 +76,7 @@ class _ShareIntakeSheetState extends ConsumerState<ShareIntakeSheet> {
         attachmentIds: attachmentIds,
       );
       if (!mounted) return;
+      if (target == 'chat') ref.read(chatControllerProvider.notifier).accept(response);
       Navigator.of(context).pop(target);
     } catch (e) {
       if (mounted) {
@@ -141,6 +159,7 @@ class _ShareIntakeSheetState extends ConsumerState<ShareIntakeSheet> {
             TextField(
               controller: _note,
               enabled: !_busy,
+              onChanged: (_) => _requestId = _newRequestId(),
               decoration: const InputDecoration(
                 labelText: '附言（可选）',
                 hintText: '告诉 Hermes 为什么值得看，或希望它做什么…',

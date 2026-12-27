@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import asyncio
+import base64
+from pathlib import Path
 from typing import Any, AsyncIterator
 
 import httpx
@@ -61,8 +64,8 @@ class HermesClient:
         self,
         text: str,
         quote: dict[str, Any] | None,
-        attachment_names: list[str] | None,
-    ) -> str:
+        attachments: list[dict] | None,
+    ) -> str | list[dict]:
         parts: list[str] = []
         if quote:
             q = quote.get("title") or quote.get("message_id") or quote.get("feed_item_id") or ""
@@ -71,10 +74,52 @@ class HermesClient:
             if q_text:
                 block += f"\n{q_text}"
             parts.append(block)
-        if attachment_names:
-            parts.append("[附件: " + ", ".join(attachment_names) + "]")
-        parts.append(text)
-        return "\n\n".join(parts)
+        if text:
+            parts.append(text)
+        images = []
+        total = 0
+        for item in attachments or []:
+            name = item["filename"]
+            mime = item["mime_type"].partition(";")[0].lower()
+            path = Path(item["path"])
+            total += path.stat().st_size
+            if total > self.settings.max_attachment_bytes:
+                raise HermesError("附件已保存，单轮文件过大，请分开发送")
+            if mime.startswith("text/") or path.suffix.lower() in {".md", ".txt"}:
+                with path.open("rb") as f:
+                    raw = f.read(65537)
+                try:
+                    data = raw[:65536].decode(
+                        "utf-8-sig", errors="strict" if len(raw) <= 65536 else "replace"
+                    )
+                except UnicodeDecodeError as exc:
+                    raise HermesError(f"{name} 已保存，请使用 UTF-8 文本") from exc
+                if len(raw) > 65536:
+                    data += "\n（内容已截断至 64 KiB）"
+                parts.append(f"--- 附件 {name} 开始 ---\n{data}\n--- 附件结束 ---")
+                continue
+            if mime not in {"image/png", "image/jpeg", "image/gif", "image/webp"}:
+                raise HermesError(f"{name} 已保存，助手尚不能读取此格式")
+            data = path.read_bytes()
+            valid = {
+                "image/png": data.startswith(b"\x89PNG\r\n\x1a\n"),
+                "image/jpeg": data.startswith(b"\xff\xd8\xff"),
+                "image/gif": data.startswith((b"GIF87a", b"GIF89a")),
+                "image/webp": data.startswith(b"RIFF") and data[8:12] == b"WEBP",
+            }
+            if not valid[mime]:
+                raise HermesError(f"{name} 图片格式不匹配")
+            encoded = base64.b64encode(data).decode("ascii")
+            images.append({"type": "input_image", "image_url": f"data:{mime};base64,{encoded}"})
+        prompt = "\n\n".join(parts)
+        if not images:
+            return prompt
+        return [
+            {
+                "role": "user",
+                "content": [{"type": "input_text", "text": prompt or "请查看所附图片。"}, *images],
+            }
+        ]
 
     async def stream_turn(
         self,
@@ -83,19 +128,20 @@ class HermesClient:
         segment_external_id: str,
         message_id: str | int,
         quote: dict[str, Any] | None = None,
-        attachment_names: list[str] | None = None,
+        attachments: list[dict] | None = None,
+        session_key: str | None = None,
     ) -> AsyncIterator[HermesEvent]:
         payload = {
             "model": self.settings.hermes_model,
-            "input": self._build_input(text, quote, attachment_names),
+            "input": await asyncio.to_thread(self._build_input, text, quote, attachments),
             "stream": True,
             "store": True,
             "conversation": f"talaria-{segment_external_id}",
         }
         headers = {
             "Accept": "text/event-stream",
-            "X-Hermes-Session-Key": self.settings.hermes_session_key,
-            "Idempotency-Key": str(message_id),
+            "X-Hermes-Session-Key": session_key or self.settings.hermes_session_key,
+            "Idempotency-Key": f"talaria-{segment_external_id}-{message_id}",
         }
         async with self._client.stream(
             "POST", "/v1/responses", json=payload, headers=headers
@@ -149,14 +195,10 @@ class HermesClient:
                 models.append(item)
         return models
 
-    async def stop(self, response_id: str) -> bool:
-        if not response_id:
-            return False
-        try:
-            response = await self._client.delete(f"/v1/responses/{response_id}")
-            return response.status_code in {200, 202, 204}
-        except httpx.HTTPError:
-            return False
+    async def get_response(self, response_id: str) -> dict:
+        response = await self._client.get(f"/v1/responses/{response_id}", timeout=5.0)
+        response.raise_for_status()
+        return response.json()
 
     async def close(self) -> None:
         if self._owns_client:

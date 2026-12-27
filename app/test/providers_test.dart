@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:talaria/core/api_client.dart';
@@ -97,7 +99,66 @@ class FakeApi extends TalariaApi {
   void close() {}
 }
 
+class TurnApi extends FakeApi {
+  final streams = <int, StreamController<SseFrame>>{};
+  @override
+  Stream<SseFrame> follow(int id, int seq) => streams.putIfAbsent(id, () => StreamController<SseFrame>()).stream;
+  @override
+  Future<Map<String, dynamic>> startTurn(Map<String, dynamic> body) async => {
+    'turn_id': 20,
+    'message': _message(id: 20, role: 'user', content: body['text']),
+  };
+}
+
+class RetryApi extends TurnApi {
+  late ChatController chat;
+  int sends = 0;
+  final stops = <int>[];
+  final queries = <int>[];
+  final request = <String, dynamic>{'request_id': 'stable', 'turn_id': 20, 'status': 'running'};
+
+  @override
+  Future<Map<String, dynamic>> startTurn(Map<String, dynamic> body) async {
+    sends++;
+    expect(body['client_request_id'], 'stable');
+    expect(body['interrupt_turn_id'], 19);
+    chat.accept({'turn_id': 19, 'status': 'cancelled'});
+    chat.applyRealtimeEvent({'type': 'chat.message', 'payload': request});
+    throw TimeoutException('response lost');
+  }
+
+  @override
+  Future<void> stopTurn(int id) async => stops.add(id);
+
+  @override
+  Future<Map<String, dynamic>> turn(int id) async {
+    queries.add(id);
+    return request;
+  }
+}
+
 void main() {
+  test('direct interrupt reconciles WS acknowledgement before retry after lost response', () async {
+    final api = RetryApi()
+      ..turns = true
+      ..atomicInterrupt = true;
+    final c = ProviderContainer(overrides: [apiProvider.overrideWithValue(api)]);
+    addTearDown(c.dispose);
+    api.chat = c.read(chatControllerProvider.notifier);
+    api.chat.accept({'turn_id': 19, 'status': 'running'});
+    Future<bool> send() => api.chat.sendMessage(text: 'new', interrupt: true, requestId: 'stable');
+    expect(await send(), false);
+    expect(c.read(chatControllerProvider).turns, [20]);
+    expect(await send(), true);
+    expect(api.sends, 1);
+    expect(api.queries, [20]);
+    expect(api.stops, isEmpty);
+    expect(c.read(chatControllerProvider).turns, [20]);
+    for (final s in api.streams.values) {
+      await s.close();
+    }
+  });
+
   TestWidgetsFlutterBinding.ensureInitialized();
 
   test('ChatController streams SSE deltas, tools and final message without duplicates', () async {
@@ -150,4 +211,139 @@ void main() {
     state = container.read(feedControllerProvider);
     expect(state.items.map((f) => f.id).toList(), [1]);
   });
+
+  test('proactive cards and late terminal frames do not clear the current turn', () async {
+    final api = TurnApi()..turns = true;
+    final c = ProviderContainer(overrides: [apiProvider.overrideWithValue(api)]);
+    addTearDown(c.dispose);
+    final chat = c.read(chatControllerProvider.notifier);
+    ChatState state() => c.read(chatControllerProvider);
+    await chat.sendMessage(text: 'hi');
+    chat.applyRealtimeEvent({
+      'type': 'chat.proactive',
+      'payload': {'message': api._message(id: 21, role: 'assistant', content: 'notice')},
+    });
+    expect(state().streaming, true);
+    chat.accept({'turn_id': 22, 'status': 'queued', 'card_id': 'message-21'});
+    expect(state().turns, [20, 22]);
+    expect(state().cards.contains('message-21'), true);
+    chat.applyRealtimeEvent({
+      'type': 'chat.stopped',
+      'payload': {'turn_id': 20, 'status': 'cancelled'},
+    });
+    expect(state().turns, [22]);
+    api.streams[20]!.add(const SseFrame('message.completed', {}));
+    api.streams[22]!.add(const SseFrame('message.delta', {'delta': 'progress', 'seq': 2}));
+    await Future<void>.delayed(Duration.zero);
+    expect(state().streamingText, 'progress');
+    chat.applyRealtimeEvent({
+      'type': 'chat.message',
+      'payload': {
+        'turn_id': 22,
+        'status': 'completed',
+        'message': api._message(id: 23, role: 'assistant', content: 'done'),
+      },
+    });
+    chat.accept({'turn_id': 22, 'status': 'queued'});
+    expect(state().turns, isEmpty);
+    expect(state().streaming, false);
+    expect(state().messages.last.contentMd, 'done');
+    for (final s in api.streams.values) {
+      await s.close();
+    }
+  });
+
+  test('direct interrupt reconciles previous turn when waiting to recover with WS offline', () async {
+    final queries = <int>[];
+    final api = _RecoveryInterruptApi(queries)
+      ..turns = true
+      ..atomicInterrupt = true;
+    final c = ProviderContainer(overrides: [apiProvider.overrideWithValue(api)]);
+    addTearDown(c.dispose);
+    final chat = c.read(chatControllerProvider.notifier);
+    chat.accept({
+      'turn_id': 19,
+      'status': 'running',
+      'message': api._message(id: 19, role: 'user', content: 'long', sourceType: 'user'),
+    });
+    // Simulate SSE failing into 等待恢复 without WS recovery.
+    chat.state = chat.state.copyWith(streaming: false, activity: '等待恢复');
+
+    expect(await chat.sendMessage(text: 'interrupt', interrupt: true, requestId: 'req-21'), isTrue);
+    expect(queries, [19]);
+    final state = c.read(chatControllerProvider);
+    expect(state.turns, [21]);
+    expect(state.streaming, isTrue);
+    expect(state.activity, '');
+    expect(state.messages.map((m) => m.id).toList(), [19, 20, 21]);
+
+    api.streams[21]!.add(const SseFrame('message.delta', {'delta': 'fresh', 'seq': 1}));
+    await Future<void>.delayed(Duration.zero);
+    expect(c.read(chatControllerProvider).streamingText, 'fresh');
+    for (final s in api.streams.values) {
+      await s.close();
+    }
+  });
+
+  test('queued turn reply sorts directly after its own user message', () async {
+    final api = TurnApi()..turns = true;
+    final c = ProviderContainer(overrides: [apiProvider.overrideWithValue(api)]);
+    addTearDown(c.dispose);
+    final chat = c.read(chatControllerProvider.notifier);
+    chat.accept({
+      'turn_id': 15,
+      'status': 'running',
+      'message': api._message(id: 15, role: 'user', content: 'first', sourceType: 'user'),
+    });
+    chat.accept({
+      'turn_id': 16,
+      'status': 'queued',
+      'message': api._message(id: 16, role: 'user', content: 'queued', sourceType: 'user'),
+    });
+    chat.applyRealtimeEvent({
+      'type': 'chat.message',
+      'payload': {
+        'turn_id': 15,
+        'status': 'completed',
+        'message': api._message(id: 17, role: 'assistant', content: 'reply-15'),
+      },
+    });
+    chat.applyRealtimeEvent({
+      'type': 'chat.message',
+      'payload': {
+        'turn_id': 16,
+        'status': 'completed',
+        'message': api._message(id: 18, role: 'assistant', content: 'reply-16'),
+      },
+    });
+    expect(c.read(chatControllerProvider).messages.map((m) => m.id).toList(), [15, 17, 16, 18]);
+    for (final s in api.streams.values) {
+      await s.close();
+    }
+  });
+}
+
+class _RecoveryInterruptApi extends TurnApi {
+  _RecoveryInterruptApi(this.queries);
+  final List<int> queries;
+
+  @override
+  Future<Map<String, dynamic>> startTurn(Map<String, dynamic> body) async {
+    expect(body['interrupt_turn_id'], 19);
+    return {
+      'turn_id': 21,
+      'status': 'queued',
+      'message': _message(id: 21, role: 'user', content: body['text'], sourceType: 'user'),
+    };
+  }
+
+  @override
+  Future<Map<String, dynamic>> turn(int id) async {
+    queries.add(id);
+    return {
+      'turn_id': 19,
+      'status': 'cancelled',
+      'result': _message(id: 20, role: 'assistant', content: 'partial\n\n已停止生成。', sourceType: 'stopped'),
+    };
+  }
 }

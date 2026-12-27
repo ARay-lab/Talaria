@@ -2,9 +2,7 @@ import json
 
 import httpx
 import pytest
-
 from talaria_server.hermes.commands import BASELINE_COMMANDS, CommandService
-from talaria_server.hermes.parser import HermesEvent
 
 
 @pytest.mark.asyncio
@@ -70,13 +68,9 @@ async def test_execute_passthrough_unknown_command_unchanged_to_bridge(settings)
 
     def handler(request):
         seen.append((request.method, str(request.url), json.loads(request.content)))
-        return httpx.Response(
-            200, json={"reply": "executed", "message": {"content_md": "executed"}}
-        )
+        return httpx.Response(200, json={"reply": "executed", "message": {"content_md": "executed"}})
 
-    bridge = httpx.AsyncClient(
-        base_url="http://bridge.test", transport=httpx.MockTransport(handler)
-    )
+    bridge = httpx.AsyncClient(base_url="http://bridge.test", transport=httpx.MockTransport(handler))
     service = CommandService(settings, bridge_client=bridge)
     result = await service.execute("/totally-unknown --flag value", message_id=17)
     assert seen[0][0] == "POST"
@@ -88,47 +82,8 @@ async def test_execute_passthrough_unknown_command_unchanged_to_bridge(settings)
 
 
 @pytest.mark.asyncio
-async def test_execute_without_bridge_forwards_raw_text_to_hermes_responses(settings):
-    captured = {}
-
-    class FakeHermes:
-        async def stream_turn(self, text, **kwargs):
-            captured["text"] = text
-            captured.update(kwargs)
-            yield _ev("delta", "complete text")
-            yield HermesEvent(kind="completed", text="complete text", response_id="r1")
-
-    service = CommandService(settings, hermes_client=FakeHermes())
-    result = await service.execute("/foo bar", message_id="9")
-    assert captured["text"] == "/foo bar"
-    assert captured["message_id"] == "9"
-    assert result["reply"] == "complete text"
-
-
-@pytest.mark.asyncio
-async def test_execute_fallback_rejects_stream_without_terminal(settings):
-    class TruncatedHermes:
-        async def stream_turn(self, text, **kwargs):
-            yield _ev("delta", "partial")
-
-    service = CommandService(settings, hermes_client=TruncatedHermes())
-    with pytest.raises(RuntimeError, match="before completion"):
-        await service.execute("/status", message_id="9")
-
-
-@pytest.mark.asyncio
-async def test_execute_fallback_rejects_cancelled_stream(settings):
-    class CancelledHermes:
-        async def stream_turn(self, text, **kwargs):
-            yield _ev("delta", "partial")
-            yield HermesEvent(kind="cancelled", error="cancelled upstream")
-
-    service = CommandService(settings, hermes_client=CancelledHermes())
-    with pytest.raises(RuntimeError, match="cancelled"):
-        await service.execute("/status", message_id="9")
-
-
-def _ev(kind, text):
-    from talaria_server.hermes.parser import HermesEvent
-
-    return HermesEvent(kind=kind, text=text)
+async def test_execute_without_bridge_rejects_unknown(settings):
+    service = CommandService(settings)
+    with pytest.raises(RuntimeError, match="指令桥"):
+        await service.execute("/foo bar", message_id="9")
+    await service.close()

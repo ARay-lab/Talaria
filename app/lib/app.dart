@@ -16,7 +16,19 @@ class TalariaApp extends ConsumerWidget {
       'dark' => ThemeMode.dark,
       _ => ThemeMode.system,
     };
+    final factor = switch (ref.watch(displayPrefs)['font']) {
+      '大' => 1.12,
+      '特大' => 1.25,
+      _ => 1.0,
+    };
     return MaterialApp(
+      builder: (context, child) {
+        final media = MediaQuery.of(context);
+        return MediaQuery(
+          data: media.copyWith(textScaler: _ReaderScale(media.textScaler, factor)),
+          child: child!,
+        );
+      },
       title: 'Talaria',
       debugShowCheckedModeBanner: false,
       theme: TalariaTheme.light(),
@@ -25,4 +37,14 @@ class TalariaApp extends ConsumerWidget {
       home: const HomeShell(),
     );
   }
+}
+
+class _ReaderScale extends TextScaler {
+  const _ReaderScale(this.system, this.factor);
+  final TextScaler system;
+  final double factor;
+  @override
+  double scale(double fontSize) => system.scale(fontSize * factor);
+  @override
+  double get textScaleFactor => scale(16) / 16;
 }

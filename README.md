@@ -23,7 +23,7 @@ Instead of squeezing a personal AI assistant into a generic chat messenger or ju
 - **Chat-First, Single Continuous Timeline**: Launches directly into your main conversation with a clean navigation drawer (no cluttered bottom tab bar). Supports `/new` and `/compact` as subtle visual dividers in the same continuous timeline while keeping full history and Hindsight long-term memory intact.
 - **Rich Rendering & Agent Transparency**: Markdown, syntax-highlighted code blocks with copy, horizontally scrollable wide tables with full-screen view, attachments/images, and collapsible tool-execution progress capsules.
 - **Native Streaming Interactive Cards (OpenUI v1)**: Inspired by [`thesysdev/openui`](https://github.com/thesysdev/openui), renders compact OpenUI Lang blocks natively in Flutter (action buttons, single/multi-choice lists, metrics, callouts, link cards, quick forms) with interactive callbacks back to Hermes.
-- **Full Hermes Slash-Command Pass-Through**: Dynamic `/` command completion and verbatim pass-through to Hermes without stripping unknown or plugin commands.
+- **Commands and resumable turns** — Use /new, /status and /help locally. Configure a command bridge for other commands including compression. The updated server supports reconnecting, queuing and stopping a specific turn.
 - **Self-Hosted Proactive Notifications (Zero Third-Party Push)**: A lightweight Kotlin `ForegroundService` maintains an OkHttp WebSocket connection with heartbeats, exponential backoff, SQLite event cursor replay, and categorized native Android notification channels—no FCM or external push relay required.
 - **Android System Share Sheet**: Share links, text, screenshots, or files from any Android app directly to Talaria (`Chat`, `Feed`, or `Space`) via a lightweight bottom sheet.
 - **Feed Surface**: Dedicated stream for briefings, scheduled cron outputs, and proactive discoveries—with read/star/archive filters and one-tap **Quote to Chat**.
@@ -177,7 +177,7 @@ cd app/android
 
 ## Roadmap
 
-- [x] **Phase 1**: Single-timeline Chat, Markdown/table/code/attachment rendering, tool capsules, OpenUI v1 native cards, full slash-command pass-through, Kotlin foreground WSS & native notifications, Android Share Sheet, Feed v1, Talaria MCP server & Hermes skill.
+- [x] **Phase 1**: Single-timeline Chat, Markdown/table/code/attachment rendering, tool capsules, OpenUI v1 native cards, local commands and optional command bridge, Kotlin foreground WSS & native notifications, Android Share Sheet, Feed v1, Talaria MCP server & Hermes skill.
 - [ ] **Phase 2**: Goals tracking, bidirectional Ideas pool, Jetpack Glance Android home-screen widgets, multi-endpoint LAN/Tailscale/remote auto-switching.
 - [ ] **Phase 3**: Spaces dual-engine mini-apps (OpenUI Spaces + sandboxed Web Mini-App Spaces with `window.talaria` bridge), OpenUI v2 components, Desktop & iOS support.
 

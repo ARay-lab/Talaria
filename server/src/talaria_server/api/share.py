@@ -1,10 +1,11 @@
 from __future__ import annotations
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 
 from talaria_server.schemas import ShareRequest
-from talaria_server.services import AttachmentNotFound, NotFound
+from talaria_server.services import NotFound
+from talaria_server.turns import AttachmentNotFound
 
 from .deps import require_auth
 
@@ -12,7 +13,7 @@ router = APIRouter()
 
 
 @router.post("/api/v1/share", status_code=202, dependencies=[Depends(require_auth)])
-async def share(payload: ShareRequest, request: Request, background: BackgroundTasks):
+async def share(payload: ShareRequest, request: Request):
     services = request.app.state.services
     try:
         attachments = await services.chat.resolve_attachments(payload.attachment_ids)
@@ -24,17 +25,11 @@ async def share(payload: ShareRequest, request: Request, background: BackgroundT
     except NotFound as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
-    if result["target"] == "chat":
-        message = result["message"]
-        segment = result["segment"]
-
-        async def run_background():
-            async for _ in services.chat.run_turn(
-                message, segment, attachments=attachments
-            ):
-                pass
-
-        background.add_task(run_background)
-        result = {"target": "chat", "message": message}
-
     return JSONResponse(status_code=202, content=result)
+
+
+@router.get("/api/v1/spaces/inbox", dependencies=[Depends(require_auth)])
+async def inbox(request: Request):
+    repo = request.app.state.repo
+    space = await repo.db.fetchone("SELECT id FROM spaces WHERE name=?", ("收件箱",))
+    return {"entries": await repo.get_space_kv(space["id"], "inbox", []) if space else []}

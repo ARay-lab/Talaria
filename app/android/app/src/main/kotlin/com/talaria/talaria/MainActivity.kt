@@ -15,6 +15,16 @@ import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterActivity() {
+    private var notificationTarget: Map<String, Any>? = null
+
+    private fun captureNotification(intent: Intent?): Boolean {
+        val id = intent?.getLongExtra("talariaTargetId", 0L) ?: return false
+        if (id <= 0) return false
+        notificationTarget = mapOf("id" to id, "feed" to intent.getBooleanExtra("talariaFeed", false))
+        intent.removeExtra("talariaTargetId")
+        return true
+    }
+
     private var channel: MethodChannel? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -24,11 +34,11 @@ class MainActivity : FlutterActivity() {
 
     override fun onResume() {
         super.onResume()
-        ServicePrefs.setAppForeground(this, true)
+        ServicePrefs.setAppForeground(true)
     }
 
     override fun onPause() {
-        ServicePrefs.setAppForeground(this, false)
+        ServicePrefs.setAppForeground(false)
         super.onPause()
     }
 
@@ -39,11 +49,21 @@ class MainActivity : FlutterActivity() {
         methodChannel.setMethodCallHandler { call, result ->
             try {
                 when (call.method) {
+                    "takeNotification" -> {
+                        result.success(notificationTarget)
+                        notificationTarget = null
+                    }
+                    "notificationMode" -> {
+                        ServicePrefs.setNotificationMode(this, call.arguments as String)
+                        result.success(null)
+                    }
                     "syncConfig" -> {
                         val baseUrl = call.argument<String>("baseUrl")?.trim().orEmpty()
                         val token = call.argument<String>("token")?.trim().orEmpty()
                         val assistantName = call.argument<String>("assistantName")
                         ServicePrefs.saveConfig(this, baseUrl, token, assistantName)
+                        val initialCursor = call.argument<Number>("initialCursor")?.toLong()
+                        if (initialCursor != null) ServicePrefs.setBootstrap(this, baseUrl, initialCursor)
                         if (ServicePrefs.isConfigured(this) && ServicePrefs.isEnabled(this)) {
                             BackgroundConnectionService.start(this)
                         } else if (!ServicePrefs.isConfigured(this)) {
@@ -52,8 +72,6 @@ class MainActivity : FlutterActivity() {
                         result.success(null)
                     }
                     "startService" -> {
-                        val lastEventId = call.argument<Number>("lastEventId")?.toLong() ?: 0L
-                        ServicePrefs.setLastEventId(this, lastEventId)
                         ServicePrefs.setEnabled(this, true)
                         if (ServicePrefs.isConfigured(this)) BackgroundConnectionService.start(this)
                         result.success(ServicePrefs.isConfigured(this))
@@ -85,6 +103,7 @@ class MainActivity : FlutterActivity() {
                 result.error("TALARIA_NATIVE_ERROR", e.message, null)
             }
         }
+        captureNotification(intent)
         if (handleIncomingShare(intent) != null) {
             // Consume the launch share exactly once; Flutter reads it from the
             // persisted inbox on startup and shows the destination sheet.
@@ -94,6 +113,10 @@ class MainActivity : FlutterActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        if (captureNotification(intent)) {
+            channel?.invokeMethod("notificationOpened", null)
+            return
+        }
         val share = handleIncomingShare(intent)
         if (share != null) {
             setIntent(Intent(Intent.ACTION_MAIN))

@@ -55,13 +55,15 @@ object NotificationHelper {
         manager.createNotificationChannels(listOf(urgent, proactive, feed, connection))
     }
 
-    private fun launchIntent(context: Context): PendingIntent? {
+    private fun launchIntent(context: Context, code: Int = 0, target: Long = 0, feed: Boolean = false): PendingIntent? {
         val intent = context.packageManager.getLaunchIntentForPackage(context.packageName)?.apply {
+            putExtra("talariaTargetId", target)
+            putExtra("talariaFeed", feed)
             addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
         } ?: return null
         val flags = PendingIntent.FLAG_UPDATE_CURRENT or
             (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) PendingIntent.FLAG_IMMUTABLE else 0)
-        return PendingIntent.getActivity(context, 0, intent, flags)
+        return PendingIntent.getActivity(context, code, intent, flags)
     }
 
     fun connectionNotification(context: Context, statusText: String): Notification {
@@ -71,7 +73,8 @@ object NotificationHelper {
             .setContentText(statusText)
             .setOngoing(true)
             .setSilent(true)
-            .setPriority(NotificationCompat.PRIORITY_MIN)
+            .setVisibility(NotificationCompat.VISIBILITY_SECRET)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
         launchIntent(context)?.let { builder.setContentIntent(it) }
         return builder.build()
@@ -85,6 +88,7 @@ object NotificationHelper {
     fun showEventNotification(
         context: Context,
         eventId: Long,
+        targetId: Long,
         type: String,
         level: String,
         title: String,
@@ -99,13 +103,17 @@ object NotificationHelper {
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
         ensureChannels(context)
 
-        val notificationId = 2000 + (eventId % 100000).toInt()
+        val feed = type.startsWith("feed.")
+        val entity = if (targetId > 0) targetId else eventId
+        val notificationId = 2000 + (entity % 100000000).toInt() * 2 + (if (feed) 1 else 0)
         val builder = NotificationCompat.Builder(context, channel)
             .setSmallIcon(R.drawable.ic_stat_talaria)
             .setContentTitle(title.ifBlank { ServicePrefs.assistantName(context) })
             .setContentText(body)
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
             .setAutoCancel(true)
+            .setOnlyAlertOnce(true)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setCategory(if (channel == BackgroundPolicy.CHANNEL_URGENT) NotificationCompat.CATEGORY_ALARM else NotificationCompat.CATEGORY_MESSAGE)
             .setPriority(
                 when (channel) {
@@ -114,7 +122,8 @@ object NotificationHelper {
                     else -> NotificationCompat.PRIORITY_LOW
                 }
             )
-        launchIntent(context)?.let { builder.setContentIntent(it) }
+        launchIntent(context, notificationId, targetId, feed)?.let { builder.setContentIntent(it) }
         manager.notify(notificationId, builder.build())
+        android.util.Log.d("TalariaBgService", "event=$eventId posted channel=$channel id=$notificationId")
     }
 }

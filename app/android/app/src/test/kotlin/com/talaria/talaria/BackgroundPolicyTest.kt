@@ -6,6 +6,31 @@ import org.junit.Test
 
 class BackgroundPolicyTest {
     @Test
+    fun lockedOrSleepingPhoneDoesNotSuppressAlertsForStaleForeground() {
+        assertEquals(true, BackgroundPolicy.shouldNotify("background", true, true, true))
+        assertEquals(true, BackgroundPolicy.shouldNotify("background", true, false, false))
+        assertEquals(false, BackgroundPolicy.shouldNotify("background", true, true, false))
+        assertEquals(false, BackgroundPolicy.shouldNotify("off", false, false, true))
+        assertEquals(true, BackgroundPolicy.shouldNotify("always", true, true, false))
+    }
+
+    @Test
+    fun slowInitialSnapshotWaitsAndZeroIsAValidSnapshot() {
+        assertNull(BackgroundPolicy.connectionCursor("new", null, 0, null, null))
+        assertNull(BackgroundPolicy.connectionCursor("new", null, 0, "new", -1))
+        assertEquals(82L, BackgroundPolicy.connectionCursor("new", null, 0, "new", 82))
+        assertEquals(0L, BackgroundPolicy.connectionCursor("new", null, 0, "new", 0))
+    }
+
+    @Test
+    fun switchWaitsForMatchingServerButReconnectKeepsUnreadEvents() {
+        assertNull(BackgroundPolicy.connectionCursor("new", "old", 500, "old", 501))
+        assertEquals(8L, BackgroundPolicy.connectionCursor("new", "old", 500, "new", 8))
+        assertEquals(8L, BackgroundPolicy.connectionCursor("new", "new", 8, "new", 42))
+        assertEquals(0L, BackgroundPolicy.connectionCursor("new", "new", 0, "new", 42))
+    }
+
+    @Test
     fun backoffIsCappedAndExponential() {
         assertEquals(1L, BackgroundPolicy.backoffSeconds(0))
         assertEquals(2L, BackgroundPolicy.backoffSeconds(1))

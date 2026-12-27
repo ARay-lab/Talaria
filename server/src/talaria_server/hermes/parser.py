@@ -31,7 +31,9 @@ def _extract_text(value: Any) -> str:
                 text = item.get("text")
                 if isinstance(text, str):
                     parts.append(text)
-                elif item.get("type") in {"input_text", "output_text"} and isinstance(item.get("content"), str):
+                elif item.get("type") in {"input_text", "output_text"} and isinstance(
+                    item.get("content"), str
+                ):
                     parts.append(item["content"])
         return "".join(parts)
     if isinstance(value, dict):
@@ -42,7 +44,7 @@ def _extract_text(value: Any) -> str:
     return str(value)
 
 
-def _response_text(response: dict[str, Any]) -> str:
+def response_text(response: dict[str, Any]) -> str:
     texts: list[str] = []
     for item in response.get("output") or []:
         if not isinstance(item, dict):
@@ -99,6 +101,9 @@ def _dispatch_frame(
     frame_type = str(payload.get("type") or event_name or "")
     events: list[HermesEvent] = []
 
+    if frame_type == "response.created":
+        return [HermesEvent(kind="created", response_id=(payload.get("response") or {}).get("id"))]
+
     if frame_type == "response.output_text.delta":
         item_id = payload.get("item_id")
         if item_id in state.commentary_ids:
@@ -128,7 +133,9 @@ def _dispatch_frame(
                     kind="tool_started",
                     tool_name=name,
                     tool_call_id=call_id,
-                    arguments=arguments if isinstance(arguments, str) else json.dumps(arguments, ensure_ascii=False),
+                    arguments=arguments
+                    if isinstance(arguments, str)
+                    else json.dumps(arguments, ensure_ascii=False),
                 )
             )
         elif item_type == "function_call_output":
@@ -149,7 +156,9 @@ def _dispatch_frame(
             text = _extract_text(item.get("content"))
             if text:
                 state.emitted_commentary.add(item_id)
-                events.append(HermesEvent(kind="commentary", text=text, response_id=payload.get("response_id")))
+                events.append(
+                    HermesEvent(kind="commentary", text=text, response_id=payload.get("response_id"))
+                )
         return events
 
     if frame_type == "response.output_item.done":
@@ -211,6 +220,15 @@ def _dispatch_frame(
         response = payload.get("response") if isinstance(payload.get("response"), dict) else payload
         status = response.get("status")
         response_id = response.get("id")
+        if frame_type == "response.incomplete" or status == "incomplete":
+            return [
+                HermesEvent(
+                    kind="failed",
+                    response_id=response_id,
+                    text=response_text(response),
+                    error="回复不完整",
+                )
+            ]
         if status == "failed":
             return [
                 HermesEvent(
@@ -220,11 +238,15 @@ def _dispatch_frame(
                 )
             ]
         if status == "cancelled":
-            return [HermesEvent(kind="cancelled", response_id=response_id, error=_error_message(payload, "cancelled"))]
+            return [
+                HermesEvent(
+                    kind="cancelled", response_id=response_id, error=_error_message(payload, "cancelled")
+                )
+            ]
         return [
             HermesEvent(
                 kind="completed",
-                text=_response_text(response),
+                text=response_text(response),
                 response_id=response_id,
             )
         ]
@@ -241,7 +263,13 @@ def _dispatch_frame(
 
     if frame_type in {"response.cancelled", "response.canceled"}:
         response = payload.get("response") if isinstance(payload.get("response"), dict) else {}
-        return [HermesEvent(kind="cancelled", response_id=response.get("id"), error=_error_message(payload, "cancelled"))]
+        return [
+            HermesEvent(
+                kind="cancelled",
+                response_id=response.get("id"),
+                error=_error_message(payload, "cancelled"),
+            )
+        ]
 
     if frame_type == "error":
         return [HermesEvent(kind="failed", error=_error_message(payload, "Hermes stream error"))]

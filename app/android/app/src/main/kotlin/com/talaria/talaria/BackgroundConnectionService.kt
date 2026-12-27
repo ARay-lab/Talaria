@@ -10,11 +10,15 @@ import android.os.IBinder
 import android.os.Looper
 import android.util.Log
 import androidx.core.content.ContextCompat
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
+import org.json.JSONObject
+import java.io.IOException
 import java.util.concurrent.TimeUnit
 
 class BackgroundConnectionService : Service() {
@@ -22,6 +26,7 @@ class BackgroundConnectionService : Service() {
     private lateinit var store: BackgroundStore
     private var client: OkHttpClient? = null
     private var socket: WebSocket? = null
+    private var snapshotCall: Call? = null
     private var connectivityManager: ConnectivityManager? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var reconnectPending = false
@@ -97,14 +102,6 @@ class BackgroundConnectionService : Service() {
             return START_NOT_STICKY
         }
 
-        // Switching servers must not reuse the previous server's event cursor.
-        if (ServicePrefs.syncCursorServer(this)) {
-            store.clear()
-            lastEventId = 0L
-        } else {
-            lastEventId = maxOf(lastEventId, store.latestEventId(), ServicePrefs.lastEventId(this))
-        }
-
         val currentBase = ServicePrefs.baseUrl(this)
         val currentToken = ServicePrefs.token(this)
         val configChanged =
@@ -136,6 +133,8 @@ class BackgroundConnectionService : Service() {
             networkCallback?.let { connectivityManager?.unregisterNetworkCallback(it) }
         } catch (_: Exception) {
         }
+        snapshotCall?.cancel()
+        snapshotCall = null
         client?.dispatcher?.executorService?.shutdown()
         client = null
         try {
@@ -146,6 +145,8 @@ class BackgroundConnectionService : Service() {
     }
 
     private fun reconnectNow() {
+        snapshotCall?.cancel()
+        snapshotCall = null
         handler.removeCallbacks(heartbeatRunnable)
         handler.removeCallbacks(reconnectRunnable)
         reconnectPending = false
@@ -160,13 +161,67 @@ class BackgroundConnectionService : Service() {
         connectSocket()
     }
 
+    // The service may start before Flutter has loaded history, or without
+    // Flutter at boot. Fetch only the watermark, never replay from a guessed 0.
+    private fun fetchSnapshot(base: String, token: String) {
+        val request = try {
+            Request.Builder().url(base.trimEnd('/') + "/api/v1/events?limit=1")
+                .header("Authorization", "Bearer $token").build()
+        } catch (_: IllegalArgumentException) {
+            scheduleReconnect()
+            return
+        }
+        val call = client?.newCall(request) ?: return
+        snapshotCall = call
+        call.timeout().timeout(15, TimeUnit.SECONDS)
+        fun complete(cursor: Long?) {
+            handler.post {
+                if (destroyed || call !== snapshotCall) return@post
+                snapshotCall = null
+                if (base != ServicePrefs.baseUrl(this) || token != ServicePrefs.token(this)) return@post
+                if (cursor == null || cursor < 0) {
+                    scheduleReconnect()
+                    return@post
+                }
+                ServicePrefs.setBootstrap(this, base, cursor)
+                connectSocket()
+            }
+        }
+        call.enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) = complete(null)
+            override fun onResponse(call: Call, response: Response) {
+                val cursor = runCatching {
+                    response.use {
+                        if (!it.isSuccessful) return@use null
+                        JSONObject(it.body?.string().orEmpty()).getLong("latest_event_id")
+                    }
+                }.getOrNull()
+                complete(cursor)
+            }
+        })
+    }
+
     private fun connectSocket() {
         if (destroyed || !ServicePrefs.isConfigured(this)) return
         val baseUrl = ServicePrefs.baseUrl(this)
         val token = ServicePrefs.token(this)
         activeBaseUrl = baseUrl
         activeToken = token
-        val since = maxOf(lastEventId, store.latestEventId(), ServicePrefs.lastEventId(this))
+        // Every entry point, including network callbacks and boot, needs a
+        // cursor for this server before opening a replay-capable socket.
+        val cursor = ServicePrefs.connectionCursor(this)
+        if (cursor == null) {
+            if (snapshotCall == null) fetchSnapshot(baseUrl, token)
+            return
+        }
+        snapshotCall?.cancel()
+        snapshotCall = null
+        if (ServicePrefs.cursorServer(this) != baseUrl) {
+            store.clear()
+            lastEventId = cursor
+            ServicePrefs.bindCursor(this, baseUrl, cursor)
+        }
+        val since = maxOf(lastEventId, store.latestEventId(), cursor)
         val url = BackgroundPolicy.wsUrl(baseUrl, since)
         val request = Request.Builder()
             .url(url)
@@ -200,8 +255,12 @@ class BackgroundConnectionService : Service() {
         }
 
         override fun onMessage(webSocket: WebSocket, text: String) {
-            if (webSocket !== socket) return
-            handleEnvelope(text)
+            handler.post {
+                if (!destroyed && webSocket === socket &&
+                    activeBaseUrl == ServicePrefs.baseUrl(this@BackgroundConnectionService) &&
+                    activeToken == ServicePrefs.token(this@BackgroundConnectionService)
+                ) handleEnvelope(text)
+            }
         }
 
         override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
@@ -243,6 +302,7 @@ class BackgroundConnectionService : Service() {
     private fun handleEnvelope(raw: String) {
         try {
             val event = BackgroundPolicy.parseEnvelope(raw) ?: return
+            Log.d(TAG, "received event=" + event.eventId + " cursor=$lastEventId type=" + event.type)
             if (event.eventId > 0) {
                 if (event.eventId <= lastEventId) return
                 lastEventId = event.eventId
@@ -250,13 +310,21 @@ class BackgroundConnectionService : Service() {
                 ServicePrefs.setLastEventId(this, event.eventId)
             }
             val level = event.notifyLevel ?: return
-            // The Flutter UI renders events itself while foregrounded; avoid
-            // duplicate system notifications in that case.
-            if (ServicePrefs.isAppForeground(this)) return
+            val mode = ServicePrefs.notificationMode(this)
+            val foreground = ServicePrefs.isAppForeground()
+            val interactive = getSystemService(android.os.PowerManager::class.java).isInteractive
+            val locked = getSystemService(android.app.KeyguardManager::class.java).isKeyguardLocked
+            val channel = BackgroundPolicy.channelFor(event.type, level) ?: return
+            val manager = getSystemService(android.app.NotificationManager::class.java)
+            val importance = if (android.os.Build.VERSION.SDK_INT >= 26) manager.getNotificationChannel(channel)?.importance else null
+            val enabled = androidx.core.app.NotificationManagerCompat.from(this).areNotificationsEnabled()
+            Log.d(TAG, "event=" + event.eventId + " mode=$mode foreground=$foreground interactive=$interactive locked=$locked enabled=$enabled channel=$channel importance=$importance")
+            if (!enabled || importance == 0 || !BackgroundPolicy.shouldNotify(mode, foreground, interactive, locked)) return
             if (BackgroundPolicy.channelFor(event.type, level) != null) {
                 NotificationHelper.showEventNotification(
                     this,
                     event.eventId,
+                    event.targetId,
                     event.type,
                     level,
                     event.notifyTitle,

@@ -17,6 +17,7 @@ class Database:
         self.path = Path(path)
         self._conn: aiosqlite.Connection | None = None
         self._lock = asyncio.Lock()
+        self._owner = None
 
     @property
     def conn(self) -> aiosqlite.Connection:
@@ -42,25 +43,28 @@ class Database:
 
     @asynccontextmanager
     async def transaction(self) -> AsyncIterator[aiosqlite.Connection]:
+        # Repository operations inside a turn share its commit and rollback.
+        if self._owner is asyncio.current_task():
+            yield self.conn
+            return
         async with self._lock:
             conn = self.conn
+            self._owner = asyncio.current_task()
             try:
                 yield conn
                 await conn.commit()
-            except Exception:
+            except BaseException:
                 await conn.rollback()
                 raise
+            finally:
+                self._owner = None
 
     async def fetchone(self, sql: str, params: tuple[Any, ...] = ()) -> aiosqlite.Row | None:
-        cur = await self.conn.execute(sql, params)
-        try:
-            return await cur.fetchone()
-        finally:
-            await cur.close()
+        async with self.transaction() as conn:
+            async with conn.execute(sql, params) as cur:
+                return await cur.fetchone()
 
     async def fetchall(self, sql: str, params: tuple[Any, ...] = ()) -> list[aiosqlite.Row]:
-        cur = await self.conn.execute(sql, params)
-        try:
-            return list(await cur.fetchall())
-        finally:
-            await cur.close()
+        async with self.transaction() as conn:
+            async with conn.execute(sql, params) as cur:
+                return list(await cur.fetchall())

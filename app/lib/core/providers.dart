@@ -1,4 +1,5 @@
 import 'dart:async';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'api_client.dart';
@@ -7,7 +8,8 @@ import 'db/app_database.dart';
 import 'models.dart';
 
 final apiProvider = Provider<TalariaApi?>((ref) {
-  final config = ref.watch(configProvider);
+  ref.watch(configProvider.select((c) => (c.baseUrl, c.token)));
+  final config = ref.read(configProvider);
   if (!config.isConfigured) return null;
   final api = TalariaApi(config);
   ref.onDispose(api.close);
@@ -89,6 +91,12 @@ class ChatState {
     this.messages = const [],
     this.loading = false,
     this.streaming = false,
+    this.turns = const [],
+    this.cards = const {},
+    this.activity = '',
+    this.command = '',
+    this.accepting = false,
+    this.supportsTurns = false,
     this.online = false,
     this.streamingText = '',
     this.streamingCommentary = '',
@@ -99,6 +107,12 @@ class ChatState {
   final List<Message> messages;
   final bool loading;
   final bool streaming;
+  final List<int> turns;
+  final Set<String> cards;
+  final String activity;
+  final String command;
+  final bool accepting;
+  final bool supportsTurns;
   final bool online;
   final String streamingText;
   final String streamingCommentary;
@@ -111,6 +125,12 @@ class ChatState {
     List<Message>? messages,
     bool? loading,
     bool? streaming,
+    List<int>? turns,
+    Set<String>? cards,
+    String? activity,
+    String? command,
+    bool? accepting,
+    bool? supportsTurns,
     bool? online,
     String? streamingText,
     String? streamingCommentary,
@@ -122,6 +142,12 @@ class ChatState {
       messages: messages ?? this.messages,
       loading: loading ?? this.loading,
       streaming: streaming ?? this.streaming,
+      turns: turns ?? this.turns,
+      cards: cards ?? this.cards,
+      activity: activity ?? this.activity,
+      command: command ?? this.command,
+      accepting: accepting ?? this.accepting,
+      supportsTurns: supportsTurns ?? this.supportsTurns,
       online: online ?? this.online,
       streamingText: streamingText ?? this.streamingText,
       streamingCommentary: streamingCommentary ?? this.streamingCommentary,
@@ -136,17 +162,29 @@ class ChatController extends Notifier<ChatState> {
 
   @override
   ChatState build() => const ChatState();
+  int _generation = 0;
+  int _watch = 0;
+  final _ended = <int>{};
+  final _acceptedRequests = <String, int>{};
+  Future<void>? _refresh;
+  bool _current(int gen) => ref.mounted && gen == _generation;
 
   TalariaApi? _api() => ref.read(apiProvider);
   AppDatabase? _db() => ref.read(databaseProvider);
 
   Future<void> resetAndLoad() async {
     _initialized = false;
+    _generation++;
+    _watch++;
+    _refresh = null;
+    _ended.clear();
+    _acceptedRequests.clear();
     state = const ChatState();
     await initialize();
   }
 
   void setOnline(bool value) {
+    if (value && !state.online && state.activity == '等待恢复') _subscribe();
     if (state.online != value) state = state.copyWith(online: value);
   }
 
@@ -156,35 +194,51 @@ class ChatController extends Notifier<ChatState> {
     if (_initialized) return;
     if (!ref.read(configProvider).isConfigured) return;
     _initialized = true;
+    final gen = _generation;
     if (state.messages.isEmpty && ref.read(cacheEnabledProvider)) {
       final db = _db();
       if (db != null) {
         try {
           final cached = await db.readCachedMessages();
-          if (cached.isNotEmpty) state = state.copyWith(messages: _sorted(cached));
+          if (_current(gen) && cached.isNotEmpty && state.messages.isEmpty) {
+            state = state.copyWith(messages: _sorted(cached));
+          }
         } catch (_) {}
       }
     }
-    await refresh();
+    if (_current(gen)) await refresh();
   }
 
-  Future<void> refresh() async {
+  Future<void> refresh() {
+    final gen = _generation;
+    return _refresh ??= _load(gen).whenComplete(() {
+      if (_current(gen)) _refresh = null;
+    });
+  }
+
+  Future<void> _load(int gen) async {
     final api = _api();
     if (api == null) return;
     state = state.copyWith(loading: state.messages.isEmpty);
     try {
       final messages = await api.getMessages();
-      state = state.copyWith(messages: _sorted(messages), loading: false, clearError: true);
-      unawaited(_cacheMessages(messages));
-    } on TalariaApiException catch (e) {
-      var messages = state.messages;
-      final db = _db();
-      if (messages.isEmpty && db != null) {
-        try {
-          messages = await db.readCachedMessages();
-        } catch (_) {}
+      if (!_current(gen)) return;
+      final merged = {
+        for (final m in [...state.messages, ...messages]) m.id: m,
+      };
+      state = state.copyWith(
+        messages: _sorted(merged.values.toList()),
+        loading: false,
+        cards: {...state.cards, ...api.submitted},
+        supportsTurns: api.turns,
+        clearError: true,
+      );
+      for (final turn in api.pending) {
+        accept(turn);
       }
-      state = state.copyWith(messages: messages, loading: false, error: e.message);
+      unawaited(_cacheMessages(messages));
+    } catch (e) {
+      if (_current(gen)) state = state.copyWith(loading: false, error: '加载消息失败：$e');
     }
   }
 
@@ -197,26 +251,159 @@ class ChatController extends Notifier<ChatState> {
     } catch (_) {}
   }
 
+  int _compareMessages(Message a, Message b) {
+    final aAnchor = a.replyToTurnId ?? a.id;
+    final bAnchor = b.replyToTurnId ?? b.id;
+    final anchorCmp = aAnchor.compareTo(bAnchor);
+    if (anchorCmp != 0) return anchorCmp;
+    final aRank = a.replyToTurnId == null ? 0 : 1;
+    final bRank = b.replyToTurnId == null ? 0 : 1;
+    final rankCmp = aRank.compareTo(bRank);
+    if (rankCmp != 0) return rankCmp;
+    return a.id.compareTo(b.id);
+  }
+
   List<Message> _sorted(List<Message> input) {
-    final copy = [...input]..sort((a, b) => a.id.compareTo(b.id));
+    final copy = [...input]..sort(_compareMessages);
     return copy;
+  }
+
+  Future<Message?> notificationMessage(int id) async {
+    final cached = state.messages.where((m) => m.id == id).firstOrNull;
+    if (cached != null) return cached;
+    final api = _api();
+    if (api == null || id <= 0) return null;
+    final gen = _generation;
+    final message = await api.getMessage(id);
+    if (!_current(gen) || message.id != id) return null;
+    return message;
   }
 
   void addIncomingMessage(Message message) {
     if (message.id <= 0) return;
     if (state.messages.any((m) => m.id == message.id)) return;
-    final next = [...state.messages, message]..sort((a, b) => a.id.compareTo(b.id));
-    state = state.copyWith(messages: next);
+    state = state.copyWith(messages: _sorted([...state.messages, message]));
+  }
+
+  void _add(dynamic raw, {int? replyToTurnId}) {
+    if (raw is! Map) return;
+    final map = raw.cast<String, dynamic>();
+    final msgId = map['id'];
+    final attachReply = replyToTurnId != null &&
+        map['reply_to_turn_id'] == null &&
+        map['role'] != 'user' &&
+        msgId is int &&
+        msgId != replyToTurnId;
+    addIncomingMessage(Message.fromJson(
+      attachReply ? {...map, 'reply_to_turn_id': replyToTurnId} : map,
+    ));
   }
 
   void applyRealtimeEvent(Map<String, dynamic> envelope) {
-    final type = '${envelope['type'] ?? ''}';
-    final payload = envelope['payload'];
-    if (payload is Map) {
-      final raw = payload['message'];
-      if ((type == 'chat.message' || type == 'chat.proactive' || type == 'chat.divider' || type == 'chat.error' || type == 'chat.stopped' || type == 'chat.cancelled') && raw is Map) {
-        addIncomingMessage(Message.fromJson(Map<String, dynamic>.from(raw)));
+    final data = envelope['payload'];
+    if (data is! Map<String, dynamic>) return;
+    final turnId = data['turn_id'] is int ? data['turn_id'] as int : null;
+    _add(data['message'], replyToTurnId: turnId);
+    if (turnId != null) accept(data);
+  }
+
+  void accept(Map<String, dynamic> data) {
+    final id = data['turn_id'];
+    final turnId = id is int ? id : null;
+    _add(data['message'], replyToTurnId: turnId);
+    _add(data['result'], replyToTurnId: turnId);
+    final card = data['card_id'];
+    if (card is String) state = state.copyWith(cards: {...state.cards, card});
+    if (turnId == null) return;
+    final requestId = data['request_id'];
+    if (requestId is String) _acceptedRequests[requestId] = turnId;
+    if (_ended.contains(turnId)) return;
+    if (['failed', 'cancelled', 'completed'].contains(data['status'])) {
+      _finish(turnId, error: data['error'] as String?);
+      return;
+    }
+    if (state.turns.contains(turnId)) {
+      if (state.activity == '等待恢复' && turnId == state.turns.first) _subscribe();
+      return;
+    }
+    final turns = [...state.turns, turnId]..sort();
+    final start = turns.first == turnId;
+    state = state.copyWith(turns: turns, streaming: true);
+    if (start) _subscribe();
+  }
+
+  void _finish(int id, {String? error}) {
+    _ended.add(id);
+    final wasFirst = state.turns.firstOrNull == id;
+    final turns = state.turns.where((t) => t != id).toList();
+    state = state.copyWith(turns: turns, error: error);
+    if (wasFirst) _subscribe();
+  }
+
+  void _subscribe() {
+    final ticket = ++_watch;
+    final id = state.turns.firstOrNull;
+    state = state.copyWith(
+      streaming: id != null,
+      activity: '',
+      streamingText: '',
+      streamingCommentary: '',
+      streamingTools: const [],
+    );
+    if (id != null) unawaited(_observe(id, ticket));
+  }
+
+  void retryConnection() {
+    if (state.turns.isNotEmpty) _subscribe();
+    unawaited(refresh());
+  }
+
+  Future<void> _observe(int id, int ticket) async {
+    final api = _api()!;
+    bool current() => ref.mounted && ticket == _watch;
+    var seq = 0;
+    var failures = 0;
+    while (current()) {
+      try {
+        await for (final frame in api.follow(id, seq)) {
+          if (!current()) return;
+          final data = frame.data;
+          if (data['seq'] is int) seq = data['seq'];
+          if (state.activity == '正在恢复') state = state.copyWith(activity: '');
+          failures = 0;
+          if (frame.event == 'message.snapshot') {
+            state = state.copyWith(
+              streamingText: data['text'],
+              streamingCommentary: data['commentary'],
+              streamingTools: (data['tools'] as List)
+                  .cast<Map<String, dynamic>>()
+                  .map(ToolTraceEntry.fromJson)
+                  .toList(),
+            );
+          } else if (['message.completed', 'message.failed', 'message.cancelled'].contains(frame.event)) {
+            _add(data['message'], replyToTurnId: id);
+            _finish(id, error: data['error'] as String?);
+            return;
+          } else {
+            _frame(frame);
+          }
+        }
+      } catch (_) {
+        /* Query the original turn before reconnecting. */
       }
+      if (!current()) return;
+      state = state.copyWith(activity: '正在恢复');
+      try {
+        final result = await api.turn(id);
+        if (!current()) return;
+        accept(result);
+        if (!current()) return;
+      } catch (_) {}
+      if (++failures >= 3) {
+        state = state.copyWith(streaming: false, activity: '等待恢复', error: '连接中断，回复可能仍在生成。请重新连接查看。');
+        return;
+      }
+      await Future<void>.delayed(Duration(seconds: failures));
     }
   }
 
@@ -235,160 +422,157 @@ class ChatController extends Notifier<ChatState> {
         );
   }
 
-  Future<void> sendMessage({
+  void _frame(SseFrame frame) {
+    final data = frame.data;
+    switch (frame.event) {
+      case 'message.delta':
+        state = state.copyWith(streamingText: state.streamingText + '${data['delta'] ?? ''}');
+        break;
+      case 'message.commentary':
+        final text = '${data['text'] ?? ''}'.trim();
+        if (text.isNotEmpty) state = state.copyWith(streamingCommentary: text);
+        break;
+      case 'tool.progress':
+        final raw = data['tool'];
+        if (raw is Map) {
+          final updated = ToolTraceEntry.fromJson(Map<String, dynamic>.from(raw));
+          final tools = [...state.streamingTools];
+          final idx = tools.indexWhere(
+            (t) => t.id == updated.id || (updated.callId != null && t.callId == updated.callId),
+          );
+          if (idx >= 0) {
+            tools[idx] = updated;
+          } else {
+            tools.add(updated);
+          }
+          state = state.copyWith(streamingTools: tools);
+        }
+        break;
+    }
+  }
+
+  Future<bool> sendMessage({
     required String text,
     Map<String, dynamic>? quoteRef,
     List<String> attachmentIds = const [],
+    bool interrupt = false,
+    String? requestId,
   }) async {
-    if (state.streaming) return;
     final api = _api();
-    if (api == null) {
-      state = state.copyWith(error: '请先在设置中配置服务器地址与 Token');
-      return;
-    }
+    if (api == null || state.accepting || state.command.isNotEmpty) return false;
     final trimmed = text.trim();
-    if (trimmed.isEmpty && attachmentIds.isEmpty) return;
-
-    if (trimmed.startsWith('/') && attachmentIds.isEmpty) {
-      await executeCommand(trimmed);
-      return;
-    }
-
-    final tempId = -DateTime.now().microsecondsSinceEpoch;
-    final tempUser = Message(
-      id: tempId,
-      segmentId: 0,
-      role: 'user',
-      contentMd: trimmed,
-      quoteRef: quoteRef,
-      sourceType: 'user',
-      createdAt: DateTime.now().toUtc().toIso8601String(),
-    );
-    state = state.copyWith(
-      messages: [...state.messages, tempUser],
-      streaming: true,
-      streamingText: '',
-      streamingCommentary: '',
-      streamingTools: const [],
-      clearError: true,
-    );
-
+    if (attachmentIds.isEmpty && trimmed.isEmpty) return false;
+    if (attachmentIds.isEmpty && trimmed.startsWith('/')) return executeCommand(trimmed);
+    final gen = _generation;
+    state = state.copyWith(accepting: true, clearError: true);
     try {
-      await for (final frame in api.streamMessage(
-        text: trimmed,
-        quoteRef: quoteRef,
-        attachmentIds: attachmentIds,
-      )) {
-        final data = frame.data;
-        final type = frame.event;
-        switch (type) {
-          case 'message.user':
-            final raw = data['message'];
-            if (raw is Map) {
-              final real = Message.fromJson(Map<String, dynamic>.from(raw));
-              state = state.copyWith(
-                messages: _sorted([
-                  ...state.messages.where((m) => m.id != tempId && m.id != real.id),
-                  real,
-                ]),
-              );
-            }
-            break;
-          case 'message.delta':
-            state = state.copyWith(streamingText: state.streamingText + '${data['delta'] ?? ''}');
-            break;
-          case 'message.commentary':
-            final text = '${data['text'] ?? ''}'.trim();
-            if (text.isNotEmpty) state = state.copyWith(streamingCommentary: text);
-            break;
-          case 'tool.progress':
-            final raw = data['tool'];
-            if (raw is Map) {
-              final updated = ToolTraceEntry.fromJson(Map<String, dynamic>.from(raw));
-              final tools = [...state.streamingTools];
-              final idx = tools.indexWhere(
-                (t) => t.id == updated.id || (updated.callId != null && t.callId == updated.callId),
-              );
-              if (idx >= 0) {
-                tools[idx] = updated;
-              } else {
-                tools.add(updated);
-              }
-              state = state.copyWith(streamingTools: tools);
-            }
-            break;
-          case 'message.completed':
-          case 'message.failed':
-          case 'message.cancelled':
-            final raw = data['message'];
-            if (raw is Map) {
-              addIncomingMessage(Message.fromJson(Map<String, dynamic>.from(raw)));
-            }
-            if (type == 'message.failed') {
-              state = state.copyWith(error: '${data['error'] ?? 'Hermes 调用失败'}');
-            }
-            state = state.copyWith(
-              streaming: false,
-              streamingText: '',
-              streamingCommentary: '',
-              streamingTools: const [],
-            );
-            break;
+      if (api.turns) {
+        // WS may acknowledge a request even when its HTTP response was lost.
+        final known = _acceptedRequests[requestId];
+        if (known != null) {
+          final acknowledged = await api.turn(known);
+          if (!_current(gen)) return false;
+          accept(acknowledged);
+          return true;
+        }
+        final replace = interrupt && state.turns.isNotEmpty;
+        if (replace && state.turns.length > 1) throw TalariaApiException('请先取消排队的消息');
+        if (replace && !api.atomicInterrupt) {
+          throw TalariaApiException('请升级服务端以使用直接插嘴，或改为排队发送');
+        }
+        final replacedId = replace ? state.turns.first : null;
+        final data = await api.startTurn({
+          if (replace) 'interrupt_turn_id': replacedId,
+          'text': trimmed,
+          'attachment_ids': attachmentIds,
+          'quote_ref': quoteRef,
+          'client_request_id': requestId ?? DateTime.now().microsecondsSinceEpoch.toString(),
+        });
+        if (!_current(gen)) return false;
+        if (replacedId != null && data['turn_id'] != replacedId && !_ended.contains(replacedId)) {
+          try {
+            final stopped = await api.turn(replacedId);
+            if (!_current(gen)) return false;
+            accept(stopped);
+          } catch (_) {
+            _finish(replacedId);
+          }
+        }
+        accept(data);
+      } else {
+        if (state.streaming) return false;
+        state = state.copyWith(streaming: true);
+        try {
+          await for (final frame in api.streamMessage(
+            text: trimmed,
+            quoteRef: quoteRef,
+            attachmentIds: attachmentIds,
+          )) {
+            if (!_current(gen)) return false;
+            _add(frame.data['message']);
+            _frame(frame);
+            if (frame.event == 'message.failed') state = state.copyWith(error: frame.data['error']);
+          }
+        } finally {
+          if (_current(gen)) _subscribe();
         }
       }
-      if (state.streaming) {
-        state = state.copyWith(
-          streaming: false,
-          streamingText: '',
-          streamingCommentary: '',
-          streamingTools: const [],
-        );
-        await refresh();
-      }
-    } on TalariaApiException catch (e) {
-      state = state.copyWith(
-        streaming: false,
-        streamingText: '',
-        streamingCommentary: '',
-        streamingTools: const [],
-        error: e.message,
-      );
+      return true;
     } catch (e) {
-      state = state.copyWith(
-        streaming: false,
-        streamingText: '',
-        streamingCommentary: '',
-        streamingTools: const [],
-        error: '发送失败：$e',
-      );
+      if (_current(gen)) state = state.copyWith(error: '发送未确认，请核对后重试：$e');
+      return false;
+    } finally {
+      if (_current(gen)) state = state.copyWith(accepting: false);
     }
   }
 
-  Future<void> executeCommand(String command) async {
+  Future<bool> executeCommand(String command) async {
     final api = _api();
-    if (api == null) {
-      state = state.copyWith(error: '请先在设置中配置服务器地址与 Token');
-      return;
+    if (api == null || state.command.isNotEmpty) return false;
+    if (!api.turns && command.trim() != '/new') {
+      state = state.copyWith(error: '当前服务端尚未支持安全指令，请升级后重试');
+      return false;
     }
-    final trimmed = command.trim();
-    if (!trimmed.startsWith('/') || trimmed.length <= 1) return;
-    state = state.copyWith(clearError: true);
+    if (command.trim().contains('\n')) {
+      state = state.copyWith(error: '请分开发送指令');
+      return false;
+    }
+    final gen = _generation;
+    state = state.copyWith(command: command.split(' ').first, clearError: true);
     try {
-      await api.executeCommand(trimmed);
+      final result = await api.executeCommand(command).timeout(const Duration(seconds: 20));
+      if (!_current(gen)) return false;
+      _add(result['message']);
       await refresh();
-    } on TalariaApiException catch (e) {
-      state = state.copyWith(error: e.message);
+      return true;
+    } catch (e) {
+      if (_current(gen)) state = state.copyWith(error: e is TimeoutException ? '指令超时，请先核对执行结果' : '$e');
+      return false;
+    } finally {
+      if (_current(gen)) state = state.copyWith(command: '');
     }
   }
 
-  Future<void> stop() async {
+  Future<void> stop([int? turn]) async {
     final api = _api();
     if (api == null) return;
+    final id = turn ?? state.turns.firstOrNull;
+    final gen = _generation;
     try {
-      final stopped = await api.stopMessage();
-      if (!stopped) state = state.copyWith(streaming: false);
-    } on TalariaApiException catch (e) {
-      state = state.copyWith(error: e.message);
+      if (id == null) {
+        if (!api.turns) await api.stopMessage().timeout(const Duration(seconds: 10));
+        if (_current(gen)) _subscribe();
+      } else {
+        if (state.turns.firstOrNull == id) state = state.copyWith(activity: '正在停止');
+        await api.stopTurn(id);
+        final status = await api.turn(id);
+        if (_current(gen)) {
+          accept(status);
+          if (state.activity == '正在停止' && state.turns.firstOrNull == id) _subscribe();
+        }
+      }
+    } catch (e) {
+      if (_current(gen)) state = state.copyWith(error: '停止未确认：$e', activity: '');
     }
   }
 
@@ -475,8 +659,8 @@ class FeedController extends Notifier<FeedState> {
         clearError: true,
       );
       unawaited(_cache(result));
-    } on TalariaApiException catch (e) {
-      state = state.copyWith(loading: false, error: e.message);
+    } catch (e) {
+      state = state.copyWith(loading: false, error: '$e');
     }
   }
 
@@ -504,8 +688,8 @@ class FeedController extends Notifier<FeedState> {
     try {
       final updated = await api.markFeedRead(item.id);
       _replace(updated);
-    } on TalariaApiException catch (e) {
-      state = state.copyWith(error: e.message);
+    } catch (e) {
+      state = state.copyWith(error: '$e');
     }
   }
 
@@ -515,8 +699,8 @@ class FeedController extends Notifier<FeedState> {
     try {
       final updated = await api.patchFeed(item.id, {'is_starred': !item.isStarred});
       _replace(updated);
-    } on TalariaApiException catch (e) {
-      state = state.copyWith(error: e.message);
+    } catch (e) {
+      state = state.copyWith(error: '$e');
     }
   }
 
@@ -526,8 +710,8 @@ class FeedController extends Notifier<FeedState> {
     try {
       await api.patchFeed(item.id, {'is_archived': true, 'is_read': true});
       _replace(item.copyWith(isArchived: true, isRead: true));
-    } on TalariaApiException catch (e) {
-      state = state.copyWith(error: e.message);
+    } catch (e) {
+      state = state.copyWith(error: '$e');
     }
   }
 }

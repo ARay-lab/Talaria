@@ -1,5 +1,8 @@
-﻿import 'package:material_ui/material_ui.dart';
-import 'package:url_launcher/url_launcher.dart';
+import 'dart:async';
+
+import 'package:material_ui/material_ui.dart';
+
+import '../core/links.dart';
 
 import 'parser.dart';
 
@@ -12,6 +15,7 @@ class OpenUIRenderer extends StatefulWidget {
   const OpenUIRenderer({
     super.key,
     required this.document,
+    this.submitted = false,
     required this.cardId,
     required this.onSubmit,
     this.messageId,
@@ -19,6 +23,7 @@ class OpenUIRenderer extends StatefulWidget {
   });
 
   final OpenUIDocument document;
+  final bool submitted;
   final String cardId;
   final OpenUIActionCallback onSubmit;
   final int? messageId;
@@ -33,24 +38,36 @@ class _OpenUIRendererState extends State<OpenUIRenderer> {
   final Map<String, Set<String>> _choiceSelections = {};
   final Map<String, String> _formValues = {};
   bool _submitting = false;
+  bool _done = false;
+  bool get _busy => _submitting || _done || widget.submitted;
+  bool _choice = false;
+  bool _hasAction = false;
 
   Map<String, dynamic> _payload([Map<String, dynamic> extra = const {}]) => {
-        'card_id': widget.cardId,
-        if (widget.messageId != null) 'message_id': widget.messageId,
-        if (widget.feedItemId != null) 'feed_item_id': widget.feedItemId,
-        ...extra,
-      };
+    'card_id': widget.cardId,
+    if (widget.messageId != null) 'message_id': widget.messageId,
+    if (widget.feedItemId != null) 'feed_item_id': widget.feedItemId,
+    if (_choiceSelections.isNotEmpty)
+      'choices': {for (final item in _choiceSelections.entries) item.key: item.value.toList()..sort()},
+    if (_formValues.isNotEmpty) 'values': Map.of(_formValues),
+    ...extra,
+  };
 
   Future<void> _emit(String actionId, Map<String, dynamic> payload) async {
-    if (_submitting) return;
+    if (_busy) return;
     setState(() => _submitting = true);
     try {
-      await widget.onSubmit(actionId, _payload(payload));
-    } catch (_) {
+      await widget.onSubmit(actionId, _payload(payload)).timeout(const Duration(seconds: 20));
+      _done = true;
+      _selectedAction = actionId;
+    } catch (error) {
       if (mounted) {
-        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-          const SnackBar(content: Text('操作提交失败，请稍后重试')),
-        );
+        final message = switch (error) {
+          TimeoutException() => '未确认提交结果，请刷新后查看。已保留选择。',
+          StateError() => error.message,
+          _ => '未确认提交结果，已保留选择。请刷新或重试。',
+        };
+        ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(content: Text(message)));
       }
     } finally {
       if (mounted) setState(() => _submitting = false);
@@ -58,7 +75,6 @@ class _OpenUIRendererState extends State<OpenUIRenderer> {
   }
 
   Future<void> _tapAction(String id) async {
-    setState(() => _selectedAction = id);
     await _emit(id, {'action_id': id});
   }
 
@@ -71,7 +87,20 @@ class _OpenUIRendererState extends State<OpenUIRenderer> {
         text: 'OpenUI 卡片暂时没有可渲染内容',
       );
     }
-    return _buildValue(context, root, 0, <String>{});
+    _choice = false;
+    _hasAction = false;
+    final view = _buildValue(context, root, 0, <String>{});
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        AbsorbPointer(absorbing: _busy, child: view),
+        if (_choice && !_hasAction) FilledButton(onPressed: _busy ? null : _submitForm, child: const Text('提交')),
+        if (_submitting)
+          const LinearProgressIndicator(semanticsLabel: '正在提交')
+        else if (_done || widget.submitted)
+          const Padding(padding: EdgeInsets.only(top: 8), child: Text('已提交')),
+      ],
+    );
   }
 
   OpenUIValue? _resolve(OpenUIValue? value, Set<String> visiting) {
@@ -409,34 +438,36 @@ class _OpenUIRendererState extends State<OpenUIRenderer> {
           mainAxisSize: MainAxisSize.min,
           children: [
             for (final entry in values)
-              Builder(builder: (context) {
-                final resolved = _resolve(entry, visiting);
-                if (resolved is OpenUICall && resolved.name == 'ListItem') {
-                  final title = _string(_arg(resolved, 0, 'title'), visiting);
-                  final subtitle = _arg(resolved, 1, 'subtitle');
-                  return ListTile(
-                    dense: true,
-                    contentPadding: EdgeInsets.zero,
-                    leading: Icon(Icons.radio_button_unchecked, size: 18, color: scheme.primary),
-                    title: Text(title, style: textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w600)),
-                    subtitle: subtitle == null ? null : Text(_string(subtitle, visiting)),
+              Builder(
+                builder: (context) {
+                  final resolved = _resolve(entry, visiting);
+                  if (resolved is OpenUICall && resolved.name == 'ListItem') {
+                    final title = _string(_arg(resolved, 0, 'title'), visiting);
+                    final subtitle = _arg(resolved, 1, 'subtitle');
+                    return ListTile(
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      leading: Icon(Icons.radio_button_unchecked, size: 18, color: scheme.primary),
+                      title: Text(title, style: textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w600)),
+                      subtitle: subtitle == null ? null : Text(_string(subtitle, visiting)),
+                    );
+                  }
+                  return Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 4),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Padding(
+                          padding: const EdgeInsets.only(top: 6),
+                          child: Icon(Icons.circle, size: 6, color: scheme.primary),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(child: _buildValue(context, entry, depth + 1, visiting)),
+                      ],
+                    ),
                   );
-                }
-                return Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 4),
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Padding(
-                        padding: const EdgeInsets.only(top: 6),
-                        child: Icon(Icons.circle, size: 6, color: scheme.primary),
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(child: _buildValue(context, entry, depth + 1, visiting)),
-                    ],
-                  ),
-                );
-              }),
+                },
+              ),
           ],
         );
 
@@ -454,16 +485,7 @@ class _OpenUIRendererState extends State<OpenUIRenderer> {
         final subtitle = _arg(call, 2, 'subtitle');
         return InkWell(
           borderRadius: BorderRadius.circular(16),
-          onTap: url.isEmpty
-              ? null
-              : () async {
-                  final uri = Uri.tryParse(url);
-                  if (uri != null) {
-                    try {
-                      await launchUrl(uri, mode: LaunchMode.externalApplication);
-                    } catch (_) {}
-                  }
-                },
+          onTap: url.isEmpty ? null : () => openWebLink(context, url),
           child: Container(
             padding: const EdgeInsets.all(14),
             decoration: BoxDecoration(
@@ -530,39 +552,43 @@ class _OpenUIRendererState extends State<OpenUIRenderer> {
         );
 
       case 'ActionButtons':
+        _hasAction = true;
         final actions = _list(_arg(call, 0, 'actions'), visiting);
         return Wrap(
           spacing: 8,
           runSpacing: 8,
           children: [
             for (final rawAction in actions)
-              Builder(builder: (context) {
-                final resolved = _resolve(rawAction, visiting);
-                String id;
-                String label;
-                String style;
-                if (resolved is OpenUICall && resolved.name == 'Action') {
-                  id = _string(_arg(resolved, 0, 'id'), visiting, 'action');
-                  label = _string(_arg(resolved, 1, 'label'), visiting, id);
-                  style = _string(resolved.named['style'], visiting, 'secondary');
-                } else {
-                  id = _string(rawAction, visiting);
-                  label = id;
-                  style = 'secondary';
-                }
-                final selected = _selectedAction == id;
-                return _RenderActionButton(
-                  label: label,
-                  style: style,
-                  selected: selected,
-                  busy: _submitting,
-                  onTap: () => _tapAction(id),
-                );
-              }),
+              Builder(
+                builder: (context) {
+                  final resolved = _resolve(rawAction, visiting);
+                  String id;
+                  String label;
+                  String style;
+                  if (resolved is OpenUICall && resolved.name == 'Action') {
+                    id = _string(_arg(resolved, 0, 'id'), visiting, 'action');
+                    label = _string(_arg(resolved, 1, 'label'), visiting, id);
+                    style = _string(resolved.named['style'], visiting, 'secondary');
+                  } else {
+                    id = _string(rawAction, visiting);
+                    label = id;
+                    style = 'secondary';
+                  }
+                  final selected = _selectedAction == id;
+                  return _RenderActionButton(
+                    label: label,
+                    style: style,
+                    selected: selected,
+                    busy: _busy,
+                    onTap: () => _tapAction(id),
+                  );
+                },
+              ),
           ],
         );
 
       case 'ChoiceList':
+        _choice = true;
         final id = _argString(call, 0, 'id', visiting, 'decision');
         final choices = _list(_arg(call, 1, 'choices'), visiting);
         final multi = _argBool(call, 2, 'multi', visiting);
@@ -572,28 +598,31 @@ class _OpenUIRendererState extends State<OpenUIRenderer> {
           runSpacing: 8,
           children: [
             for (final rawChoice in choices)
-              Builder(builder: (context) {
-                final resolved = _resolve(rawChoice, visiting);
-                String value;
-                String label;
-                if (resolved is OpenUICall && resolved.name == 'Choice') {
-                  value = _string(_arg(resolved, 0, 'value'), visiting);
-                  label = _string(_arg(resolved, 1, 'label'), visiting, value);
-                } else {
-                  value = _string(rawChoice, visiting);
-                  label = value;
-                }
-                final isSelected = selected.contains(value);
-                return FilterChip(
-                  label: Text(label),
-                  selected: isSelected,
-                  onSelected: (_) => _toggleChoice(id, value, multi),
-                );
-              }),
+              Builder(
+                builder: (context) {
+                  final resolved = _resolve(rawChoice, visiting);
+                  String value;
+                  String label;
+                  if (resolved is OpenUICall && resolved.name == 'Choice') {
+                    value = _string(_arg(resolved, 0, 'value'), visiting);
+                    label = _string(_arg(resolved, 1, 'label'), visiting, value);
+                  } else {
+                    value = _string(rawChoice, visiting);
+                    label = value;
+                  }
+                  final isSelected = selected.contains(value);
+                  return FilterChip(
+                    label: Text(label),
+                    selected: isSelected,
+                    onSelected: _busy ? null : (_) => _toggleChoice(id, value, multi),
+                  );
+                },
+              ),
           ],
         );
 
       case 'QuickForm':
+        _hasAction = true;
         final fields = _list(_arg(call, 0, 'fields'), visiting);
         final submitLabel = _argString(call, 1, 'submit_label', visiting, '提交');
         final widgets = <Widget>[];
@@ -622,10 +651,7 @@ class _OpenUIRendererState extends State<OpenUIRenderer> {
             ...widgets,
             Align(
               alignment: Alignment.centerRight,
-              child: FilledButton(
-                onPressed: _submitting ? null : _submitForm,
-                child: Text(submitLabel),
-              ),
+              child: FilledButton(onPressed: _busy ? null : _submitForm, child: Text(submitLabel)),
             ),
           ],
         );
@@ -657,8 +683,6 @@ class _OpenUIRendererState extends State<OpenUIRenderer> {
           ..add(value);
       }
     });
-    final values = selected.toList()..sort();
-    await _emit('choice:$id', {'choice_id': id, 'values': values, 'multi': multi});
   }
 
   Future<void> _submitForm() async {

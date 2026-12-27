@@ -11,6 +11,7 @@ data class ParsedEvent(
     val notifyLevel: String?,
     val notifyTitle: String,
     val notifyBody: String,
+    val targetId: Long,
 )
 
 /**
@@ -43,6 +44,20 @@ object BackgroundPolicy {
         }
     }
 
+    fun shouldNotify(mode: String, foreground: Boolean, interactive: Boolean, locked: Boolean): Boolean =
+        mode != "off" && (mode == "always" || !foreground || !interactive || locked)
+
+    // A missing snapshot is not evidence that the server has no events.
+    // Reconnects keep their own cursor even if the UI snapshot is newer.
+    fun connectionCursor(
+        base: String, previousBase: String?, previousCursor: Long,
+        snapshotBase: String?, snapshot: Long?,
+    ): Long? = when {
+        base == previousBase -> previousCursor
+        base == snapshotBase -> snapshot?.takeIf { it >= 0 }
+        else -> null
+    }
+
     fun wsUrl(baseUrl: String, since: Long): String {
         var base = baseUrl.trim().trimEnd('/')
         base = when {
@@ -67,6 +82,8 @@ object BackgroundPolicy {
             val notify = obj.optJSONObject("notify")
             if (eventId <= 0 && notify == null) return null
             ParsedEvent(
+                targetId = obj.optJSONObject("payload")?.optLong(
+                    if (type.startsWith("feed.")) "feed_item_id" else "message_id", 0L) ?: 0L,
                 eventId = eventId,
                 type = type,
                 notifyLevel = notify?.optString("level", "normal"),
@@ -86,7 +103,11 @@ object ServicePrefs {
     private const val KEY_ASSISTANT = "assistant_name"
     private const val KEY_ENABLED = "enabled"
     private const val KEY_LAST_EVENT = "last_event_id"
-    private const val KEY_APP_FOREGROUND = "app_foreground"
+    @Volatile private var visible = false
+    fun notificationMode(context: Context) = prefs(context).getString("notifications", "background") ?: "background"
+    fun setNotificationMode(context: Context, mode: String) {
+        prefs(context).edit().putString("notifications", mode).apply()
+    }
     private const val KEY_CURSOR_BASE = "cursor_base_url"
 
     private fun prefs(context: Context): SharedPreferences =
@@ -103,34 +124,41 @@ object ServicePrefs {
         prefs(context).edit().putBoolean(KEY_ENABLED, enabled).apply()
     }
 
-    fun setAppForeground(context: Context, foreground: Boolean) {
-        prefs(context).edit().putBoolean(KEY_APP_FOREGROUND, foreground).apply()
+    fun setAppForeground(foreground: Boolean) {
+        visible = foreground
     }
 
-    fun isAppForeground(context: Context): Boolean = prefs(context).getBoolean(KEY_APP_FOREGROUND, false)
+    fun isAppForeground(): Boolean = visible
 
     fun saveConfig(context: Context, baseUrl: String, token: String, assistantName: String?) {
         val editor = prefs(context).edit()
             .putString(KEY_BASE_URL, baseUrl.trim())
             .putString(KEY_TOKEN, token.trim())
+        if (baseUrl.trim() != ServicePrefs.baseUrl(context)) {
+            editor.remove("bootstrap_server").remove("bootstrap_cursor")
+        }
         if (!assistantName.isNullOrBlank()) editor.putString(KEY_ASSISTANT, assistantName.trim())
         editor.apply()
     }
 
-    /**
-     * Returns true when the configured server URL changed since the last cursor
-     * was stored, resetting the persisted cursor so events from the previous
-     * server cannot skip lower event ids on the new server.
-     */
-    fun syncCursorServer(context: Context): Boolean {
+    fun setBootstrap(context: Context, baseUrl: String, cursor: Long) {
+        if (cursor < 0 || baseUrl != ServicePrefs.baseUrl(context)) return
+        prefs(context).edit().putString("bootstrap_server", baseUrl)
+            .putLong("bootstrap_cursor", cursor).apply()
+    }
+
+    fun connectionCursor(context: Context): Long? {
         val p = prefs(context)
-        val base = baseUrl(context)
-        if (p.getString(KEY_CURSOR_BASE, null) == base) return false
-        p.edit()
-            .putString(KEY_CURSOR_BASE, base)
-            .putLong(KEY_LAST_EVENT, 0L)
-            .apply()
-        return true
+        return BackgroundPolicy.connectionCursor(
+            baseUrl(context), p.getString(KEY_CURSOR_BASE, null), lastEventId(context),
+            p.getString("bootstrap_server", null), p.getLong("bootstrap_cursor", -1L),
+        )
+    }
+
+    fun cursorServer(context: Context): String? = prefs(context).getString(KEY_CURSOR_BASE, null)
+
+    fun bindCursor(context: Context, base: String, cursor: Long) {
+        prefs(context).edit().putString(KEY_CURSOR_BASE, base).putLong(KEY_LAST_EVENT, cursor).apply()
     }
 
     fun setLastEventId(context: Context, eventId: Long) {

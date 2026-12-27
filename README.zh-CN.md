@@ -26,7 +26,7 @@
 - **单一主对话流与侧边栏导航**：去底部多 Tab，打开直接进入主对话；支持通过 `/new` 与 `/compact` 在同一时间线中插入视觉分割线，保留完整历史与 Hindsight 长期记忆。
 - **高质量富内容与执行透明感**：完整 Markdown、代码块高亮与一键复制、可手势横向滚动与全屏查看的宽表格、图片/文件收发，以及可折叠的 Agent 工具执行过程胶囊。
 - **OpenUI 原生流式交互卡片 v1**：借鉴 `thesysdev/openui` 的紧凑行式 DSL 理念，在 Flutter 端原生渲染确认按钮、单选/多选、指标卡、提示卡、链接卡与轻量表单，点击直接回传 Hermes。
-- **全量 Hermes Slash 指令透传**：输入 `/` 自动提示指令清单，所有 `/xxx` 指令原样透传，不裁剪未知或插件指令。
+- **指令与回合恢复**　默认支持本地 /new、/status 和 /help。其他指令和上下文压缩需要配置指令桥。新版服务端支持断线恢复、排队和定向停止。
 - **零第三方服务的 Android 主动提醒**：由原生 Kotlin `ForegroundService` 维持 OkHttp WSS 长连接（心跳、指数退避重连、本地 SQLite 游标补拉、分级原生通知渠道），后台不拉起 Flutter 引擎，轻量稳定。
 - **Android 系统级分享接收**：在浏览器、相册、文件管理器或任意 App 中点击「分享 → Talaria」，通过轻量底部面板一键发送到 **对话 / 动态 / 空间**。
 - **Feed 动态聚合页**：集中呈现定时任务产出、每日简报与助手主动发现，支持未读/收藏/归档筛选与一键**引用到主对话**。
@@ -54,7 +54,7 @@ flowchart TB
         Server["Talaria Server (FastAPI + SQLite WAL)\nREST · SSE · WebSocket Hub · 事件日志 · 附件托管"]
         MCP["Talaria MCP Server\n(/mcp Streamable HTTP)"]
         Hermes["Hermes Agent\napi_server · Gateway · Cron · Skills · Hindsight"]
-        Server -- "HTTP / SSE (对话与全量 Slash 指令)" --> Hermes
+        Server -- "HTTP / SSE (对话与可选指令桥)" --> Hermes
         Hermes -- "MCP 工具调用 (主动消息与动态发布)" --> MCP
         MCP <--> Server
     end
@@ -180,7 +180,7 @@ cd app/android
 
 ## 路线图
 
-- [x] **Phase 1**：单一时间线主对话、富文本/横滑表格/代码/附件、工具状态胶囊、OpenUI v1 原生卡片、全量 Slash 指令透传、Kotlin 前台 WSS 保活与原生通知、Android 系统分享、Feed 动态页 v1、Talaria MCP Server 与 Hermes Skill。
+- [x] **Phase 1**：单一时间线主对话、富文本/横滑表格/代码/附件、工具状态胶囊、OpenUI v1 原生卡片、本地指令与可选指令桥、Kotlin 前台 WSS 保活与原生通知、Android 系统分享、Feed 动态页 v1、Talaria MCP Server 与 Hermes Skill。
 - [ ] **Phase 2**：Goals 目标追踪、Ideas 双向点子池、Jetpack Glance Android 桌面小部件、多地址（局域网 / Tailscale / 外网）自动探测切换。
 - [ ] **Phase 3**：Spaces 双引擎专属小应用（OpenUI 空间 + 沙盒 Web Mini-App 与 `window.talaria` 桥接）、OpenUI v2 组件、桌面端与 iOS 适配。
 

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import time
 from pathlib import Path
 from typing import Any
 
@@ -9,8 +10,6 @@ import httpx
 from talaria_server.config import Settings
 
 from .client import HermesClient
-from .parser import HermesEvent
-
 
 BASELINE_COMMANDS: list[dict[str, Any]] = [
     {"name": "new", "description": "开启新对话段落（保留长期记忆）", "args": "", "source": "builtin"},
@@ -58,6 +57,8 @@ class CommandService:
         bridge_client: httpx.AsyncClient | None = None,
     ) -> None:
         self.settings = settings
+        self._registry = []
+        self._expires = 0.0
         self._owns_hermes = hermes_client is None and bridge_client is None
         self.hermes_client = hermes_client or HermesClient(settings)
         self._owns_bridge = bridge_client is None and bool(settings.hermes_command_bridge_url)
@@ -81,10 +82,10 @@ class CommandService:
                 return []
         if isinstance(client, httpx.AsyncClient):
             headers = {}
-            if self.settings.hermes_api_key:
+            if client is not self.bridge_client and self.settings.hermes_api_key:
                 headers["Authorization"] = f"Bearer {self.settings.hermes_api_key}"
             try:
-                response = await client.get("/api/commands", headers=headers)
+                response = await client.get("/api/commands", headers=headers, timeout=4.0)
             except httpx.HTTPError:
                 return []
             if response.status_code != 200:
@@ -106,6 +107,8 @@ class CommandService:
         return _items_from_payload(payload)
 
     async def list_commands(self, hermes_client: Any | None = None) -> list[dict[str, Any]]:
+        if time.monotonic() < self._expires:
+            return self._registry
         merged: dict[str, dict[str, Any]] = {}
         for raw in BASELINE_COMMANDS:
             item = _normalize_command(raw, "builtin")
@@ -116,11 +119,13 @@ class CommandService:
             if item:
                 item["source"] = str(raw.get("source") or "file")
                 merged[item["name"]] = item
-        for raw in await self._remote_commands(hermes_client):
+        for raw in await self._remote_commands(self.bridge_client or hermes_client):
             item = _normalize_command(raw, "remote")
             if item:
                 merged[item["name"]] = item
-        return list(merged.values())
+        self._registry = list(merged.values())
+        self._expires = time.monotonic() + 300
+        return self._registry
 
     async def execute(
         self,
@@ -128,49 +133,35 @@ class CommandService:
         *,
         message_id: str | int,
         segment_external_id: str | None = None,
-        quote: dict[str, Any] | None = None,
-        attachment_names: list[str] | None = None,
+        session_key: str | None = None,
         hermes_client: Any | None = None,
     ) -> dict[str, Any]:
         if self.bridge_client is not None:
             response = await self.bridge_client.post(
                 "/api/commands/exec",
-                json={"command": command_text, "message_id": str(message_id)},
+                json={
+                    "command": command_text,
+                    "message_id": str(message_id),
+                    "session_key": session_key,
+                    "conversation": f"talaria-{segment_external_id}",
+                },
             )
             if response.status_code >= 400:
                 raise RuntimeError(f"Command bridge HTTP {response.status_code}: {response.text[:200]}")
             data = response.json()
             if isinstance(data, dict):
-                data.setdefault("reply", (data.get("message") or {}).get("content_md", "") if isinstance(data.get("message"), dict) else "")
+                if data.get("error") or data.get("success") is False:
+                    raise RuntimeError(str(data.get("error") or "指令执行失败"))
+                data.setdefault(
+                    "reply",
+                    (data.get("message") or {}).get("content_md", "")
+                    if isinstance(data.get("message"), dict)
+                    else "",
+                )
                 return data
             return {"reply": str(data)}
 
-        fallback = segment_external_id or "commands"
-        deltas: list[str] = []
-        final = ""
-        response_id: str | None = None
-        completed = False
-        streamer = hermes_client or self.hermes_client
-        async for event in streamer.stream_turn(
-            command_text,
-            segment_external_id=fallback,
-            message_id=message_id,
-            quote=quote,
-            attachment_names=attachment_names,
-        ):
-            if event.kind == "delta":
-                deltas.append(event.text)
-            elif event.kind == "completed":
-                final = event.text or "".join(deltas)
-                response_id = event.response_id
-                completed = True
-            elif event.kind == "failed":
-                raise RuntimeError(event.error or "Command execution failed")
-            elif event.kind == "cancelled":
-                raise RuntimeError(event.error or "Command execution cancelled")
-        if not completed:
-            raise RuntimeError("Hermes command stream ended before completion")
-        return {"reply": final, "response_id": response_id}
+        raise RuntimeError("当前未配置 Hermes 指令桥，暂不支持该指令")
 
     async def close(self) -> None:
         if self._owns_hermes and hasattr(self.hermes_client, "close"):

@@ -31,7 +31,7 @@ class Settings:
     hermes_model: str = "hermes-agent"
     hermes_session_key: str = "talaria-main"
     hermes_command_bridge_url: str | None = None
-    hermes_timeout_seconds: float = 60.0
+    hermes_timeout_seconds: float = 120.0
     commands_file: Path | None = None
     assistant_name: str = "Hermes"
     assistant_avatar_url: str | None = None
@@ -53,7 +53,7 @@ class Settings:
             hermes_model=os.getenv("HERMES_MODEL", "hermes-agent"),
             hermes_session_key=os.getenv("HERMES_SESSION_KEY", "talaria-main"),
             hermes_command_bridge_url=bridge.rstrip("/") if bridge else None,
-            hermes_timeout_seconds=float(os.getenv("HERMES_TIMEOUT_SECONDS", "60")),
+            hermes_timeout_seconds=float(os.getenv("HERMES_TIMEOUT_SECONDS", "120")),
             commands_file=Path(commands_file).expanduser() if commands_file else None,
             assistant_name=os.getenv("TALARIA_ASSISTANT_NAME", "Hermes"),
             assistant_avatar_url=os.getenv("TALARIA_ASSISTANT_AVATAR_URL"),

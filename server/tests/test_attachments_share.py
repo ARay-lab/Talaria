@@ -1,5 +1,4 @@
 import pytest
-
 from test_messages_api import FakeHermes, happy_events
 
 
@@ -48,6 +47,7 @@ async def test_share_to_chat_saves_message_and_runs_background_turn(app, client,
     assert "稍后读" in body["message"]["content_md"]
     assert body["message"]["source_type"] == "share"
 
+    assert [e async for e in app.state.services.chat.stream(body["turn_id"])]
     msgs = (await client.get("/api/v1/messages", headers=auth_headers)).json()["messages"]
     assert msgs[-1]["content_md"] == "Hello"
     assert fake.calls
@@ -64,9 +64,7 @@ async def test_share_to_feed_and_unknown_target(app, client, auth_headers):
     item = r.json()["feed_item"]
     assert "example.org" in item["content_md"]
 
-    r = await client.post(
-        "/api/v1/share", headers=auth_headers, json={"target": "bogus", "text": "x"}
-    )
+    r = await client.post("/api/v1/share", headers=auth_headers, json={"target": "bogus", "text": "x"})
     assert r.status_code == 422
 
 
@@ -103,9 +101,7 @@ async def test_interactions_record_and_dispatch_event(app, client, auth_headers)
     assert events[-1]["type"] == "interaction.created"
     assert events[-1]["payload"]["payload"]["service"] == "jellyfin"
 
-    r = await client.post(
-        "/api/v1/interactions", headers=auth_headers, json={"card_id": "card-1"}
-    )
+    r = await client.post("/api/v1/interactions", headers=auth_headers, json={"card_id": "card-1"})
     assert r.status_code == 422
 
 

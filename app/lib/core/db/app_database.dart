@@ -1,4 +1,4 @@
-﻿import 'dart:convert';
+import 'dart:convert';
 
 import 'package:drift/drift.dart';
 import 'package:drift_flutter/drift_flutter.dart';
@@ -132,32 +132,37 @@ class AppDatabase extends _$AppDatabase {
             .toList(),
       );
     });
+    await setMeta('feed_media', _jsonEncode({for (final f in items) f.id.toString(): f.media}));
     if (unreadCount != null) {
       await setMeta('unread_feed_count', '$unreadCount');
     }
   }
 
   Future<List<FeedItem>> readCachedFeed({bool includeArchived = false}) async {
+    final media = _decodeJson(await getMeta('feed_media') ?? '{}', {}) as Map;
     final query = select(cachedFeeds)..orderBy([(t) => OrderingTerm.desc(t.id)]);
     if (!includeArchived) {
       query.where((t) => t.isArchived.equals(false));
     }
     final rows = await query.get();
     return rows
-        .map((r) => FeedItem(
-              id: r.id,
-              title: r.title,
-              summary: r.summary,
-              contentMd: r.contentMd,
-              openuiDsl: r.openuiDsl,
-              sourceTag: r.sourceTag,
-              priority: r.priority,
-              isRead: r.isRead,
-              isStarred: r.isStarred,
-              isArchived: r.isArchived,
-              createdAt: r.createdAt,
-              updatedAt: r.updatedAt,
-            ))
+        .map(
+          (r) => FeedItem(
+            id: r.id,
+            title: r.title,
+            summary: r.summary,
+            contentMd: r.contentMd,
+            openuiDsl: r.openuiDsl,
+            media: (media[r.id.toString()] as List? ?? []).cast<Map<String, dynamic>>(),
+            sourceTag: r.sourceTag,
+            priority: r.priority,
+            isRead: r.isRead,
+            isStarred: r.isStarred,
+            isArchived: r.isArchived,
+            createdAt: r.createdAt,
+            updatedAt: r.updatedAt,
+          ),
+        )
         .toList();
   }
 
@@ -186,4 +191,3 @@ Object? _decodeJson(String raw, Object? fallback) {
 }
 
 String _encodeTools(Message m) => _jsonEncode(m.toolTrace.map((t) => t.toJson()).toList());
-

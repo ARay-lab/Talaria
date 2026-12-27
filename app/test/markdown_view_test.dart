@@ -1,8 +1,47 @@
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:talaria/features/chat/markdown_view.dart';
 
+// The launcher has no platform implementation in a widget test.
+// ignore: depend_on_referenced_packages
+import 'package:url_launcher_platform_interface/url_launcher_platform_interface.dart';
+
+class _UnavailableBrowser extends UrlLauncherPlatform {
+  final calls = <String>[];
+  @override
+  Null get linkDelegate => null;
+  @override
+  Future<bool> launchUrl(String url, LaunchOptions options) async {
+    calls.add(url);
+    return false;
+  }
+}
+
 void main() {
+  testWidgets('link offers a copy fallback when no browser is available', (tester) async {
+    final messenger = tester.binding.defaultBinaryMessenger;
+    String? copied;
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.setData') copied = call.arguments['text'];
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(SystemChannels.platform, null));
+    final original = UrlLauncherPlatform.instance;
+    addTearDown(() => UrlLauncherPlatform.instance = original);
+    final browser = _UnavailableBrowser();
+    UrlLauncherPlatform.instance = browser;
+    const link = 'https://github.com/ARay-lab/Talaria';
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: MarkdownView(link))));
+    final target = find.text(link, findRichText: true).first;
+    await tester.tapAt(tester.getTopLeft(target) + const Offset(18, 9));
+    await tester.pumpAndSettle();
+    expect(browser.calls, [link]);
+    await tester.tap(find.text('复制链接'));
+    await tester.pumpAndSettle();
+    expect(copied, link);
+  });
+
   testWidgets('renders headings, lists, code block and horizontally scrollable table', (tester) async {
     await tester.pumpWidget(
       MaterialApp(
@@ -23,7 +62,44 @@ void main() {
 | HomeLab | 正常 |
 
 ```dart
+// The launcher has no platform implementation in a widget test.
+// ignore: depend_on_referenced_packages
+import 'package:url_launcher_platform_interface/url_launcher_platform_interface.dart';
+
+class _UnavailableBrowser extends UrlLauncherPlatform {
+  final calls = <String>[];
+  @override Null get linkDelegate => null;
+  @override
+  Future<bool> launchUrl(String url, LaunchOptions options) async {
+    calls.add(url);
+    return false;
+  }
+}
+
 void main() {
+  testWidgets('link offers a copy fallback when no browser is available', (tester) async {
+    final messenger = tester.binding.defaultBinaryMessenger;
+    String? copied;
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.setData') copied = call.arguments['text'];
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(SystemChannels.platform, null));
+    final original = UrlLauncherPlatform.instance;
+    addTearDown(() => UrlLauncherPlatform.instance = original);
+    final browser = _UnavailableBrowser();
+    UrlLauncherPlatform.instance = browser;
+    const link = 'https://github.com/ARay-lab/Talaria';
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: MarkdownView(link))));
+    final target = find.text(link, findRichText: true).first;
+    await tester.tapAt(tester.getTopLeft(target) + const Offset(18, 9));
+    await tester.pumpAndSettle();
+    expect(browser.calls, [link]);
+    await tester.tap(find.text('复制链接'));
+    await tester.pumpAndSettle();
+    expect(copied, link);
+  });
+
   print("hello");
 }
 ```
