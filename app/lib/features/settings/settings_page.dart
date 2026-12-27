@@ -73,7 +73,6 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
     try {
       final config = _collect();
       await ref.read(configProvider.notifier).saveConfig(config);
-      await NativeBridge.syncConfig(config);
       ref.invalidate(profileProvider);
       ref.invalidate(commandsProvider);
       if (!mounted) return;
@@ -201,6 +200,31 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
     return ListView(
       padding: const EdgeInsets.fromLTRB(16, 6, 16, 28),
       children: [
+        _SectionCard(
+          title: '对话与阅读',
+          subtitle: '调整此设备上的显示与提醒方式',
+          children: [
+            for (final (key, label, options) in const [
+              ('font', '字号', ['标准', '大', '特大']),
+              ('tools', '工具调用', ['显示', '折叠', '隐藏']),
+              ('interrupt', '生成时发送', ['排队', '直接插嘴']),
+              ('notify', '消息通知', ['仅后台', '每条', '关闭']),
+            ])
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                title: Text(label),
+                trailing: DropdownButton<String>(
+                  value: ref.watch(displayPrefs)[key],
+                  items: [for (final name in options) DropdownMenuItem(value: name, child: Text(name))],
+                  onChanged: (value) {
+                    if (value != null) ref.read(displayPrefs.notifier).set(key, value);
+                  },
+                ),
+              ),
+            Text('排队会依次发送。直接插嘴会先停止当前回复。关闭保活后，后台消息可能延迟。', style: textTheme.bodySmall),
+          ],
+        ),
+        const SizedBox(height: 12),
         _SectionCard(
           title: '连接',
           subtitle: '填写 HomeLab / Tailscale 地址与 Talaria Server 的 Bearer Token',

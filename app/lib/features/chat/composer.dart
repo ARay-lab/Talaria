@@ -36,10 +36,13 @@ class _ComposerState extends ConsumerState<Composer> {
       setState(() => _uploading = true);
       for (final file in files) {
         final bytes = await file.readAsBytes();
-        final attachment = await ref
-            .read(chatControllerProvider.notifier)
-            .uploadAttachment(file.name, bytes);
-        if (mounted) setState(() => _attachments.add(attachment));
+        final attachment = await ref.read(chatControllerProvider.notifier).uploadAttachment(file.name, bytes);
+        if (mounted) {
+          setState(() {
+            _requestId = null;
+            _attachments.add(attachment);
+          });
+        }
       }
     } catch (e) {
       if (mounted) {
@@ -52,37 +55,37 @@ class _ComposerState extends ConsumerState<Composer> {
     }
   }
 
+  String? _requestId;
   Future<void> _send() async {
     if (_uploading) return;
-    final chatState = ref.read(chatControllerProvider);
-    if (chatState.streaming) {
-      await ref.read(chatControllerProvider.notifier).stop();
-      return;
-    }
     final text = _controller.text.trim();
     if (text.isEmpty && _attachments.isEmpty) return;
-    final config = ref.read(configProvider);
-    if (!config.isConfigured) {
+    if (!ref.read(configProvider).isConfigured) {
       widget.onOpenSettings?.call();
       return;
     }
     final quote = ref.read(pendingQuoteProvider);
-    final attachmentIds = _attachments.map((a) => a.id).toList();
+    final ok = await ref
+        .read(chatControllerProvider.notifier)
+        .sendMessage(
+          text: text,
+          quoteRef: quote?.toRef(),
+          attachmentIds: _attachments.map((a) => a.id).toList(),
+          interrupt: ref.read(displayPrefs)['interrupt'] == '直接插嘴',
+          requestId: _requestId ??= DateTime.now().microsecondsSinceEpoch.toString(),
+        );
+    if (!mounted || !ok) return;
     _controller.clear();
-    if (mounted) setState(() => _attachments.clear());
+    setState(() {
+      _attachments.clear();
+      _requestId = null;
+    });
     ref.read(pendingQuoteProvider.notifier).clear();
-    if (text.startsWith('/') && attachmentIds.isEmpty) {
-      await ref.read(chatControllerProvider.notifier).executeCommand(text);
-    } else {
-      await ref.read(chatControllerProvider.notifier).sendMessage(
-            text: text,
-            quoteRef: quote?.toRef(),
-            attachmentIds: attachmentIds,
-          );
-    }
+    _focusNode.requestFocus();
   }
 
   void _pickCommand(SlashCommand command) {
+    _requestId = null;
     final next = '/${command.name} ';
     _controller.text = next;
     _controller.selection = TextSelection.collapsed(offset: next.length);
@@ -105,6 +108,7 @@ class _ComposerState extends ConsumerState<Composer> {
 
     ref.listen<String>(draftProvider, (previous, next) {
       if (next.isNotEmpty) {
+        _requestId = null;
         _controller.text = next;
         _controller.selection = TextSelection.collapsed(offset: next.length);
         _focusNode.requestFocus();
@@ -113,8 +117,9 @@ class _ComposerState extends ConsumerState<Composer> {
       }
     });
 
+    final busy = chat.accepting || chat.command.isNotEmpty;
     final rawText = _controller.text.trimLeft();
-    final slashToken = rawText.startsWith('/') && !rawText.contains(' ') && !rawText.contains('\n');
+    final slashToken = !busy && rawText.startsWith('/') && !rawText.contains(' ') && !rawText.contains('\n');
     final query = slashToken ? rawText.substring(1).toLowerCase() : '';
     final suggestions = slashToken
         ? commands.where((c) => c.name.toLowerCase().startsWith(query)).take(8).toList()
@@ -127,6 +132,17 @@ class _ComposerState extends ConsumerState<Composer> {
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
+          if (chat.turns.length > 1)
+            Row(
+              children: [
+                Expanded(child: Text('已排队 ' + (chat.turns.length - 1).toString() + ' 条')),
+                TextButton(
+                  onPressed: () => ref.read(chatControllerProvider.notifier).stop(chat.turns.last),
+                  child: const Text('取消最后一条'),
+                ),
+              ],
+            ),
+          if (chat.command.isNotEmpty) LinearProgressIndicator(semanticsLabel: '正在执行 ' + chat.command),
           if (quote != null) ...[
             Container(
               padding: const EdgeInsets.fromLTRB(10, 6, 4, 6),
@@ -186,7 +202,12 @@ class _ComposerState extends ConsumerState<Composer> {
                       constraints: const BoxConstraints(maxWidth: 160),
                       child: Text(attachment.filename, overflow: TextOverflow.ellipsis),
                     ),
-                    onDeleted: () => setState(() => _attachments.remove(attachment)),
+                    onDeleted: busy
+                        ? null
+                        : () => setState(() {
+                            _requestId = null;
+                            _attachments.remove(attachment);
+                          }),
                   ),
               ],
             ),
@@ -247,7 +268,7 @@ class _ComposerState extends ConsumerState<Composer> {
               children: [
                 IconButton(
                   tooltip: '添加图片或文件',
-                  onPressed: _uploading ? null : _pickFiles,
+                  onPressed: _uploading || busy ? null : _pickFiles,
                   icon: _uploading
                       ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
                       : Icon(Icons.add_circle_outline_rounded, color: scheme.onSurfaceVariant),
@@ -256,7 +277,10 @@ class _ComposerState extends ConsumerState<Composer> {
                   child: TextField(
                     controller: _controller,
                     focusNode: _focusNode,
-                    onChanged: (_) => setState(() {}),
+                    readOnly: busy,
+                    onChanged: (_) => setState(() {
+                      _requestId = null;
+                    }),
                     minLines: 1,
                     maxLines: 5,
                     keyboardType: TextInputType.multiline,
@@ -276,14 +300,21 @@ class _ComposerState extends ConsumerState<Composer> {
                     ),
                   ),
                 ),
-                IconButton(
-                  tooltip: chat.streaming ? '停止生成' : '发送',
-                  onPressed: _send,
-                  style: IconButton.styleFrom(
-                    backgroundColor: chat.streaming ? scheme.errorContainer : scheme.primary,
-                    foregroundColor: chat.streaming ? scheme.onErrorContainer : scheme.onPrimary,
+                if (chat.streaming)
+                  IconButton(
+                    tooltip: '停止生成',
+                    onPressed: chat.activity == '正在停止'
+                        ? null
+                        : () => ref.read(chatControllerProvider.notifier).stop(),
+                    color: scheme.error,
+                    icon: const Icon(Icons.stop_rounded),
                   ),
-                  icon: Icon(chat.streaming ? Icons.stop_rounded : Icons.arrow_upward_rounded),
+                IconButton.filled(
+                  tooltip: chat.streaming ? ref.watch(displayPrefs)['interrupt'] : '发送',
+                  onPressed: busy || _uploading || (chat.streaming && !chat.supportsTurns) ? null : _send,
+                  icon: busy
+                      ? const SizedBox.square(dimension: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                      : const Icon(Icons.arrow_upward_rounded),
                 ),
               ],
             ),

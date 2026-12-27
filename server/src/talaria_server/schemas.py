@@ -1,12 +1,16 @@
 from __future__ import annotations
 
-from contextlib import suppress
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 
-class MessageCreate(BaseModel):
+class RequestIdentity(BaseModel):
+    client_request_id: str | None = Field(default=None, min_length=1, max_length=128)
+
+
+class MessageCreate(RequestIdentity):
+    interrupt_turn_id: int | None = Field(default=None, ge=1)
     text: str = ""
     quote_ref: dict[str, Any] | None = None
     attachment_ids: list[str] = Field(default_factory=list)
@@ -28,10 +32,12 @@ class CommandExec(BaseModel):
         stripped = value.strip()
         if not stripped.startswith("/") or len(stripped) <= 1:
             raise ValueError("command must start with '/'")
+        if len(stripped.splitlines()) > 1:
+            raise ValueError("请分开发送多条指令")
         return value
 
 
-class InteractionCreate(BaseModel):
+class InteractionCreate(RequestIdentity):
     card_id: str = Field(min_length=1)
     message_id: int | None = None
     feed_item_id: int | None = None
@@ -78,7 +84,7 @@ class FeedPatch(BaseModel):
     is_archived: bool | None = None
 
 
-class ShareRequest(BaseModel):
+class ShareRequest(RequestIdentity):
     target: Literal["chat", "feed", "space"] = "chat"
     text: str = ""
     url: str | None = None
@@ -88,7 +94,9 @@ class ShareRequest(BaseModel):
 
     @model_validator(mode="after")
     def require_content(self) -> "ShareRequest":
-        if not any([self.text.strip(), (self.url or "").strip(), (self.note or "").strip(), self.attachment_ids]):
+        if not any(
+            [self.text.strip(), (self.url or "").strip(), (self.note or "").strip(), self.attachment_ids]
+        ):
             raise ValueError("share content required")
         return self
 

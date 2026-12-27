@@ -4,7 +4,8 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 
 from talaria_server.schemas import CommandExec, MessageCreate
-from talaria_server.services import AttachmentNotFound, sse_event
+from talaria_server.services import sse_event
+from talaria_server.turns import AttachmentNotFound
 
 from .deps import require_auth
 
@@ -18,28 +19,75 @@ async def list_messages(
     limit: int = Query(default=300, ge=1, le=1000),
 ):
     repo = request.app.state.repo
+    cursor = await repo.latest_event_id()
     messages = await repo.list_messages(after_id=after_id, limit=limit)
     return {
         "messages": messages,
-        "latest_event_id": await repo.latest_event_id(),
+        "latest_event_id": cursor,
+        "turn_protocol": 1,
+        "atomic_interrupt": True,
+        "pending": [
+            dict(r)
+            for r in await repo.db.fetchall(
+                "SELECT turn_id,status,request_id FROM turns WHERE result_id IS NULL ORDER BY turn_id"
+            )
+        ],
+        "submitted_cards": [
+            r[0] for r in await repo.db.fetchall("SELECT card_id FROM turns WHERE card_id IS NOT NULL")
+        ],
     }
 
 
-@router.post("/api/v1/messages", dependencies=[Depends(require_auth)])
-async def send_message(payload: MessageCreate, request: Request):
+@router.get("/api/v1/messages/{message_id:int}", dependencies=[Depends(require_auth)])
+async def get_message(message_id: int, request: Request):
+    message = await request.app.state.repo.get_message(message_id)
+    if message is None:
+        raise HTTPException(404, "消息不存在")
+    return message
+
+
+async def submit_message(payload: MessageCreate, request: Request):
     services = request.app.state.services
     try:
         attachments = await services.chat.resolve_attachments(payload.attachment_ids)
     except AttachmentNotFound as exc:
         raise HTTPException(status_code=422, detail=f"Unknown attachment: {exc}") from exc
 
+    return await services.chat.submit(
+        payload.text,
+        quote_ref=payload.quote_ref,
+        attachments=attachments,
+        source_type=payload.source_type,
+        client_request_id=payload.client_request_id,
+        interrupt_turn_id=payload.interrupt_turn_id,
+    )
+
+
+@router.post("/api/v1/turns", status_code=202, dependencies=[Depends(require_auth)])
+async def start_turn(payload: MessageCreate, request: Request):
+    return await submit_message(payload, request)
+
+
+@router.get("/api/v1/turns/{turn_id}", dependencies=[Depends(require_auth)])
+async def turn_status(turn_id: int, request: Request):
+    status = await request.app.state.services.chat.status(turn_id)
+    if not status:
+        raise HTTPException(404, "回合不存在")
+    return status
+
+
+@router.post("/api/v1/messages", dependencies=[Depends(require_auth)])
+async def send_message(payload: MessageCreate, request: Request):
+    turn = await submit_message(payload, request)
+    return await stream_turn(turn["turn_id"], request)
+
+
+@router.get("/api/v1/turns/{turn_id}/stream", dependencies=[Depends(require_auth)])
+async def stream_turn(turn_id: int, request: Request, since: int = 0):
+    await turn_status(turn_id, request)
+
     async def event_stream():
-        async for event in services.chat.stream_new_message(
-            payload.text,
-            quote_ref=payload.quote_ref,
-            attachments=attachments,
-            source_type=payload.source_type,
-        ):
+        async for event in request.app.state.services.chat.stream(turn_id, since):
             yield sse_event(event)
 
     return StreamingResponse(
@@ -54,9 +102,12 @@ async def send_message(payload: MessageCreate, request: Request):
 
 
 @router.post("/api/v1/messages/stop", dependencies=[Depends(require_auth)])
-async def stop_message(request: Request):
-    stopped = await request.app.state.services.chat.stop_active()
-    return {"stopped": stopped}
+async def stop_message(request: Request, turn_id: int | None = None):
+    chat = request.app.state.services.chat
+    stopped = await chat.stop_active(turn_id)
+    if turn_id is None:
+        return {"stopped": stopped}
+    return {"stopped": stopped, "turn": await chat.status(turn_id)}
 
 
 @router.get("/api/v1/commands", dependencies=[Depends(require_auth)])

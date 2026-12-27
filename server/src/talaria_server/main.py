@@ -23,6 +23,7 @@ from talaria_server.events import EventBus
 from talaria_server.hermes import CommandService, HermesClient
 from talaria_server.mcp import create_mcp_server
 from talaria_server.services import Services
+from talaria_server.turns import Conflict
 
 logger = logging.getLogger("talaria.main")
 
@@ -77,6 +78,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             hermes=hermes,
             commands=commands,
         )
+        await services.chat.recover_pending()
         services_ref["services"] = services
         app.state.settings = settings
         app.state.db = db
@@ -137,6 +139,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         ws_api.router,
     ):
         app.include_router(router)
+
+    @app.exception_handler(Conflict)
+    async def conflict(request, exc):
+        return JSONResponse({"detail": str(exc)}, status_code=409)
 
     @app.get("/health")
     async def health() -> dict:

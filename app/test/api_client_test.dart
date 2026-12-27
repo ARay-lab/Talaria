@@ -7,6 +7,33 @@ import 'package:talaria/core/api_client.dart';
 import 'package:talaria/core/config.dart';
 
 void main() {
+  test('notification lookup does not advance the snapshot or overwrite active turns', () async {
+    final api = TalariaApi(
+      const AppConfig(serverUrl: 'https://test.invalid', token: 'token'),
+      client: MockClient((request) async {
+        expect(request.headers['Authorization'], 'Bearer token');
+        if (request.url.path == '/api/v1/messages/4') {
+          return http.Response(jsonEncode({'id': 4, 'content_md': 'old', 'role': 'assistant'}), 200);
+        }
+        expect(request.url.path, '/api/v1/messages');
+        return http.Response(jsonEncode({
+          'turn_protocol': 1,
+          'atomic_interrupt': true,
+          'latest_event_id': 0,
+          'pending': [{'turn_id': 405}],
+          'messages': [],
+        }), 200);
+      }),
+    );
+    addTearDown(api.close);
+    expect(api.cursor, isNull);
+    await api.getMessages();
+    expect(api.atomicInterrupt, isTrue);
+    expect((await api.getMessage(4)).contentMd, 'old');
+    expect(api.cursor, 0);
+    expect(api.pending.single['turn_id'], 405);
+  });
+
   test('parseSseLines skips keepalives, joins multi-line data and parses named events', () async {
     final lines = Stream<String>.fromIterable([
       ': keepalive',

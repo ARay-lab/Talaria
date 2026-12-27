@@ -59,9 +59,10 @@ class NativeBridge {
     }
   }
 
-  static Future<void> syncConfig(AppConfig config, {String? assistantName}) async {
+  static Future<void> syncConfig(AppConfig config, {String? assistantName, int? initialCursor}) async {
     try {
       await _channel.invokeMethod<void>('syncConfig', {
+        if (initialCursor != null) 'initialCursor': initialCursor,
         'baseUrl': config.baseUrl,
         'token': config.token,
         'assistantName': assistantName ?? config.assistantNameOverride,
@@ -73,11 +74,9 @@ class NativeBridge {
     }
   }
 
-  static Future<bool> startBackgroundService({int lastEventId = 0}) async {
+  static Future<bool> startBackgroundService() async {
     try {
-      final result = await _channel.invokeMethod<bool>('startService', {
-        'lastEventId': lastEventId,
-      });
+      final result = await _channel.invokeMethod<bool>('startService');
       return result ?? false;
     } on MissingPluginException {
       return false;
@@ -128,14 +127,41 @@ class NativeBridge {
     }
   }
 
-  static void setShareHandler(void Function(SharedContent content)? handler) {
-    _channel.setMethodCallHandler(handler == null
-        ? null
-        : (call) async {
-            if (call.method == 'onShareReceived' && call.arguments is Map) {
-              handler(SharedContent.fromMap(call.arguments as Map));
-            }
-            return null;
-          });
+  static Future<void> setNotificationMode(String? value) async {
+    try {
+      await _channel.invokeMethod<void>('notificationMode', switch (value) {
+        '每条' => 'always',
+        '关闭' => 'off',
+        _ => 'background',
+      });
+    } on MissingPluginException {
+      return;
+    } on PlatformException {
+      return;
+    }
+  }
+
+  static Future<Map?> takeNotification() async {
+    try {
+      return await _channel.invokeMapMethod('takeNotification');
+    } on MissingPluginException {
+      return null;
+    } on PlatformException {
+      return null;
+    }
+  }
+
+  static void setShareHandler(void Function(SharedContent content)? handler, {void Function()? onNotification}) {
+    _channel.setMethodCallHandler(
+      handler == null
+          ? null
+          : (call) async {
+              if (call.method == 'notificationOpened') onNotification?.call();
+              if (call.method == 'onShareReceived' && call.arguments is Map) {
+                handler(SharedContent.fromMap(call.arguments as Map));
+              }
+              return null;
+            },
+    );
   }
 }

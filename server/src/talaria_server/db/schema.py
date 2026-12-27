@@ -21,6 +21,28 @@ CREATE TABLE IF NOT EXISTS messages (
 );
 CREATE INDEX IF NOT EXISTS idx_messages_segment ON messages(segment_id, id);
 
+CREATE TABLE IF NOT EXISTS turns (
+    turn_id INTEGER PRIMARY KEY REFERENCES messages(id),
+    request_id TEXT NOT NULL UNIQUE,
+    status TEXT NOT NULL,
+    response_id TEXT,
+    result_id INTEGER REFERENCES messages(id),
+    interaction_id INTEGER REFERENCES interactions(id),
+    card_id TEXT UNIQUE
+);
+CREATE INDEX IF NOT EXISTS idx_turns_status ON turns(status);
+CREATE TABLE IF NOT EXISTS segment_keys (
+    segment_id INTEGER PRIMARY KEY REFERENCES context_segments(id),
+    session_key TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS share_receipts (
+    target TEXT NOT NULL,
+    request_id TEXT NOT NULL,
+    response_json TEXT NOT NULL,
+    PRIMARY KEY (target, request_id)
+);
+
 CREATE TABLE IF NOT EXISTS attachments (
     id TEXT PRIMARY KEY,
     filename TEXT NOT NULL,

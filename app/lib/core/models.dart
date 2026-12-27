@@ -138,6 +138,7 @@ class Message {
     this.attachments = const [],
     this.sourceType = 'user',
     this.segmentExternalId,
+    this.replyToTurnId,
     this.createdAt = '',
   });
 
@@ -151,6 +152,7 @@ class Message {
   final List<AttachmentInfo> attachments;
   final String sourceType;
   final String? segmentExternalId;
+  final int? replyToTurnId;
   final String createdAt;
 
   bool get isUser => role == 'user';
@@ -158,6 +160,8 @@ class Message {
 
   factory Message.fromJson(Map<String, dynamic> json) {
     final rawTrace = _asMapList(json['tool_trace'] ?? json['tool_trace_json']);
+    final rawReplyTo = json['reply_to_turn_id'];
+    final replyTo = rawReplyTo == null ? null : _asInt(rawReplyTo, 0);
     return Message(
       id: _asInt(json['id']),
       segmentId: _asInt(json['segment_id']),
@@ -170,6 +174,7 @@ class Message {
           _asMapList(json['attachments']).map(AttachmentInfo.fromJson).toList(),
       sourceType: '${json['source_type'] ?? 'user'}',
       segmentExternalId: json['segment_external_id']?.toString(),
+      replyToTurnId: replyTo != null && replyTo > 0 ? replyTo : null,
       createdAt: '${json['created_at'] ?? ''}',
     );
   }
@@ -185,6 +190,7 @@ class Message {
         'attachments': attachments.map((a) => a.toJson()).toList(),
         'source_type': sourceType,
         'segment_external_id': segmentExternalId,
+        if (replyToTurnId != null) 'reply_to_turn_id': replyToTurnId,
         'created_at': createdAt,
       };
 }
@@ -196,6 +202,7 @@ class FeedItem {
     this.summary = '',
     this.contentMd = '',
     this.openuiDsl,
+    this.media = const [],
     this.sourceTag = 'agent',
     this.priority = 'normal',
     this.isRead = false,
@@ -210,6 +217,7 @@ class FeedItem {
   final String summary;
   final String contentMd;
   final String? openuiDsl;
+  final List<Map<String, dynamic>> media;
   final String sourceTag;
   final String priority;
   final bool isRead;
@@ -225,6 +233,7 @@ class FeedItem {
       summary: '${json['summary'] ?? ''}',
       contentMd: '${json['content_md'] ?? ''}',
       openuiDsl: json['openui_dsl']?.toString(),
+      media: _asMapList(json['media']),
       sourceTag: '${json['source_tag'] ?? 'agent'}',
       priority: '${json['priority'] ?? 'normal'}',
       isRead: _asBool(json['is_read']),
@@ -236,19 +245,20 @@ class FeedItem {
   }
 
   Map<String, dynamic> toJson() => {
-        'id': id,
-        'title': title,
-        'summary': summary,
-        'content_md': contentMd,
-        'openui_dsl': openuiDsl,
-        'source_tag': sourceTag,
-        'priority': priority,
-        'is_read': isRead,
-        'is_starred': isStarred,
-        'is_archived': isArchived,
-        'created_at': createdAt,
-        'updated_at': updatedAt,
-      };
+    'id': id,
+    'title': title,
+    'summary': summary,
+    'content_md': contentMd,
+    'openui_dsl': openuiDsl,
+    'media': media,
+    'source_tag': sourceTag,
+    'priority': priority,
+    'is_read': isRead,
+    'is_starred': isStarred,
+    'is_archived': isArchived,
+    'created_at': createdAt,
+    'updated_at': updatedAt,
+  };
 
   FeedItem copyWith({
     bool? isRead,
@@ -261,6 +271,7 @@ class FeedItem {
       summary: summary,
       contentMd: contentMd,
       openuiDsl: openuiDsl,
+      media: media,
       sourceTag: sourceTag,
       priority: priority,
       isRead: isRead ?? this.isRead,

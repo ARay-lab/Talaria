@@ -1,10 +1,8 @@
 import asyncio
-import json
 from contextlib import suppress
 
 import pytest
 from conftest import parse_sse_text
-
 from talaria_server.hermes.parser import HermesEvent
 
 
@@ -48,7 +46,9 @@ class BlockingHermes:
 def happy_events():
     return [
         HermesEvent(kind="delta", text="Hel"),
-        HermesEvent(kind="tool_started", tool_name="terminal", tool_call_id="c1", arguments='{"cmd":"ls"}'),
+        HermesEvent(
+            kind="tool_started", tool_name="terminal", tool_call_id="c1", arguments='{"cmd":"ls"}'
+        ),
         HermesEvent(kind="tool_completed", tool_name="terminal", tool_call_id="c1", output="ok"),
         HermesEvent(kind="delta", text="lo"),
         HermesEvent(kind="completed", text="Hello", response_id="resp_1"),
@@ -56,7 +56,9 @@ def happy_events():
 
 
 @pytest.mark.asyncio
-async def test_send_message_streams_events_persists_messages_and_appends_core_events(app, client, auth_headers):
+async def test_send_message_streams_events_persists_messages_and_appends_core_events(
+    app, client, auth_headers
+):
     app.state.services.hermes = FakeHermes(events=happy_events())
     r = await client.post("/api/v1/messages", headers=auth_headers, json={"text": "你好"})
     assert r.status_code == 200
@@ -67,7 +69,10 @@ async def test_send_message_streams_events_persists_messages_and_appends_core_ev
     assert "message.delta" in types
     assert "tool.progress" in types
     assert types[-1] == "message.completed"
-    assert "".join(e["data"].get("delta", "") for e in events if e["data"].get("type") == "message.delta") == "Hello"
+    assert (
+        "".join(e["data"].get("delta", "") for e in events if e["data"].get("type") == "message.delta")
+        == "Hello"
+    )
     completed = events[-1]["data"]["message"]
     assert completed["role"] == "assistant"
     assert completed["content_md"] == "Hello"
@@ -90,7 +95,9 @@ async def test_send_message_streams_events_persists_messages_and_appends_core_ev
 
 
 @pytest.mark.asyncio
-async def test_failed_hermes_turn_persists_system_error_and_sse_does_not_crash(app, client, auth_headers):
+async def test_failed_hermes_turn_persists_system_error_and_sse_does_not_crash(
+    app, client, auth_headers
+):
     app.state.services.hermes = FakeHermes(fail_with="upstream down")
     r = await client.post("/api/v1/messages", headers=auth_headers, json={"text": "hi"})
     assert r.status_code == 200
@@ -136,105 +143,70 @@ async def test_unsupported_attachment_reference_is_rejected(client, auth_headers
 
 
 @pytest.mark.asyncio
-async def test_disconnected_sse_client_persists_terminal_error(app):
-    hermes = BlockingHermes()
-    app.state.services.hermes = hermes
-    gen = app.state.services.chat.stream_new_message("hello")
-    first = await gen.__anext__()
-    second = await gen.__anext__()
-    assert first["type"] == "message.user"
-    assert second["type"] == "message.delta"
-    await gen.aclose()
-
-    msgs = await app.state.repo.list_messages()
-    assert [m["role"] for m in msgs] == ["user", "assistant"]
-    assert msgs[-1]["source_type"] == "system"
-    assert "Hermes" in msgs[-1]["content_md"]
-    assert not app.state.services.chat._active
-    events = await app.state.repo.list_events(since=0)
-    assert "chat.error" in [e.type for e in events]
-
-
-@pytest.mark.asyncio
-async def test_cancelled_turn_persists_terminal_error(app):
-    hermes = BlockingHermes()
-    app.state.services.hermes = hermes
-
-    async def consume():
-        async for _ in app.state.services.chat.stream_new_message("hello"):
-            pass
-
-    task = asyncio.create_task(consume())
-    await asyncio.wait_for(hermes.started.wait(), timeout=2)
-    await asyncio.sleep(0)
-    task.cancel()
-    with suppress(asyncio.CancelledError):
-        await task
-
-    msgs = await app.state.repo.list_messages()
-    assert [m["role"] for m in msgs] == ["user", "assistant"]
-    assert msgs[-1]["source_type"] == "system"
-    assert "Hermes" in msgs[-1]["content_md"]
-    assert not app.state.services.chat._active
-    events = await app.state.repo.list_events(since=0)
-    assert "chat.error" in [e.type for e in events]
-
-
-@pytest.mark.asyncio
-async def test_disconnected_before_turn_starts_persists_terminal_error(app):
-    hermes = BlockingHermes()
-    app.state.services.hermes = hermes
-    gen = app.state.services.chat.stream_new_message("hello")
-    first = await gen.__anext__()
-    assert first["type"] == "message.user"
-    await gen.aclose()
-
-    msgs = await app.state.repo.list_messages()
-    assert [m["role"] for m in msgs] == ["user", "assistant"]
-    assert msgs[-1]["source_type"] == "system"
-    assert "Hermes" in msgs[-1]["content_md"]
-    assert not app.state.services.chat._active
-    assert not hermes.started.is_set()
-    events = await app.state.repo.list_events(since=0)
-    assert "chat.error" in [e.type for e in events]
-
-
-@pytest.mark.asyncio
-async def test_cancelled_during_terminal_persist_still_saves_assistant(app):
-    app.state.services.hermes = FakeHermes(
-        events=[HermesEvent(kind="completed", text="done", response_id="r1")]
-    )
-    repo = app.state.repo
-    original_add_message = repo.add_message
-    blocked = asyncio.Event()
+async def test_detached_stream_reconnect_and_idempotency(app, client, auth_headers):
     release = asyncio.Event()
-    calls = 0
+    fake = FakeHermes(events=happy_events(), wait_event=release)
+    app.state.services.hermes = fake
+    chat = app.state.services.chat
+    first = await chat.submit("hello", client_request_id="req1")
+    stream = chat.stream(first["turn_id"])
+    assert (await anext(stream))["type"] == "message.user"
+    await stream.aclose()
+    duplicate = await chat.submit("hello", client_request_id="req1")
+    assert first["turn_id"] == duplicate["turn_id"]
+    release.set()
+    r = await client.get(f"/api/v1/turns/{first['turn_id']}/stream?since=1", headers=auth_headers)
+    assert parse_sse_text(r.text)[-1]["event"] == "message.completed"
+    assert len(fake.calls) == 1
+    assert len(await app.state.repo.list_messages()) == 2
+    assert (await app.state.repo.list_events())[-1].notify["level"] == "normal"
 
-    async def delayed_add_message(*args, **kwargs):
-        nonlocal calls
-        calls += 1
-        if calls == 2:
+
+@pytest.mark.asyncio
+async def test_targeted_stop_and_queue(app, client, auth_headers):
+    fake = BlockingHermes()
+    app.state.services.hermes = fake
+    chat = app.state.services.chat
+    first = await chat.submit("hello")
+    await asyncio.wait_for(fake.started.wait(), 2)
+    next_turn = await chat.submit("next")
+    assert (await client.post("/api/v1/messages/stop", headers=auth_headers)).status_code == 409
+    app.state.services.hermes = FakeHermes(events=happy_events())
+    assert await chat.stop_active(first["turn_id"])
+    frames = [e async for e in chat.stream(next_turn["turn_id"])]
+    assert frames[-1]["type"] == "message.completed"
+    stopped = await chat.status(first["turn_id"])
+    assert stopped["status"] == "cancelled"
+    assert "partial" in stopped["result"]["content_md"]
+    assert not await chat.stop_active(first["turn_id"])
+
+
+@pytest.mark.asyncio
+async def test_cancelled_subscription_during_terminal_persist(app):
+    app.state.services.hermes = FakeHermes(events=happy_events())
+    repo = app.state.repo
+    original = repo.add_message
+    blocked, release = asyncio.Event(), asyncio.Event()
+
+    async def delayed(*args, **kwargs):
+        if args[1] == "assistant":
             blocked.set()
             await release.wait()
-        return await original_add_message(*args, **kwargs)
+        return await original(*args, **kwargs)
 
-    repo.add_message = delayed_add_message
+    repo.add_message = delayed
+    chat = app.state.services.chat
+    tid = (await chat.submit("hello"))["turn_id"]
 
     async def consume():
-        async for _ in app.state.services.chat.stream_new_message("hello"):
-            pass
+        return [event async for event in chat.stream(tid)]
 
     task = asyncio.create_task(consume())
-    await asyncio.wait_for(blocked.wait(), timeout=2)
+    await asyncio.wait_for(blocked.wait(), 2)
     task.cancel()
     release.set()
     with suppress(asyncio.CancelledError):
         await task
-
-    msgs = await repo.list_messages()
-    assert [m["role"] for m in msgs] == ["user", "assistant"]
-    assert msgs[-1]["content_md"] == "done"
-    assert msgs[-1]["source_type"] == "agent"
-    events = await repo.list_events(since=0)
-    assert "chat.message" in [e.type for e in events]
-    assert not app.state.services.chat._active
+    await consume()
+    assert (await chat.status(tid))["result"]["content_md"] == "Hello"
+    assert len(await repo.list_messages()) == 2

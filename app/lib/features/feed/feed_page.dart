@@ -6,6 +6,7 @@ import '../../core/providers.dart';
 import '../../openui/parser.dart';
 import '../../openui/renderer.dart';
 import '../chat/markdown_view.dart';
+import '../chat/message_bubble.dart';
 
 class FeedPage extends ConsumerStatefulWidget {
   const FeedPage({
@@ -149,7 +150,7 @@ class _FeedPageState extends ConsumerState<FeedPage> {
                     itemCount: state.items.length,
                     itemBuilder: (context, index) {
                       final item = state.items[index];
-                      return _FeedCard(
+                      return FeedCard(
                         key: ValueKey('feed-${item.id}'),
                         item: item,
                         onTalk: () => _talkAbout(item),
@@ -163,8 +164,8 @@ class _FeedPageState extends ConsumerState<FeedPage> {
   }
 }
 
-class _FeedCard extends ConsumerWidget {
-  const _FeedCard({super.key, required this.item, required this.onTalk});
+class FeedCard extends ConsumerWidget {
+  const FeedCard({super.key, required this.item, required this.onTalk});
 
   final FeedItem item;
   final VoidCallback onTalk;
@@ -262,19 +263,29 @@ class _FeedCard extends ConsumerWidget {
                 ),
               ),
             ],
+            if (item.media.isNotEmpty)
+              AttachmentList(
+                attachments: item.media.where((m) => m['id'] != null).map(AttachmentInfo.fromJson).toList(),
+              ),
             if (item.openuiDsl != null && item.openuiDsl!.trim().isNotEmpty) ...[
               const SizedBox(height: 8),
               OpenUIRenderer(
+                submitted: ref.watch(
+                  chatControllerProvider.select((s) => s.cards.contains('feed-' + item.id.toString())),
+                ),
                 document: parseOpenUI(item.openuiDsl!),
                 cardId: 'feed-${item.id}',
                 feedItemId: item.id,
                 onSubmit: (actionId, payload) async {
-                  if (api == null) return;
-                  await api.postInteraction(
-                    cardId: 'feed-${item.id}',
-                    feedItemId: item.id,
-                    actionId: actionId,
-                    payload: payload,
+                  if (api == null || !api.turns) throw StateError('请升级服务端');
+                  final chat = ref.read(chatControllerProvider.notifier);
+                  chat.accept(
+                    await api.postInteraction(
+                      cardId: 'feed-${item.id}',
+                      feedItemId: item.id,
+                      actionId: actionId,
+                      payload: payload,
+                    ),
                   );
                 },
               ),

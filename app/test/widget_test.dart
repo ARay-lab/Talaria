@@ -1,12 +1,39 @@
+import 'dart:async';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:talaria/app.dart';
+import 'package:talaria/core/api_client.dart';
 import 'package:talaria/core/config.dart';
+import 'package:talaria/core/models.dart';
+import 'package:talaria/core/native_bridge.dart';
+import 'package:talaria/core/providers.dart';
+import 'package:talaria/features/chat/chat_page.dart';
+import 'package:talaria/features/share/share_intake_sheet.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  testWidgets('extra large reading size fits a narrow phone', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(360, 780));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    SharedPreferences.setMockInitialValues({'talaria.font': '特大'});
+    final prefs = await SharedPreferences.getInstance();
+    await tester.pumpWidget(
+      ProviderScope(overrides: [sharedPreferencesProvider.overrideWithValue(prefs)], child: const TalariaApp()),
+    );
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    await tester.tap(find.byIcon(Icons.menu_rounded));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('设置').last);
+    await tester.tap(find.text('设置').last);
+    await tester.pumpAndSettle();
+    expect(find.text('特大'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets('unconfigured app opens Chat with drawer navigation and settings', (tester) async {
     SharedPreferences.setMockInitialValues({});
@@ -32,15 +59,16 @@ void main() {
     expect(find.text('动态'), findsOneWidget);
     expect(find.text('点子'), findsOneWidget);
     expect(find.text('目标'), findsOneWidget);
-    expect(find.text('我的空间'), findsOneWidget);
+    expect(find.text('空间收件箱'), findsOneWidget);
     expect(find.text('设置'), findsOneWidget);
 
+    await tester.ensureVisible(find.text('设置').last);
     await tester.tap(find.text('设置').last);
     await tester.pumpAndSettle();
     expect(find.text('连接'), findsOneWidget);
     expect(find.text('测试连接'), findsOneWidget);
     expect(find.text('保存并连接'), findsOneWidget);
-    await tester.drag(find.byType(ListView).last, const Offset(0, -520));
+    await tester.drag(find.byType(ListView).last, const Offset(0, -940));
     await tester.pumpAndSettle();
     expect(find.text('后台保活与原生通知'), findsOneWidget);
 
@@ -51,4 +79,123 @@ void main() {
     expect(find.text('暂无动态'), findsOneWidget);
     expect(find.textContaining('想让助手多关注哪些动态'), findsOneWidget);
   });
+
+  testWidgets('ShareIntakeSheet rotates client_request_id when note is edited after failure', (tester) async {
+    SharedPreferences.setMockInitialValues({
+      'talaria.server_url': 'http://fake.test',
+      'talaria.token': 'tok',
+    });
+    final prefs = await SharedPreferences.getInstance();
+    final seen = <(String?, String?)>[];
+    final api = _ShareRetryApi(seen);
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          sharedPreferencesProvider.overrideWithValue(prefs),
+          apiProvider.overrideWithValue(api),
+        ],
+        child: MaterialApp(
+          home: Scaffold(
+            body: ShareIntakeSheet(
+              content: const SharedContent(text: 'shared body'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.enterText(find.byType(TextField), 'note-1');
+    await tester.tap(find.text('存为动态'));
+    await tester.pumpAndSettle();
+    expect(seen.length, 1);
+
+    // Retry with same note keeps the same idempotency key.
+    await tester.tap(find.text('存为动态'));
+    await tester.pumpAndSettle();
+    expect(seen.length, 2);
+    expect(seen[1].$1, seen[0].$1);
+
+    // Editing note rotates the idempotency key so the new note is not dropped.
+    await tester.enterText(find.byType(TextField), 'note-2');
+    await tester.tap(find.text('存为动态'));
+    await tester.pumpAndSettle();
+    expect(seen.length, 3);
+    expect(seen[2].$1, isNot(seen[0].$1));
+    expect(seen[2].$2, 'note-2');
+  });
+
+  testWidgets('ChatPage places StreamingBubble directly after active turn above queued user message', (tester) async {
+    SharedPreferences.setMockInitialValues({
+      'talaria.server_url': 'http://fake.test',
+      'talaria.token': 'tok',
+    });
+    final prefs = await SharedPreferences.getInstance();
+    final stream = StreamController<SseFrame>();
+    addTearDown(stream.close);
+    final api = _StreamingTestApi(stream);
+    final container = ProviderContainer(
+      overrides: [
+        sharedPreferencesProvider.overrideWithValue(prefs),
+        apiProvider.overrideWithValue(api),
+      ],
+    );
+    addTearDown(container.dispose);
+
+    final chat = container.read(chatControllerProvider.notifier);
+    chat.accept({
+      'turn_id': 15,
+      'status': 'running',
+      'message': {'id': 15, 'segment_id': 1, 'role': 'user', 'content_md': 'first-question', 'source_type': 'user'},
+    });
+    chat.accept({
+      'turn_id': 16,
+      'status': 'queued',
+      'message': {'id': 16, 'segment_id': 1, 'role': 'user', 'content_md': 'queued-interrupt', 'source_type': 'user'},
+    });
+    chat.state = chat.state.copyWith(streaming: true, streamingText: 'streaming-reply-15');
+
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: const MaterialApp(home: Scaffold(body: ChatPage())),
+      ),
+    );
+    await tester.pump();
+
+    final yFirst = tester.getTopLeft(find.text('first-question')).dy;
+    final yStream = tester.getTopLeft(find.text('streaming-reply-15')).dy;
+    final yQueued = tester.getTopLeft(find.text('queued-interrupt')).dy;
+    expect(yFirst, lessThan(yStream));
+    expect(yStream, lessThan(yQueued));
+  });
+}
+
+class _ShareRetryApi extends TalariaApi {
+  _ShareRetryApi(this.seen) : super(const AppConfig(serverUrl: 'http://fake.test', token: 'tok'));
+  final List<(String?, String?)> seen;
+
+  @override
+  Future<Map<String, dynamic>> share({
+    required String target,
+    String text = '',
+    String? url,
+    String? note,
+    List<String> attachmentIds = const [],
+    int? spaceId,
+    String? requestId,
+  }) async {
+    seen.add((requestId, note));
+    if (seen.length < 3) throw TalariaApiException('timeout');
+    return {'target': target, 'feed_item': {'id': 1}};
+  }
+}
+
+class _StreamingTestApi extends TalariaApi {
+  _StreamingTestApi(this.controller) : super(const AppConfig(serverUrl: 'http://fake.test', token: 'tok'));
+  final StreamController<SseFrame> controller;
+
+  @override
+  Stream<SseFrame> follow(int id, int seq) => controller.stream;
 }

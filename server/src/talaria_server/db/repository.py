@@ -30,6 +30,25 @@ def _loads(raw: str | None, default: Any) -> Any:
         return default
 
 
+def public_attachment(item: dict) -> dict:
+    data = {
+        key: item[key]
+        for key in ("id", "filename", "mime_type", "kind", "size", "created_at")
+        if key in item
+    }
+    if data.get("id"):
+        data["url"] = f"/api/v1/attachments/{data['id']}"
+    return data
+
+
+def public_payload(payload: dict) -> dict:
+    # Old events predate the public attachment representation.
+    message = payload.get("message")
+    if isinstance(message, dict) and message.get("attachments"):
+        message["attachments"] = [public_attachment(a) for a in message["attachments"]]
+    return payload
+
+
 @dataclass(slots=True)
 class Event:
     event_id: int
@@ -84,7 +103,7 @@ class Repository:
             Event(
                 event_id=row["event_id"],
                 type=row["type"],
-                payload=_loads(row["payload_json"], {}),
+                payload=public_payload(_loads(row["payload_json"], {})),
                 notify=_loads(row["notify_json"], None),
                 created_at=row["created_at"],
             )
@@ -118,9 +137,7 @@ class Repository:
     async def create_segment(self, title: str | None = None) -> dict[str, Any]:
         now = utc_now()
         async with self.db.transaction() as conn:
-            await conn.execute(
-                "UPDATE context_segments SET status = 'closed' WHERE status = 'active'"
-            )
+            await conn.execute("UPDATE context_segments SET status = 'closed' WHERE status = 'active'")
             external_id = uuid.uuid4().hex
             cur = await conn.execute(
                 "INSERT INTO context_segments(external_id, title, status, created_at) "
@@ -141,7 +158,9 @@ class Repository:
         data = dict(row)
         data["tool_trace"] = _loads(data.pop("tool_trace_json", "[]"), [])
         data["quote_ref"] = _loads(data.pop("quote_ref_json", None), None)
-        data["attachments"] = _loads(data.pop("attachments_json", "[]"), [])
+        data["attachments"] = [
+            public_attachment(a) for a in _loads(data.pop("attachments_json", "[]"), [])
+        ]
         return data
 
     async def add_message(
@@ -169,7 +188,7 @@ class Repository:
                     openui_dsl,
                     _json(tool_trace, []),
                     _json(quote_ref, None) if quote_ref is not None else None,
-                    _json(attachments, []),
+                    _json([public_attachment(a) for a in attachments or []], []),
                     source_type,
                     now,
                 ),
@@ -181,28 +200,38 @@ class Repository:
 
     async def get_message(self, message_id: int) -> dict[str, Any] | None:
         row = await self.db.fetchone(
-            "SELECT m.*, s.external_id AS segment_external_id FROM messages m "
-            "JOIN context_segments s ON s.id = m.segment_id WHERE m.id = ?",
+            "SELECT m.*, s.external_id AS segment_external_id, t.turn_id AS reply_to_turn_id "
+            "FROM messages m "
+            "JOIN context_segments s ON s.id = m.segment_id "
+            "LEFT JOIN turns t ON t.result_id = m.id "
+            "WHERE m.id = ?",
             (message_id,),
         )
         return self._decode_message(row) if row else None
 
-    async def list_messages(
-        self, after_id: int | None = None, limit: int = 500
-    ) -> list[dict[str, Any]]:
+    async def list_messages(self, after_id: int | None = None, limit: int = 500) -> list[dict[str, Any]]:
         limit = max(1, min(limit, 1000))
         if after_id is not None:
             rows = await self.db.fetchall(
-                "SELECT m.*, s.external_id AS segment_external_id FROM messages m "
+                "SELECT m.*, s.external_id AS segment_external_id, t.turn_id AS reply_to_turn_id "
+                "FROM messages m "
                 "JOIN context_segments s ON s.id = m.segment_id "
-                "WHERE m.id > ? ORDER BY m.id ASC LIMIT ?",
+                "LEFT JOIN turns t ON t.result_id = m.id "
+                "WHERE m.id > ? "
+                "ORDER BY COALESCE(t.turn_id, m.id) ASC, "
+                "CASE WHEN t.turn_id IS NULL THEN 0 ELSE 1 END ASC, m.id ASC LIMIT ?",
                 (after_id, limit),
             )
         else:
             rows = await self.db.fetchall(
-                "SELECT * FROM (SELECT m.*, s.external_id AS segment_external_id FROM messages m "
-                "JOIN context_segments s ON s.id = m.segment_id ORDER BY m.id DESC LIMIT ?) "
-                "ORDER BY id ASC",
+                "SELECT * FROM ("
+                "SELECT m.*, s.external_id AS segment_external_id, t.turn_id AS reply_to_turn_id "
+                "FROM messages m "
+                "JOIN context_segments s ON s.id = m.segment_id "
+                "LEFT JOIN turns t ON t.result_id = m.id "
+                "ORDER BY m.id DESC LIMIT ?"
+                ") ORDER BY COALESCE(reply_to_turn_id, id) ASC, "
+                "CASE WHEN reply_to_turn_id IS NULL THEN 0 ELSE 1 END ASC, id ASC",
                 (limit,),
             )
         return [self._decode_message(r) for r in rows]
@@ -298,7 +327,9 @@ class Repository:
         fields["updated_at"] = utc_now()
         assignments = ", ".join(f"{k} = ?" for k in fields)
         async with self.db.transaction() as conn:
-            cur = await conn.execute(f"UPDATE feed_items SET {assignments} WHERE id = ?", (*fields.values(), item_id))
+            cur = await conn.execute(
+                f"UPDATE feed_items SET {assignments} WHERE id = ?", (*fields.values(), item_id)
+            )
             if cur.rowcount == 0:
                 return None
         return await self.get_feed_item(item_id)
@@ -331,9 +362,7 @@ class Repository:
         }
 
     # ------------------------------------------------------------------ profile
-    async def ensure_profile(
-        self, name: str = "Hermes", avatar_url: str | None = None
-    ) -> None:
+    async def ensure_profile(self, name: str = "Hermes", avatar_url: str | None = None) -> None:
         async with self.db.transaction() as conn:
             await conn.execute(
                 "INSERT OR IGNORE INTO profile(id, name, avatar_url, theme_mode, updated_at) "
