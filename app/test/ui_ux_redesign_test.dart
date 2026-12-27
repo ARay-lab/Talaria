@@ -38,14 +38,26 @@ void main() {
       expect(_contrastRatio(p.textSubtle, p.elevated), greaterThanOrEqualTo(4.5), reason: '$name textSubtle/elevated');
       expect(_contrastRatio(p.textSubtle, p.canvas), greaterThanOrEqualTo(4.5), reason: '$name textSubtle/canvas');
       expect(_contrastRatio(p.textSubtle, p.aiBubble), greaterThanOrEqualTo(4.5), reason: '$name textSubtle/aiBubble');
-      expect(_contrastRatio(p.accent, Color.alphaBlend(p.accentSoft, p.elevated)), greaterThanOrEqualTo(4.5),
-          reason: '$name accent/accentSoft');
-      expect(_contrastRatio(p.success, Color.alphaBlend(p.successSoft, p.elevated)), greaterThanOrEqualTo(4.5),
-          reason: '$name success/successSoft');
-      expect(_contrastRatio(p.warning, Color.alphaBlend(p.warningSoft, p.elevated)), greaterThanOrEqualTo(4.5),
-          reason: '$name warning/warningSoft');
-      expect(_contrastRatio(p.danger, Color.alphaBlend(p.dangerSoft, p.elevated)), greaterThanOrEqualTo(4.5),
-          reason: '$name danger/dangerSoft');
+      for (final (surfName, surface) in [('elevated', p.elevated), ('canvas', p.canvas), ('aiBubble', p.aiBubble)]) {
+        expect(_contrastRatio(p.accent, Color.alphaBlend(p.accentSoft, surface)), greaterThanOrEqualTo(4.5),
+            reason: '$name accent/accentSoft on $surfName');
+        expect(_contrastRatio(p.success, Color.alphaBlend(p.successSoft, surface)), greaterThanOrEqualTo(4.5),
+            reason: '$name success/successSoft on $surfName');
+        expect(_contrastRatio(p.warning, Color.alphaBlend(p.warningSoft, surface)), greaterThanOrEqualTo(4.5),
+            reason: '$name warning/warningSoft on $surfName');
+        expect(_contrastRatio(p.danger, Color.alphaBlend(p.dangerSoft, surface)), greaterThanOrEqualTo(4.5),
+            reason: '$name danger/dangerSoft on $surfName');
+      }
+      expect(_contrastRatio(p.textPrimary, p.codeSurface), greaterThanOrEqualTo(4.5),
+          reason: '$name code textPrimary/codeSurface');
+      expect(_contrastRatio(p.textSubtle, p.codeSurface), greaterThanOrEqualTo(4.5),
+          reason: '$name code comment/codeSurface');
+      expect(_contrastRatio(p.codeKeyword, p.codeSurface), greaterThanOrEqualTo(4.5),
+          reason: '$name codeKeyword/codeSurface');
+      expect(_contrastRatio(p.codeString, p.codeSurface), greaterThanOrEqualTo(4.5),
+          reason: '$name codeString/codeSurface');
+      expect(_contrastRatio(p.codeNumber, p.codeSurface), greaterThanOrEqualTo(4.5),
+          reason: '$name codeNumber/codeSurface');
       expect(_contrastRatio(p.onDanger, p.danger), greaterThanOrEqualTo(4.5), reason: '$name onDanger/danger');
     }
     for (final stop in TalariaBrandColors.wingActionStops) {
@@ -138,6 +150,75 @@ void main() {
     chat.state = chat.state.copyWith(
       streamingText: '初始流式回复内容，追加更多流式文本输出……\n\n动画期间又到达了一段很长的增量流式文本，用于确保恢复自动跟随不会被动画过程中的滚动事件反置。',
     );
+    await tester.pumpAndSettle();
+    expect(scrollController.offset, closeTo(scrollController.position.maxScrollExtent, 2.0));
+  });
+
+  testWidgets('scroll-to-bottom FAB appears when streaming grows past threshold after slight upward scroll',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({
+      'talaria.server_url': 'http://fake.test',
+      'talaria.token': 'tok',
+    });
+    final prefs = await SharedPreferences.getInstance();
+    final container = ProviderContainer(
+      overrides: [sharedPreferencesProvider.overrideWithValue(prefs)],
+    );
+    addTearDown(container.dispose);
+
+    final messages = List<Message>.generate(
+      24,
+      (i) => Message(
+        id: i + 1,
+        segmentId: 1,
+        role: i.isEven ? 'user' : 'assistant',
+        contentMd: '第 ${i + 1} 条测试消息，用于构造超出单屏的历史对话列表。',
+        sourceType: i.isEven ? 'user' : 'agent',
+        createdAt: '2026-12-27T10:${(i % 60).toString().padLeft(2, '0')}:00.000Z',
+      ),
+    );
+    final chat = container.read(chatControllerProvider.notifier);
+    chat.state = chat.state.copyWith(
+      messages: messages,
+      streaming: true,
+      streamingText: '简短流式开头',
+    );
+
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          theme: TalariaTheme.light(),
+          home: const Scaffold(body: ChatPage()),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final scrollController = tester.widget<ListView>(find.byType(ListView)).controller!;
+    scrollController.jumpTo(scrollController.position.maxScrollExtent);
+    await tester.pumpAndSettle();
+
+    // Scroll up ~100px: pauses auto-follow (>80px) while FAB is still hidden (<=180px).
+    final pausedOffset = (scrollController.position.maxScrollExtent - 100).clamp(0.0, double.infinity);
+    scrollController.jumpTo(pausedOffset);
+    await tester.pumpAndSettle();
+
+    AnimatedOpacity fabOpacity() => tester.widget<AnimatedOpacity>(
+          find.ancestor(of: find.byTooltip('回到底部'), matching: find.byType(AnimatedOpacity)),
+        );
+    expect(fabOpacity().opacity, 0.0);
+
+    // Streaming grows significantly so distance exceeds 180px without further user scroll.
+    chat.state = chat.state.copyWith(
+      streamingText: List.filled(14, '这是一段持续流式增长的长回复段落，用于撑开列表底部距离并验证回底按钮能够自动浮现。').join('\n\n'),
+    );
+    await tester.pumpAndSettle();
+
+    expect(scrollController.position.maxScrollExtent - scrollController.offset, greaterThan(180));
+    expect(fabOpacity().opacity, 1.0);
+
+    await tester.tap(find.byTooltip('回到底部'));
     await tester.pumpAndSettle();
     expect(scrollController.offset, closeTo(scrollController.position.maxScrollExtent, 2.0));
   });

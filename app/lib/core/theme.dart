@@ -26,6 +26,9 @@ class TalariaPalette extends ThemeExtension<TalariaPalette> {
     required this.onDanger,
     required this.dangerSoft,
     required this.codeSurface,
+    required this.codeKeyword,
+    required this.codeString,
+    required this.codeNumber,
     required this.shadowColor,
   });
 
@@ -50,6 +53,9 @@ class TalariaPalette extends ThemeExtension<TalariaPalette> {
   final Color onDanger;
   final Color dangerSoft;
   final Color codeSurface;
+  final Color codeKeyword;
+  final Color codeString;
+  final Color codeNumber;
   final Color shadowColor;
 
   List<BoxShadow> get cardShadow => [
@@ -80,16 +86,19 @@ class TalariaPalette extends ThemeExtension<TalariaPalette> {
     textSubtle: Color(0xFF5D6582),
     hairline: Color(0x1415192C),
     dashedStroke: Color(0x3815192C),
-    accent: Color(0xFF4353DC),
-    accentSoft: Color(0x1A4353DC),
-    success: Color(0xFF0E784B),
-    successSoft: Color(0x180E784B),
-    warning: Color(0xFF995A04),
-    warningSoft: Color(0x1C995A04),
-    danger: Color(0xFFB92B2B),
+    accent: Color(0xFF3D4ED4),
+    accentSoft: Color(0x1A3D4ED4),
+    success: Color(0xFF096940),
+    successSoft: Color(0x18096940),
+    warning: Color(0xFF874D00),
+    warningSoft: Color(0x1C874D00),
+    danger: Color(0xFFB42323),
     onDanger: Color(0xFFFFFFFF),
-    dangerSoft: Color(0x18B92B2B),
+    dangerSoft: Color(0x18B42323),
     codeSurface: Color(0xFFF3F5FB),
+    codeKeyword: Color(0xFF5B2FD6),
+    codeString: Color(0xFF0B6B52),
+    codeNumber: Color(0xFF03669E),
     shadowColor: Color(0xFF12162B),
   );
 
@@ -115,6 +124,9 @@ class TalariaPalette extends ThemeExtension<TalariaPalette> {
     onDanger: Color(0xFF2B0707),
     dangerSoft: Color(0x22F87171),
     codeSurface: Color(0xFF12172A),
+    codeKeyword: Color(0xFFB49BFF),
+    codeString: Color(0xFF5EEAD4),
+    codeNumber: Color(0xFF38BDF8),
     shadowColor: Color(0xFF000000),
   );
 
@@ -141,6 +153,9 @@ class TalariaPalette extends ThemeExtension<TalariaPalette> {
     Color? onDanger,
     Color? dangerSoft,
     Color? codeSurface,
+    Color? codeKeyword,
+    Color? codeString,
+    Color? codeNumber,
     Color? shadowColor,
   }) {
     return TalariaPalette(
@@ -165,6 +180,9 @@ class TalariaPalette extends ThemeExtension<TalariaPalette> {
       onDanger: onDanger ?? this.onDanger,
       dangerSoft: dangerSoft ?? this.dangerSoft,
       codeSurface: codeSurface ?? this.codeSurface,
+      codeKeyword: codeKeyword ?? this.codeKeyword,
+      codeString: codeString ?? this.codeString,
+      codeNumber: codeNumber ?? this.codeNumber,
       shadowColor: shadowColor ?? this.shadowColor,
     );
   }
@@ -194,6 +212,9 @@ class TalariaPalette extends ThemeExtension<TalariaPalette> {
       onDanger: Color.lerp(onDanger, other.onDanger, t)!,
       dangerSoft: Color.lerp(dangerSoft, other.dangerSoft, t)!,
       codeSurface: Color.lerp(codeSurface, other.codeSurface, t)!,
+      codeKeyword: Color.lerp(codeKeyword, other.codeKeyword, t)!,
+      codeString: Color.lerp(codeString, other.codeString, t)!,
+      codeNumber: Color.lerp(codeNumber, other.codeNumber, t)!,
       shadowColor: Color.lerp(shadowColor, other.shadowColor, t)!,
     );
   }

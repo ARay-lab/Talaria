@@ -37,6 +37,20 @@ class _ChatPageState extends ConsumerState<ChatPage> {
     super.dispose();
   }
 
+  void _updateScrollVisibility() {
+    if (!mounted || !_scrollController.hasClients) return;
+    final pos = _scrollController.position;
+    final distance = pos.maxScrollExtent - pos.pixels;
+    final farFromBottom = _programmaticScrollDepth == 0 && distance > 180;
+    if (farFromBottom != _showScrollToBottom) {
+      setState(() => _showScrollToBottom = farFromBottom);
+    }
+  }
+
+  void _scheduleMetricsSync() {
+    WidgetsBinding.instance.addPostFrameCallback((_) => _updateScrollVisibility());
+  }
+
   void _onScroll() {
     if (!_scrollController.hasClients) return;
     final pos = _scrollController.position;
@@ -48,10 +62,7 @@ class _ChatPageState extends ConsumerState<ChatPage> {
         _autoFollow = true;
       }
     }
-    final farFromBottom = _programmaticScrollDepth == 0 && distance > 180;
-    if (farFromBottom != _showScrollToBottom) {
-      setState(() => _showScrollToBottom = farFromBottom);
-    }
+    _updateScrollVisibility();
   }
 
   void _scrollToBottom({bool animate = true, bool resumeFollow = false}) {
@@ -151,9 +162,17 @@ class _ChatPageState extends ConsumerState<ChatPage> {
         _scheduleScroll(animate: true);
       } else if (previous?.messages.length != next.messages.length ||
           previous?.streaming != next.streaming) {
-        if (_autoFollow) _scheduleScroll(animate: true);
+        if (_autoFollow) {
+          _scheduleScroll(animate: true);
+        } else {
+          _scheduleMetricsSync();
+        }
       } else if (previous?.streamingText != next.streamingText) {
-        if (_autoFollow) _scheduleScroll(animate: false);
+        if (_autoFollow) {
+          _scheduleScroll(animate: false);
+        } else {
+          _scheduleMetricsSync();
+        }
       }
     });
 
@@ -266,55 +285,61 @@ class _ChatPageState extends ConsumerState<ChatPage> {
                                   : state.messages.indexWhere((m) => m.id == activeTurn);
                               final streamIndex =
                                   anchor >= 0 ? anchor + 1 : state.messages.length;
-                              return ListView.builder(
-                                controller: _scrollController,
-                                padding: const EdgeInsets.fromLTRB(16, 6, 16, 18),
-                                itemCount: state.messages.length + (state.streaming ? 1 : 0),
-                                itemBuilder: (context, index) {
-                                  if (state.streaming && index == streamIndex) {
-                                    return StreamingBubble(
-                                      text: state.streamingText,
-                                      commentary: state.streamingCommentary,
-                                      tools: state.streamingTools,
-                                    );
-                                  }
-                                  final msgIndex =
-                                      state.streaming && index > streamIndex
-                                          ? index - 1
-                                          : index;
-                                  final message = state.messages[msgIndex];
-                                  final showTime = _shouldShowTimestamp(state.messages, msgIndex);
-                                  final grouped = _isGroupedWithPrevious(
-                                    state.messages,
-                                    msgIndex,
-                                    showTime,
-                                  );
-                                  final label = showTime ? _formatTimestamp(message.createdAt) : '';
-                                  return Column(
-                                    key: ValueKey('msg-${message.id}-$msgIndex'),
-                                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      if (label.isNotEmpty)
-                                        Padding(
-                                          padding: const EdgeInsets.fromLTRB(0, 10, 0, 10),
-                                          child: Text(
-                                            label,
-                                            textAlign: TextAlign.center,
-                                            style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                                                  color: p.textSubtle,
-                                                  fontSize: 11.5,
-                                                  fontFeatures: const [FontFeature.tabularFigures()],
-                                                ),
-                                          ),
-                                        ),
-                                      MessageBubble(
-                                        message: message,
-                                        grouped: grouped,
-                                      ),
-                                    ],
-                                  );
+                              return NotificationListener<ScrollMetricsNotification>(
+                                onNotification: (_) {
+                                  _updateScrollVisibility();
+                                  return false;
                                 },
+                                child: ListView.builder(
+                                  controller: _scrollController,
+                                  padding: const EdgeInsets.fromLTRB(16, 6, 16, 18),
+                                  itemCount: state.messages.length + (state.streaming ? 1 : 0),
+                                  itemBuilder: (context, index) {
+                                    if (state.streaming && index == streamIndex) {
+                                      return StreamingBubble(
+                                        text: state.streamingText,
+                                        commentary: state.streamingCommentary,
+                                        tools: state.streamingTools,
+                                      );
+                                    }
+                                    final msgIndex =
+                                        state.streaming && index > streamIndex
+                                            ? index - 1
+                                            : index;
+                                    final message = state.messages[msgIndex];
+                                    final showTime = _shouldShowTimestamp(state.messages, msgIndex);
+                                    final grouped = _isGroupedWithPrevious(
+                                      state.messages,
+                                      msgIndex,
+                                      showTime,
+                                    );
+                                    final label = showTime ? _formatTimestamp(message.createdAt) : '';
+                                    return Column(
+                                      key: ValueKey('msg-${message.id}-$msgIndex'),
+                                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        if (label.isNotEmpty)
+                                          Padding(
+                                            padding: const EdgeInsets.fromLTRB(0, 10, 0, 10),
+                                            child: Text(
+                                              label,
+                                              textAlign: TextAlign.center,
+                                              style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                                                    color: p.textSubtle,
+                                                    fontSize: 11.5,
+                                                    fontFeatures: const [FontFeature.tabularFigures()],
+                                                  ),
+                                            ),
+                                          ),
+                                        MessageBubble(
+                                          message: message,
+                                          grouped: grouped,
+                                        ),
+                                      ],
+                                    );
+                                  },
+                                ),
                               );
                             },
                           ),

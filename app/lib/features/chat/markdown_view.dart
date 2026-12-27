@@ -562,13 +562,12 @@ class _CodeBlockViewState extends State<CodeBlockView> {
   @override
   Widget build(BuildContext context) {
     final p = context.talaria;
-    final dark = Theme.of(context).brightness == Brightness.dark;
     final code = widget.code;
     final hasCustomActions = widget.onQuote != null || widget.onCopyAll != null;
     final codeWidget = SelectableText.rich(
       TextSpan(
         style: const TextStyle(fontFamily: 'monospace', fontSize: 13.5, height: 1.52),
-        children: _highlight(code, p, dark),
+        children: _highlight(code, p),
       ),
       contextMenuBuilder: hasCustomActions
           ? (context, state) => AdaptiveTextSelectionToolbar.buttonItems(
@@ -660,15 +659,12 @@ class _CodeBlockViewState extends State<CodeBlockView> {
     );
   }
 
-  List<InlineSpan> _highlight(String source, TalariaPalette p, bool dark) {
+  List<InlineSpan> _highlight(String source, TalariaPalette p) {
     final spans = <InlineSpan>[];
     final pattern = RegExp(
       r'''(//[^\n]*|#[^\n]*)|("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')|\b(def|class|return|if|else|for|while|import|from|async|await|final|const|var|function|let|true|false|null|None|True|False|fn|pub|struct|enum|match|try|catch|throw)\b|\b\d+(?:\.\d+)?\b''',
       multiLine: true,
     );
-    final strColor = dark ? const Color(0xFF5EEAD4) : const Color(0xFF0E7A5F);
-    final kwColor = dark ? const Color(0xFFA78BFA) : const Color(0xFF6B3EE8);
-    final numColor = dark ? const Color(0xFF38BDF8) : const Color(0xFF0284C7);
     var index = 0;
     for (final match in pattern.allMatches(source)) {
       if (match.start > index) {
@@ -679,11 +675,11 @@ class _CodeBlockViewState extends State<CodeBlockView> {
       if (match.group(1) != null) {
         color = p.textSubtle;
       } else if (match.group(2) != null) {
-        color = strColor;
+        color = p.codeString;
       } else if (match.group(3) != null) {
-        color = kwColor;
+        color = p.codeKeyword;
       } else {
-        color = numColor;
+        color = p.codeNumber;
       }
       spans.add(
         TextSpan(
