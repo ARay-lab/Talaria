@@ -58,7 +58,7 @@ class AppDatabase extends _$AppDatabase {
     await db.transaction(() async {
       if (serverKey != null && serverKey.isNotEmpty) {
         final previousServer = await getMeta('cached_messages_server');
-        if (previousServer != null && previousServer != serverKey) {
+        if (previousServer != serverKey) {
           await delete(db.cachedMessages).go();
         }
         await setMeta('cached_messages_server', serverKey);
@@ -100,7 +100,7 @@ class AppDatabase extends _$AppDatabase {
     if (list.isEmpty) return;
     if (serverKey != null && serverKey.isNotEmpty) {
       final currentServer = await getMeta('cached_messages_server');
-      if (currentServer != null && currentServer != serverKey) return;
+      if (currentServer != serverKey) return;
     }
     await (delete(cachedMessages)..where((t) => t.id.isIn(list))).go();
   }
@@ -123,7 +123,7 @@ class AppDatabase extends _$AppDatabase {
   Future<List<Message>> readCachedMessages({int limit = 300, String? serverKey}) async {
     if (serverKey != null && serverKey.isNotEmpty) {
       final currentServer = await getMeta('cached_messages_server');
-      if (currentServer != null && currentServer != serverKey) return const [];
+      if (currentServer != serverKey) return const [];
     }
     final query = select(cachedMessages)..orderBy([(t) => OrderingTerm.desc(t.id)])..limit(limit);
     final rows = await query.get();

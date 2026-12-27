@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:drift/native.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -1199,6 +1200,112 @@ void main() {
     await initB;
     expect(coldContainer.read(chatControllerProvider).messages.map((m) => m.id).toList(), [30, 31]);
   });
+
+  test('PR Review 3 P2: real AppDatabase skips unattributed legacy cache and purges it atomically on server B write',
+      () async {
+    SharedPreferences.setMockInitialValues({
+      'talaria.server_url': 'http://server-b.test',
+      'talaria.token': 'tok-b',
+    });
+    final prefs = await SharedPreferences.getInstance();
+    final db = AppDatabase(NativeDatabase.memory());
+    addTearDown(db.close);
+
+    // Pre-populate legacy cache rows WITHOUT cached_messages_server attribution (pre-upgrade A cache).
+    await db.cacheMessages(const [
+      Message(
+        id: 1,
+        segmentId: 1,
+        role: 'user',
+        contentMd: 'legacy-A-only-msg',
+        sourceType: 'user',
+        createdAt: '2026-12-26T00:00:00Z',
+      ),
+      Message(
+        id: 99,
+        segmentId: 1,
+        role: 'assistant',
+        contentMd: 'legacy-A-unique-99',
+        sourceType: 'agent',
+        createdAt: '2026-12-26T00:01:00Z',
+      ),
+    ]);
+    expect(await db.getMeta('cached_messages_server'), isNull);
+    expect((await db.readCachedMessages()).map((m) => m.id).toList(), [1, 99]);
+
+    // Switch directly to server B before server A ever refreshed.
+    final apiB = _ControlledRefreshApi(
+      config: const AppConfig(serverUrl: 'http://server-b.test', token: 'tok-b'),
+    )
+      ..turns = true
+      ..nextMessages = const [
+        Message(
+          id: 1,
+          segmentId: 1,
+          role: 'user',
+          contentMd: 'server-B-msg-1',
+          sourceType: 'user',
+          createdAt: '2026-12-27T00:00:00Z',
+        ),
+        Message(
+          id: 2,
+          segmentId: 1,
+          role: 'assistant',
+          contentMd: 'server-B-reply-2',
+          sourceType: 'agent',
+          createdAt: '2026-12-27T00:01:00Z',
+        ),
+      ];
+    addTearDown(apiB.close);
+
+    final refreshGate = Completer<List<Message>>();
+    apiB.nextRefreshGate = refreshGate;
+
+    final c1 = ProviderContainer(
+      overrides: [
+        sharedPreferencesProvider.overrideWithValue(prefs),
+        apiProvider.overrideWithValue(apiB),
+        cacheEnabledProvider.overrideWithValue(true),
+        databaseProvider.overrideWithValue(db),
+      ],
+    );
+    addTearDown(c1.dispose);
+
+    // 1. Before network response: unattributed legacy A cache must NOT leak into B's timeline.
+    final initFuture = c1.read(chatControllerProvider.notifier).initialize();
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(c1.read(chatControllerProvider).messages, isEmpty);
+
+    // 2. After B's refresh completes: only B's messages appear (legacy A-unique #99 is NOT merged or retained in DB).
+    refreshGate.complete(apiB.nextMessages);
+    await initFuture;
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(c1.read(chatControllerProvider).messages.map((m) => m.id).toList(), [1, 2]);
+    expect(c1.read(chatControllerProvider).messages.first.contentMd, 'server-B-msg-1');
+    expect(await db.getMeta('cached_messages_server'), 'http://server-b.test');
+    expect((await db.readCachedMessages(serverKey: 'http://server-b.test')).map((m) => m.id).toList(), [1, 2]);
+
+    // 3. Cold start on B: reads only B's cached messages (no legacy A rows).
+    final coldGate = Completer<List<Message>>();
+    apiB.nextRefreshGate = coldGate;
+    final c2 = ProviderContainer(
+      overrides: [
+        sharedPreferencesProvider.overrideWithValue(prefs),
+        apiProvider.overrideWithValue(apiB),
+        cacheEnabledProvider.overrideWithValue(true),
+        databaseProvider.overrideWithValue(db),
+      ],
+    );
+    addTearDown(c2.dispose);
+
+    final coldInit = c2.read(chatControllerProvider.notifier).initialize();
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(c2.read(chatControllerProvider).messages.map((m) => m.id).toList(), [1, 2]);
+    expect(c2.read(chatControllerProvider).messages.first.contentMd, 'server-B-msg-1');
+    coldGate.complete(apiB.nextMessages);
+    await coldInit;
+    expect(c2.read(chatControllerProvider).messages.map((m) => m.id).toList(), [1, 2]);
+  });
 }
 
 class _FeedFilterTestApi extends _IssueTestApi {
@@ -1250,7 +1357,7 @@ class _FakeMemoryDatabase implements AppDatabase {
   @override
   Future<void> cacheMessages(List<Message> messages, {String? serverKey}) async {
     if (serverKey != null && serverKey.isNotEmpty) {
-      if (currentMessagesServer != null && currentMessagesServer != serverKey) {
+      if (currentMessagesServer != serverKey) {
         storedMessages.clear();
       }
       currentMessagesServer = serverKey;
@@ -1264,7 +1371,6 @@ class _FakeMemoryDatabase implements AppDatabase {
   Future<void> deleteCachedMessages(Iterable<int> ids, {String? serverKey}) async {
     if (serverKey != null &&
         serverKey.isNotEmpty &&
-        currentMessagesServer != null &&
         currentMessagesServer != serverKey) {
       return;
     }
@@ -1277,7 +1383,6 @@ class _FakeMemoryDatabase implements AppDatabase {
   Future<List<Message>> readCachedMessages({int limit = 300, String? serverKey}) async {
     if (serverKey != null &&
         serverKey.isNotEmpty &&
-        currentMessagesServer != null &&
         currentMessagesServer != serverKey) {
       return const [];
     }
