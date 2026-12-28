@@ -134,6 +134,10 @@ class Database:
                 "UPDATE feed_items SET feedback_updated_at = updated_at "
                 "WHERE feedback IS NOT NULL AND feedback_updated_at IS NULL"
             )
+        if "feedback_client_id" not in feed_cols:
+            await conn.execute("ALTER TABLE feed_items ADD COLUMN feedback_client_id TEXT")
+        if "feedback_client_seq" not in feed_cols:
+            await conn.execute("ALTER TABLE feed_items ADD COLUMN feedback_client_seq INTEGER")
 
         async with conn.execute("PRAGMA user_version") as cur:
             row = await cur.fetchone()

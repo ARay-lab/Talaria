@@ -83,11 +83,27 @@ class FeedPatch(BaseModel):
     is_starred: bool | None = None
     is_archived: bool | None = None
     feedback: Literal["like", "dislike"] | None = None
+    client_id: str | None = Field(default=None, min_length=1, max_length=128)
+    client_seq: int | None = Field(default=None, ge=1, le=9223372036854775807)
+
+    @model_validator(mode="after")
+    def pair_client_order(self) -> "FeedPatch":
+        if (self.client_id is None) != (self.client_seq is None):
+            raise ValueError("client_id and client_seq must be provided together")
+        return self
 
 
 class FeedFeedback(BaseModel):
     model_config = ConfigDict(extra="forbid")
     feedback: Literal["like", "dislike"] | None
+    client_id: str | None = Field(default=None, min_length=1, max_length=128)
+    client_seq: int | None = Field(default=None, ge=1, le=9223372036854775807)
+
+    @model_validator(mode="after")
+    def pair_client_order(self) -> "FeedFeedback":
+        if (self.client_id is None) != (self.client_seq is None):
+            raise ValueError("client_id and client_seq must be provided together")
+        return self
 
 
 class ShareRequest(RequestIdentity):

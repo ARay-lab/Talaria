@@ -53,7 +53,12 @@ class _FeedTestApi extends TalariaApi {
   }
 
   @override
-  Future<FeedItem> setFeedFeedback(int id, String? feedback) async {
+  Future<FeedItem> setFeedFeedback(
+    int id,
+    String? feedback, {
+    String? clientId,
+    int? clientSeq,
+  }) async {
     feedbackCalls.add((id, feedback));
     final idx = items.indexWhere((i) => i.id == id);
     final updated = feedback == null
@@ -971,6 +976,89 @@ void main() {
     }
   });
 
+  test(
+      'Hanging earlier like times out, recovers queue for dislike, allows retry on hanging dislike, and late arrival cannot overwrite confirmed dislike',
+      () async {
+    final db = AppDatabase(NativeDatabase.memory());
+    addTearDown(db.close);
+    SharedPreferences.setMockInitialValues({
+      'talaria.server_url': 'http://hang.test',
+      'talaria.token': 'tok-hang',
+    });
+    final prefs = await SharedPreferences.getInstance();
+    final api = _HangingTimeoutRaceApi(
+      feedbackTimeout: const Duration(milliseconds: 40),
+    );
+    addTearDown(api.close);
+
+    final c = ProviderContainer(
+      overrides: [
+        sharedPreferencesProvider.overrideWithValue(prefs),
+        apiProvider.overrideWithValue(api),
+        databaseProvider.overrideWithValue(db),
+      ],
+    );
+    addTearDown(c.dispose);
+    final notifier = c.read(feedControllerProvider.notifier);
+    await notifier.refresh();
+    await notifier.waitForIdle();
+
+    // Case 1: Earlier like hangs indefinitely (proxy stalls), user taps dislike while hung.
+    api.hangNextFeedback = true;
+    final item = c.read(feedControllerProvider).items.single;
+    final hangingLike = notifier.toggleLike(item);
+    await api.lastHungEntered.future;
+
+    // Dislike queues behind hanging like; once like hits timeout, queue recovers and sends dislike.
+    final queuedDislike = notifier.dislike(item);
+    expect(await hangingLike, isFalse);
+    expect(c.read(feedControllerProvider).error, contains('超时'));
+    expect(await queuedDislike, isTrue);
+    await notifier.waitForIdle();
+
+    expect(c.read(feedControllerProvider).items, isEmpty);
+    expect(c.read(feedControllerProvider).unreadCount, 0);
+    expect(api.serverFeedback, 'dislike');
+
+    // Now simulate the timed-out earlier like request finally arriving late at the server!
+    final lateResult = api.deliverLateHungRequestsToServer();
+    expect(lateResult, isNotEmpty);
+    expect(api.serverFeedback, 'dislike');
+
+    // Refresh from server -> item stays hidden and MCP sees 'dislike'.
+    await notifier.refresh();
+    await notifier.waitForIdle();
+    expect(c.read(feedControllerProvider).items, isEmpty);
+    expect(c.read(feedControllerProvider).unreadCount, 0);
+    final cached =
+        await db.readCachedFeedSnapshot(serverKey: await db.getMeta('cached_feed_server'));
+    expect(cached.items, isEmpty);
+    expect(api.mcpFeedbackSnapshot(), [
+      {'id': 1, 'feedback': 'dislike'},
+    ]);
+
+    // Case 2: A hanging dislike itself times out, notifies user, releases pending guard, and retry succeeds.
+    api.resetServerItemForRetryTest();
+    await notifier.refresh();
+    await notifier.waitForIdle();
+    expect(c.read(feedControllerProvider).items.length, 1);
+
+    api.hangNextFeedback = true;
+    final item2 = c.read(feedControllerProvider).items.single;
+    expect(await notifier.dislike(item2), isFalse);
+    expect(c.read(feedControllerProvider).error, contains('超时'));
+    expect(c.read(feedControllerProvider).items.length, 1);
+
+    // User retries dislike -> must NOT stay blocked by _pendingDislikeIds.
+    expect(await notifier.dislike(item2), isTrue);
+    await notifier.waitForIdle();
+    expect(c.read(feedControllerProvider).items, isEmpty);
+
+    // Even if the first timed-out dislike (seq smaller) arrives late, server remains consistent.
+    api.deliverLateHungRequestsToServer();
+    expect(api.serverFeedback, 'dislike');
+  });
+
   testWidgets('Switching server clears FeedPage top direction draft input', (tester) async {
     SharedPreferences.setMockInitialValues({
       'talaria.server_url': 'http://server-a.test',
@@ -1395,7 +1483,12 @@ class _RaceFeedApi extends TalariaApi {
   }
 
   @override
-  Future<FeedItem> setFeedFeedback(int id, String? feedback) async {
+  Future<FeedItem> setFeedFeedback(
+    int id,
+    String? feedback, {
+    String? clientId,
+    int? clientSeq,
+  }) async {
     if (feedback == 'dislike') dislikedOnServer = true;
     return FeedItem(
       id: id,
@@ -1410,7 +1503,12 @@ class _FailingFeedbackFeedApi extends _FeedTestApi {
   _FailingFeedbackFeedApi(super.items);
 
   @override
-  Future<FeedItem> setFeedFeedback(int id, String? feedback) async {
+  Future<FeedItem> setFeedFeedback(
+    int id,
+    String? feedback, {
+    String? clientId,
+    int? clientSeq,
+  }) async {
     throw TalariaApiException('网络中断');
   }
 }
@@ -1449,7 +1547,12 @@ class _OrderedMutationApi extends TalariaApi {
   }
 
   @override
-  Future<FeedItem> setFeedFeedback(int id, String? feedback) {
+  Future<FeedItem> setFeedFeedback(
+    int id,
+    String? feedback, {
+    String? clientId,
+    int? clientSeq,
+  }) {
     final c = nextFeedbackCompleter;
     if (c != null) {
       nextFeedbackCompleter = null;
@@ -1523,7 +1626,12 @@ class _SingleWriteGetRaceApi extends TalariaApi {
   }
 
   @override
-  Future<FeedItem> setFeedFeedback(int id, String? feedback) {
+  Future<FeedItem> setFeedFeedback(
+    int id,
+    String? feedback, {
+    String? clientId,
+    int? clientSeq,
+  }) {
     final c = nextWriteCompleter;
     if (c != null) {
       nextWriteCompleter = null;
@@ -1590,7 +1698,12 @@ class _TimestampReplayApi extends TalariaApi {
       FeedPage(items: [serverItem], unreadCount: serverItem.isRead ? 0 : 1);
 
   @override
-  Future<FeedItem> setFeedFeedback(int id, String? feedback) {
+  Future<FeedItem> setFeedFeedback(
+    int id,
+    String? feedback, {
+    String? clientId,
+    int? clientSeq,
+  }) {
     final c = nextFeedbackCompleter;
     if (c != null) {
       nextFeedbackCompleter = null;
@@ -1631,7 +1744,12 @@ class _OverlapFailureApi extends TalariaApi {
   }
 
   @override
-  Future<FeedItem> setFeedFeedback(int id, String? feedback) {
+  Future<FeedItem> setFeedFeedback(
+    int id,
+    String? feedback, {
+    String? clientId,
+    int? clientSeq,
+  }) {
     feedbackCallCount++;
     if (completers.isNotEmpty) {
       return completers.removeAt(0).future;
@@ -1678,7 +1796,12 @@ class _SerializedServerRaceApi extends TalariaApi {
   }
 
   @override
-  Future<FeedItem> setFeedFeedback(int id, String? feedback) async {
+  Future<FeedItem> setFeedFeedback(
+    int id,
+    String? feedback, {
+    String? clientId,
+    int? clientSeq,
+  }) async {
     arrivedFeedbackOrder.add(feedback);
     final gate = holdFirstFeedbackGate;
     if (gate != null) {
@@ -1740,12 +1863,120 @@ class _TimestampMatrixApi extends TalariaApi {
   }
 
   @override
-  Future<FeedItem> setFeedFeedback(int id, String? feedback) {
+  Future<FeedItem> setFeedFeedback(
+    int id,
+    String? feedback, {
+    String? clientId,
+    int? clientSeq,
+  }) {
     final c = nextLikeCompleter;
     if (c != null) {
       nextLikeCompleter = null;
       return c.future;
     }
     return Future.value(finalServerItem);
+  }
+}
+
+class _HangingTimeoutRaceApi extends TalariaApi {
+  _HangingTimeoutRaceApi({required super.feedbackTimeout})
+      : super(
+          const AppConfig(serverUrl: 'http://hang.test', token: 'tok-hang'),
+        );
+
+  String? serverFeedback;
+  bool serverIsRead = false;
+  String? serverClientId;
+  int? serverClientSeq;
+  int _tick = 0;
+  bool hangNextFeedback = false;
+  Completer<void> lastHungEntered = Completer<void>();
+  final List<(int, String?, String?, int?)> _stalledRequests = [];
+
+  void resetServerItemForRetryTest() {
+    serverFeedback = null;
+    serverIsRead = false;
+    serverClientId = null;
+    serverClientSeq = null;
+    _stalledRequests.clear();
+    lastHungEntered = Completer<void>();
+  }
+
+  List<Map<String, dynamic>> mcpFeedbackSnapshot() => [
+        if (serverFeedback != null) {'id': 1, 'feedback': serverFeedback},
+      ];
+
+  FeedItem _applyOnServer(int id, String? feedback, String? clientId, int? clientSeq) {
+    // Mirrors server Repository.update_feed_item_checked client_id/client_seq guard.
+    if (clientId != null &&
+        clientSeq != null &&
+        serverClientId == clientId &&
+        serverClientSeq != null &&
+        serverClientSeq! >= clientSeq) {
+      return FeedItem(
+        id: id,
+        title: '超时挂起动态',
+        isRead: serverIsRead,
+        feedback: serverFeedback,
+        updatedAt: '2026-12-28T19:00:0$_tick.000Z',
+      );
+    }
+    serverFeedback = feedback;
+    if (feedback == 'dislike') serverIsRead = true;
+    serverClientId = clientId;
+    serverClientSeq = clientSeq;
+    _tick++;
+    return FeedItem(
+      id: id,
+      title: '超时挂起动态',
+      isRead: serverIsRead,
+      feedback: serverFeedback,
+      updatedAt: '2026-12-28T19:00:0$_tick.000Z',
+    );
+  }
+
+  List<FeedItem> deliverLateHungRequestsToServer() {
+    final delivered = <FeedItem>[];
+    for (final req in List<(int, String?, String?, int?)>.of(_stalledRequests)) {
+      delivered.add(_applyOnServer(req.$1, req.$2, req.$3, req.$4));
+    }
+    _stalledRequests.clear();
+    return delivered;
+  }
+
+  @override
+  Future<FeedPage> getFeed({bool includeArchived = false}) async {
+    if (serverFeedback == 'dislike') {
+      return const FeedPage(items: [], unreadCount: 0);
+    }
+    return FeedPage(
+      items: [
+        FeedItem(
+          id: 1,
+          title: '超时挂起动态',
+          isRead: serverIsRead,
+          feedback: serverFeedback,
+          updatedAt: '2026-12-28T19:00:0$_tick.000Z',
+        ),
+      ],
+      unreadCount: serverIsRead ? 0 : 1,
+    );
+  }
+
+  @override
+  Future<FeedItem> setFeedFeedback(
+    int id,
+    String? feedback, {
+    String? clientId,
+    int? clientSeq,
+  }) {
+    if (hangNextFeedback) {
+      hangNextFeedback = false;
+      _stalledRequests.add((id, feedback, clientId, clientSeq));
+      if (!lastHungEntered.isCompleted) lastHungEntered.complete();
+      // Never completes -> simulates stalled proxy / TCP hang until client timeout triggers.
+      return Completer<FeedItem>().future;
+    }
+    return Future.value(_applyOnServer(id, feedback, clientId, clientSeq));
   }
 }

@@ -49,9 +49,16 @@ async def patch_feed(
 ):
     services = request.app.state.services
     raw_changes = payload.model_dump(exclude_unset=True)
+    client_id = raw_changes.pop("client_id", None)
+    client_seq = raw_changes.pop("client_seq", None)
     changes = {k: v for k, v in raw_changes.items() if k == "feedback" or v is not None}
     try:
-        item, _ = await services.update_feed(item_id, changes)
+        item, _ = await services.update_feed(
+            item_id,
+            changes,
+            client_id=client_id,
+            client_seq=client_seq,
+        )
     except NotFound as exc:
         raise HTTPException(status_code=404, detail="Feed item not found") from exc
     return item
@@ -65,7 +72,12 @@ async def set_feed_feedback(
 ):
     services = request.app.state.services
     try:
-        item, _ = await services.set_feed_feedback(item_id, payload.feedback)
+        item, _ = await services.set_feed_feedback(
+            item_id,
+            payload.feedback,
+            client_id=payload.client_id,
+            client_seq=payload.client_seq,
+        )
     except NotFound as exc:
         raise HTTPException(status_code=404, detail="Feed item not found") from exc
     return item

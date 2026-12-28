@@ -97,7 +97,12 @@ class FakeApi extends TalariaApi {
   }
 
   @override
-  Future<FeedItem> setFeedFeedback(int id, String? feedback) async {
+  Future<FeedItem> setFeedFeedback(
+    int id,
+    String? feedback, {
+    String? clientId,
+    int? clientSeq,
+  }) async {
     return FeedItem(
       id: id,
       title: id == 1 ? '早报' : '稍后阅读',

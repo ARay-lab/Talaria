@@ -120,10 +120,15 @@ Stream<SseFrame> parseSseLines(Stream<String> lines) async* {
 }
 
 class TalariaApi {
-  TalariaApi(this.config, {http.Client? client}) : _client = client ?? http.Client();
+  TalariaApi(
+    this.config, {
+    http.Client? client,
+    this.feedbackTimeout = const Duration(seconds: 15),
+  }) : _client = client ?? http.Client();
 
   final AppConfig config;
   final http.Client _client;
+  final Duration feedbackTimeout;
 
   Map<String, String> get _auth => {'Authorization': 'Bearer ${config.token}'};
 
@@ -275,27 +280,45 @@ class TalariaApi {
   }
 
   Future<FeedItem> patchFeed(int id, Map<String, dynamic> changes) async {
-    final response = await _client.patch(
-      config.endpoint('/api/v1/feed/$id'),
-      headers: {..._auth, 'Content-Type': 'application/json'},
-      body: jsonEncode(changes),
-    );
+    final response = await _client
+        .patch(
+          config.endpoint('/api/v1/feed/$id'),
+          headers: {..._auth, 'Content-Type': 'application/json'},
+          body: jsonEncode(changes),
+        )
+        .timeout(feedbackTimeout);
     final data = await _decode(response);
     return FeedItem.fromJson((data as Map).cast<String, dynamic>());
   }
 
-  Future<FeedItem> setFeedFeedback(int id, String? feedback) async {
-    final response = await _client.post(
-      config.endpoint('/api/v1/feed/$id/feedback'),
-      headers: {..._auth, 'Content-Type': 'application/json'},
-      body: jsonEncode({'feedback': feedback}),
-    );
+  Future<FeedItem> setFeedFeedback(
+    int id,
+    String? feedback, {
+    String? clientId,
+    int? clientSeq,
+  }) async {
+    final body = <String, dynamic>{
+      'feedback': feedback,
+      if (clientId != null && clientSeq != null) ...{
+        'client_id': clientId,
+        'client_seq': clientSeq,
+      },
+    };
+    final response = await _client
+        .post(
+          config.endpoint('/api/v1/feed/$id/feedback'),
+          headers: {..._auth, 'Content-Type': 'application/json'},
+          body: jsonEncode(body),
+        )
+        .timeout(feedbackTimeout);
     final data = await _decode(response);
     return FeedItem.fromJson((data as Map).cast<String, dynamic>());
   }
 
   Future<FeedItem> markFeedRead(int id) async {
-    final response = await _client.post(config.endpoint('/api/v1/feed/$id/read'), headers: _auth);
+    final response = await _client
+        .post(config.endpoint('/api/v1/feed/$id/read'), headers: _auth)
+        .timeout(feedbackTimeout);
     final data = await _decode(response);
     return FeedItem.fromJson((data as Map).cast<String, dynamic>());
   }

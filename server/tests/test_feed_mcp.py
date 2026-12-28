@@ -689,6 +689,83 @@ async def test_serialized_feedback_sequence_ends_disliked_in_feed_and_mcp(app, c
 
 
 @pytest.mark.asyncio
+async def test_stale_client_seq_late_feedback_cannot_overwrite_confirmed_dislike(
+    app, client, auth_headers
+):
+    from talaria_server.mcp.tools import list_feed_feedback_tool
+
+    created = await client.post(
+        "/api/v1/feed", headers=auth_headers, json={"title": "超时迟到保护", "summary": "摘要"}
+    )
+    item_id = created.json()["id"]
+    assert "feedback_client_id" not in created.json()
+    assert "feedback_client_seq" not in created.json()
+
+    # Mismatched client_id / client_seq pairing is rejected with 422.
+    assert (
+        await client.post(
+            f"/api/v1/feed/{item_id}/feedback",
+            headers=auth_headers,
+            json={"feedback": "like", "client_id": "client-a"},
+        )
+    ).status_code == 422
+    assert (
+        await client.post(
+            f"/api/v1/feed/{item_id}/feedback",
+            headers=auth_headers,
+            json={"feedback": "like", "client_seq": 1},
+        )
+    ).status_code == 422
+
+    # Client's later dislike (seq=2) commits first after earlier like (seq=1) timed out in proxy.
+    r_dislike = await client.post(
+        f"/api/v1/feed/{item_id}/feedback",
+        headers=auth_headers,
+        json={"feedback": "dislike", "client_id": "client-a", "client_seq": 2},
+    )
+    assert r_dislike.status_code == 200
+    assert r_dislike.json()["feedback"] == "dislike"
+    events_after_dislike = [
+        e for e in await app.state.repo.list_events(0) if e.type == "feed.updated"
+    ]
+    assert len(events_after_dislike) == 1
+
+    # Stale like (seq=1) and stale unlike (seq=2 duplicate) arrive late -> must NOT overwrite dislike.
+    for stale_body in (
+        {"feedback": "like", "client_id": "client-a", "client_seq": 1},
+        {"feedback": None, "client_id": "client-a", "client_seq": 2},
+    ):
+        r_late = await client.post(
+            f"/api/v1/feed/{item_id}/feedback",
+            headers=auth_headers,
+            json=stale_body,
+        )
+        assert r_late.status_code == 200
+        assert r_late.json()["feedback"] == "dislike"
+        assert r_late.json()["is_read"] is True
+
+    # No spurious feed.updated events emitted for rejected stale requests.
+    events_after_late = [
+        e for e in await app.state.repo.list_events(0) if e.type == "feed.updated"
+    ]
+    assert len(events_after_late) == 1
+
+    # Feed list stays empty and MCP still reports 'dislike'.
+    feed = (await client.get("/api/v1/feed", headers=auth_headers)).json()
+    assert feed["items"] == [] and feed["unread_count"] == 0
+    mcp_fb = await list_feed_feedback_tool(app.state.services, limit=10)
+    assert mcp_fb["count"] == 1 and mcp_fb["items"][0]["feedback"] == "dislike"
+
+    # A different client session (or legacy client without client_id) can still update normally.
+    r_other = await client.post(
+        f"/api/v1/feed/{item_id}/feedback",
+        headers=auth_headers,
+        json={"feedback": "like", "client_id": "client-b", "client_seq": 1},
+    )
+    assert r_other.status_code == 200 and r_other.json()["feedback"] == "like"
+
+
+@pytest.mark.asyncio
 async def test_mcp_endpoint_requires_bearer_token(client, auth_headers):
     r = await client.post(
         "/mcp",

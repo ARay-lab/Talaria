@@ -263,25 +263,50 @@ class Services:
         )
         return item, event
 
-    async def update_feed(self, item_id: int, changes: dict[str, Any]) -> tuple[dict[str, Any], Event]:
+    async def update_feed(
+        self,
+        item_id: int,
+        changes: dict[str, Any],
+        *,
+        client_id: str | None = None,
+        client_seq: int | None = None,
+    ) -> tuple[dict[str, Any], Event | None]:
         async with self.repo.db.transaction():
             existing = await self.repo.get_feed_item(item_id)
             if existing is None:
                 raise NotFound(item_id)
-            item = await self.repo.update_feed_item(item_id, changes)
+            item, applied = await self.repo.update_feed_item_checked(
+                item_id,
+                changes,
+                client_id=client_id,
+                client_seq=client_seq,
+            )
             if item is None:
                 raise NotFound(item_id)
-            event = await self.repo.append_event(
-                "feed.updated",
-                {"feed_item": item, "feed_item_id": item["id"], "changes": changes},
-            )
-        await self.bus.publish(event)
+            event = None
+            if applied:
+                event = await self.repo.append_event(
+                    "feed.updated",
+                    {"feed_item": item, "feed_item_id": item["id"], "changes": changes},
+                )
+        if event is not None:
+            await self.bus.publish(event)
         return item, event
 
     async def set_feed_feedback(
-        self, item_id: int, feedback: str | None
-    ) -> tuple[dict[str, Any], Event]:
-        return await self.update_feed(item_id, {"feedback": feedback})
+        self,
+        item_id: int,
+        feedback: str | None,
+        *,
+        client_id: str | None = None,
+        client_seq: int | None = None,
+    ) -> tuple[dict[str, Any], Event | None]:
+        return await self.update_feed(
+            item_id,
+            {"feedback": feedback},
+            client_id=client_id,
+            client_seq=client_seq,
+        )
 
     async def list_feed_feedback(
         self, *, limit: int = 20, feedback: str | None = None

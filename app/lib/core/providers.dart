@@ -948,6 +948,8 @@ class FeedState {
 }
 
 class FeedController extends Notifier<FeedState> {
+  static int _sessionCounter = 0;
+
   bool _initialized = false;
   int _generation = 0;
   int _mutationStartSeq = 0;
@@ -958,6 +960,8 @@ class FeedController extends Notifier<FeedState> {
   int _totalInFlightMutations = 0;
   int _queuedFeedbackOps = 0;
   bool _refreshNeededAfterMutations = false;
+  String _feedbackClientId = _nextFeedbackClientId();
+  int _feedbackClientSeq = 0;
   Future<void> _pendingCache = Future<void>.value();
   Future<void>? _activeRefresh;
   final Map<(int, String), int> _committedFieldSeq = {};
@@ -965,6 +969,9 @@ class FeedController extends Notifier<FeedState> {
   final Set<int> _hadOverlapByItem = {};
   final Set<int> _pendingDislikeIds = {};
   final Map<int, Future<void>> _feedbackQueueByItem = {};
+
+  static String _nextFeedbackClientId() =>
+      'feed-${DateTime.now().microsecondsSinceEpoch}-${++_sessionCounter}';
 
   @override
   FeedState build() => const FeedState();
@@ -1017,6 +1024,8 @@ class FeedController extends Notifier<FeedState> {
     _totalInFlightMutations = 0;
     _queuedFeedbackOps = 0;
     _refreshNeededAfterMutations = false;
+    _feedbackClientId = _nextFeedbackClientId();
+    _feedbackClientSeq = 0;
     _activeRefresh = null;
     _committedFieldSeq.clear();
     _inFlightByItem.clear();
@@ -1364,6 +1373,8 @@ class FeedController extends Notifier<FeedState> {
     if (api == null) return false;
     final gen = _generation;
     final serverKey = _connectionCacheKey(api.config.baseUrl, api.config.token);
+    final clientId = _feedbackClientId;
+    final clientSeq = ++_feedbackClientSeq;
     return _serializeItemFeedback<bool>(
       item.id,
       gen,
@@ -1375,7 +1386,14 @@ class FeedController extends Notifier<FeedState> {
         const fields = {'feedback'};
         final opSeq = _beginItemMutation(item.id);
         try {
-          final updated = await api.setFeedFeedback(item.id, nextFeedback);
+          final updated = await api
+              .setFeedFeedback(
+                item.id,
+                nextFeedback,
+                clientId: clientId,
+                clientSeq: clientSeq,
+              )
+              .timeout(api.feedbackTimeout);
           if (!_current(gen)) return false;
           _applyFieldMutation(
             updated,
@@ -1385,6 +1403,9 @@ class FeedController extends Notifier<FeedState> {
             serverKey: serverKey,
           );
           return true;
+        } on TimeoutException {
+          if (_current(gen)) state = state.copyWith(error: '操作超时，请稍后重试');
+          return false;
         } catch (e) {
           if (_current(gen)) state = state.copyWith(error: '$e');
           return false;
@@ -1403,6 +1424,8 @@ class FeedController extends Notifier<FeedState> {
     if (api == null) return false;
     final gen = _generation;
     final serverKey = _connectionCacheKey(api.config.baseUrl, api.config.token);
+    final clientId = _feedbackClientId;
+    final clientSeq = ++_feedbackClientSeq;
     _pendingDislikeIds.add(item.id);
     return _serializeItemFeedback<bool>(
       item.id,
@@ -1413,7 +1436,14 @@ class FeedController extends Notifier<FeedState> {
           const fields = {'feedback', 'is_read'};
           final opSeq = _beginItemMutation(item.id);
           try {
-            final updated = await api.setFeedFeedback(item.id, 'dislike');
+            final updated = await api
+                .setFeedFeedback(
+                  item.id,
+                  'dislike',
+                  clientId: clientId,
+                  clientSeq: clientSeq,
+                )
+                .timeout(api.feedbackTimeout);
             if (!_current(gen)) return false;
             _applyFieldMutation(
               updated.copyWith(feedback: 'dislike', isRead: true),
@@ -1423,6 +1453,9 @@ class FeedController extends Notifier<FeedState> {
               serverKey: serverKey,
             );
             return true;
+          } on TimeoutException {
+            if (_current(gen)) state = state.copyWith(error: '操作超时，请稍后重试');
+            return false;
           } catch (e) {
             if (_current(gen)) state = state.copyWith(error: '$e');
             return false;

@@ -300,6 +300,8 @@ class Repository:
     @staticmethod
     def _decode_feed(row: Any) -> dict[str, Any]:
         data = dict(row)
+        data.pop("feedback_client_id", None)
+        data.pop("feedback_client_seq", None)
         data["media"] = _loads(data.pop("media_json", "[]"), [])
         for key in ("is_read", "is_starred", "is_archived"):
             data[key] = bool(data[key])
@@ -384,13 +386,37 @@ class Repository:
         )
         return int(row["n"]) if row else 0
 
-    async def update_feed_item(self, item_id: int, changes: dict[str, Any]) -> dict[str, Any] | None:
+    async def update_feed_item(
+        self,
+        item_id: int,
+        changes: dict[str, Any],
+        *,
+        client_id: str | None = None,
+        client_seq: int | None = None,
+    ) -> dict[str, Any] | None:
+        item, _ = await self.update_feed_item_checked(
+            item_id,
+            changes,
+            client_id=client_id,
+            client_seq=client_seq,
+        )
+        return item
+
+    async def update_feed_item_checked(
+        self,
+        item_id: int,
+        changes: dict[str, Any],
+        *,
+        client_id: str | None = None,
+        client_seq: int | None = None,
+    ) -> tuple[dict[str, Any] | None, bool]:
         now = utc_now()
         bool_allowed = {"is_read", "is_starred", "is_archived"}
         fields: dict[str, Any] = {
             k: int(bool(v)) for k, v in changes.items() if k in bool_allowed and v is not None
         }
-        if "feedback" in changes:
+        has_feedback = "feedback" in changes
+        if has_feedback:
             fb = changes["feedback"]
             if fb is not None and fb not in {"like", "dislike"}:
                 raise ValueError("feedback must be 'like', 'dislike', or null")
@@ -399,16 +425,41 @@ class Repository:
             if fb == "dislike" and "is_read" not in fields:
                 fields["is_read"] = 1
         if not fields:
-            return await self.get_feed_item(item_id)
-        fields["updated_at"] = now
-        assignments = ", ".join(f"{k} = ?" for k in fields)
+            existing = await self.get_feed_item(item_id)
+            return existing, False
         async with self.db.transaction() as conn:
+            cur_row = await (
+                await conn.execute(
+                    "SELECT feedback_client_id, feedback_client_seq FROM feed_items WHERE id = ?",
+                    (item_id,),
+                )
+            ).fetchone()
+            if cur_row is None:
+                return None, False
+            if has_feedback:
+                if client_id is not None and client_seq is not None:
+                    prev_client_id = cur_row["feedback_client_id"]
+                    prev_client_seq = cur_row["feedback_client_seq"]
+                    if (
+                        prev_client_id == client_id
+                        and prev_client_seq is not None
+                        and int(prev_client_seq) >= int(client_seq)
+                    ):
+                        # Reject stale out-of-order feedback from the same client session.
+                        return await self.get_feed_item(item_id), False
+                    fields["feedback_client_id"] = client_id
+                    fields["feedback_client_seq"] = int(client_seq)
+                else:
+                    fields["feedback_client_id"] = None
+                    fields["feedback_client_seq"] = None
+            fields["updated_at"] = now
+            assignments = ", ".join(f"{k} = ?" for k in fields)
             cur = await conn.execute(
                 f"UPDATE feed_items SET {assignments} WHERE id = ?", (*fields.values(), item_id)
             )
             if cur.rowcount == 0:
-                return None
-            return await self.get_feed_item(item_id)
+                return None, False
+            return await self.get_feed_item(item_id), True
 
     # ------------------------------------------------------------- interactions
     async def create_interaction(
