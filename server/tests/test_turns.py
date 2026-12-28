@@ -960,7 +960,7 @@ async def test_hermes_sync_concurrent_equal_length_sliding_window_discards_stale
         await db2.close()
 
 
-async def test_hermes_turn_bind_two_same_text_pairs_in_window_and_post_turn_503_recovery(
+async def test_hermes_turn_bind_ambiguous_both_orders_verified_linkage_and_503_recovery(
     app, settings, client, auth_headers
 ):
     svc = app.state.services
@@ -968,6 +968,7 @@ async def test_hermes_turn_bind_two_same_text_pairs_in_window_and_post_turn_503_
     conv_id = f"talaria-{segment['external_id']}"
 
     state = {
+        "mode": "ambiguous_ind_first",
         "messages": [],
         "fail_next_messages_get": False,
     }
@@ -975,8 +976,9 @@ async def test_hermes_turn_bind_two_same_text_pairs_in_window_and_post_turn_503_
     def handler(request):
         if request.url.path == "/v1/responses":
             body = json.loads(request.content)
-            if "demo.md" not in body["input"]:
-                # Case 1: An independent same-text Q&A arrives in the session BEFORE Talaria's echo.
+            mode = state["mode"]
+            if mode == "ambiguous_ind_first":
+                # Independent Q&A first, Talaria echo second — identical plain text, no response_id.
                 state["messages"].extend(
                     [
                         {"id": "ind-u-1", "role": "user", "content": "同文提问"},
@@ -985,28 +987,48 @@ async def test_hermes_turn_bind_two_same_text_pairs_in_window_and_post_turn_503_
                         {"id": "echo-a-1", "role": "assistant", "content": "同文回复"},
                     ]
                 )
-                return httpx.Response(
-                    200,
-                    headers={"content-type": "text/event-stream"},
-                    content=(
-                        'data: {"type":"response.completed","response":{"id":"resp_c1","status":"completed",'
-                        '"output":[{"type":"message","content":[{"type":"output_text","text":"同文回复"}]}]}}\n\n'
-                    ).encode(),
+                rid, reply = "resp_m1", "同文回复"
+            elif mode == "ambiguous_echo_first":
+                # Reversed order: Talaria echo first, independent Q&A second — no response_id.
+                state["messages"].extend(
+                    [
+                        {"id": "echo-u-2", "role": "user", "content": body["input"]},
+                        {"id": "echo-a-2", "role": "assistant", "content": "同文回复2"},
+                        {"id": "ind-u-2", "role": "user", "content": "同文提问2"},
+                        {"id": "ind-a-2", "role": "assistant", "content": "同文回复2"},
+                    ]
                 )
-            # Case 2: Attachment turn where the post-turn GET /messages fails once with HTTP 503.
-            state["messages"].extend(
-                [
-                    {"id": "echo-u-att", "role": "user", "content": body["input"]},
-                    {"id": "echo-a-att", "role": "assistant", "content": "附件已收到"},
-                ]
-            )
-            state["fail_next_messages_get"] = True
+                rid, reply = "resp_m2", "同文回复2"
+            elif mode == "verified_echo_first":
+                # Echo first, independent second, with verifiable response_id on the true echo.
+                state["messages"].extend(
+                    [
+                        {"id": "echo-u-3", "role": "user", "content": body["input"]},
+                        {"id": "echo-a-3", "role": "assistant", "response_id": "resp_m3", "content": "已确认"},
+                        {"id": "ind-u-3", "role": "user", "content": "验证提问"},
+                        {"id": "ind-a-3", "role": "assistant", "content": "已确认"},
+                    ]
+                )
+                rid, reply = "resp_m3", "已确认"
+            else:
+                # Attachment turn with post-turn 503 followed by recovery; sent_input uniquely
+                # distinguishes the wrapped echo even alongside a same-text independent Q&A.
+                state["messages"].extend(
+                    [
+                        {"id": "echo-u-att", "role": "user", "content": body["input"]},
+                        {"id": "echo-a-att", "role": "assistant", "content": "附件已收到"},
+                        {"id": "ind-u-att", "role": "user", "content": "看附件"},
+                        {"id": "ind-a-att", "role": "assistant", "content": "附件已收到"},
+                    ]
+                )
+                state["fail_next_messages_get"] = True
+                rid, reply = "resp_att_503", "附件已收到"
             return httpx.Response(
                 200,
                 headers={"content-type": "text/event-stream"},
                 content=(
-                    'data: {"type":"response.completed","response":{"id":"resp_c2","status":"completed",'
-                    '"output":[{"type":"message","content":[{"type":"output_text","text":"附件已收到"}]}]}}\n\n'
+                    f'data: {{"type":"response.completed","response":{{"id":"{rid}","status":"completed",'
+                    f'"output":[{{"type":"message","content":[{{"type":"output_text","text":"{reply}"}}]}}]}}}}\n\n'
                 ).encode(),
             )
         if request.url.path == "/api/sessions":
@@ -1020,56 +1042,87 @@ async def test_hermes_turn_bind_two_same_text_pairs_in_window_and_post_turn_503_
 
     svc.hermes = HermesClient(settings, transport=httpx.MockTransport(handler))
 
-    # 1. Two same-text pairs in the same turn snapshot window: bind echo-u-1/echo-a-1, import ind-u-1/ind-a-1.
+    # 1. Ambiguous (independent first, no linkage): must NOT write speculative bind; stays pending.
     r1 = await client.post("/api/v1/turns", headers=auth_headers, json={"text": "同文提问"})
-    await collect(app, r1.json()["turn_id"])
+    tid1 = r1.json()["turn_id"]
+    await collect(app, tid1)
+    mapped_1 = await svc.repo.db.fetchall(
+        "SELECT remote_key, message_id FROM hermes_sync_entries WHERE segment_id = ?", (segment["id"],)
+    )
+    assert mapped_1 == []
+    assert (
+        await svc.repo.db.fetchone("SELECT turn_id FROM hermes_pending_turn_binds WHERE turn_id = ?", (tid1,))
+    ) is not None
 
-    mapped_keys = {
-        row["remote_key"]
+    # 2. Ambiguous (echo first, no linkage): also must NOT speculatively bind ind-u-2/ind-a-2.
+    state["mode"] = "ambiguous_echo_first"
+    r2 = await client.post("/api/v1/turns", headers=auth_headers, json={"text": "同文提问2"})
+    tid2 = r2.json()["turn_id"]
+    await collect(app, tid2)
+    mapped_2 = await svc.repo.db.fetchall(
+        "SELECT remote_key, message_id FROM hermes_sync_entries WHERE segment_id = ?", (segment["id"],)
+    )
+    assert mapped_2 == []
+    assert (
+        await svc.repo.db.fetchone("SELECT turn_id FROM hermes_pending_turn_binds WHERE turn_id = ?", (tid2,))
+    ) is not None
+
+    # 3. Verifiable linkage (echo first with response_id): binds echo-u-3/echo-a-3 only, imports ind-u-3/ind-a-3.
+    state["mode"] = "verified_echo_first"
+    r3 = await client.post("/api/v1/turns", headers=auth_headers, json={"text": "验证提问"})
+    tid3 = r3.json()["turn_id"]
+    await collect(app, tid3)
+    mapped_keys_3 = {
+        row["remote_key"]: row["message_id"]
         for row in await svc.repo.db.fetchall(
-            "SELECT remote_key FROM hermes_sync_entries WHERE segment_id = ?", (segment["id"],)
+            "SELECT remote_key, message_id FROM hermes_sync_entries WHERE segment_id = ?", (segment["id"],)
         )
     }
-    assert {"id:echo-u-1", "id:echo-a-1"}.issubset(mapped_keys)
-    assert "id:ind-u-1" not in mapped_keys and "id:ind-a-1" not in mapped_keys
+    assert mapped_keys_3["id:echo-u-3"] == tid3
+    assert "id:echo-a-3" in mapped_keys_3
+    assert "id:ind-u-3" not in mapped_keys_3 and "id:ind-a-3" not in mapped_keys_3
 
-    msgs1 = (await client.get("/api/v1/messages", headers=auth_headers)).json()["messages"]
-    assert [(m["source_type"], m["content_md"]) for m in msgs1] == [
-        ("user", "同文提问"),
-        ("agent", "同文回复"),
-        ("hermes", "同文提问"),
-        ("hermes", "同文回复"),
-    ]
-
-    # 2. Attachment turn whose post-turn GET returns 503 once; next timeline sync retries bind cleanly.
+    # 4. Post-turn 503 recovery with same-text independent Q&A + wrapped attachment echo:
+    # sent_input uniquely identifies echo-u-att/echo-a-att; ind-u-att/ind-a-att is imported cleanly.
+    state["mode"] = "att_503"
     att = await client.post(
         "/api/v1/attachments",
         files={"file": ("demo.md", b"secret-att-body", "text/plain")},
         headers=auth_headers,
     )
-    r2 = await client.post(
+    r4 = await client.post(
         "/api/v1/turns",
         headers=auth_headers,
         json={"text": "看附件", "attachment_ids": [att.json()["id"]]},
     )
-    await collect(app, r2.json()["turn_id"])
+    tid4 = r4.json()["turn_id"]
+    await collect(app, tid4)
+    assert (
+        await svc.repo.db.fetchone("SELECT turn_id FROM hermes_pending_turn_binds WHERE turn_id = ?", (tid4,))
+    ) is not None
 
-    # Pending bind must be persisted because post-turn GET returned 503.
-    pending_count = (
-        await svc.repo.db.fetchone("SELECT COUNT(*) AS c FROM hermes_pending_turn_binds")
-    )["c"]
-    assert pending_count == 1
-
-    # Once Hermes recovers, GET /api/v1/messages retries binding and shows the turn only once.
-    msgs2 = (await client.get("/api/v1/messages", headers=auth_headers)).json()["messages"]
-    assert [(m["source_type"], m["content_md"]) for m in msgs2[4:]] == [
+    msgs = (await client.get("/api/v1/messages", headers=auth_headers)).json()["messages"]
+    att_section = [m for m in msgs if m["content_md"] in ("看附件", "附件已收到")]
+    assert [(m["source_type"], m["content_md"]) for m in att_section] == [
         ("user", "看附件"),
         ("agent", "附件已收到"),
+        ("hermes", "看附件"),
+        ("hermes", "附件已收到"),
     ]
-    assert all("secret-att-body" not in m["content_md"] for m in msgs2)
+    assert all("secret-att-body" not in m["content_md"] for m in msgs)
+    mapped_keys_4 = {
+        row["remote_key"]: row["message_id"]
+        for row in await svc.repo.db.fetchall(
+            "SELECT remote_key, message_id FROM hermes_sync_entries WHERE segment_id = ?", (segment["id"],)
+        )
+    }
+    assert mapped_keys_4["id:echo-u-att"] == tid4
+    assert mapped_keys_4["id:ind-u-att"] != tid4
+    # Pending bind for tid4 is resolved and cleared; ambiguous tid1/tid2 remain pending.
     assert (
-        await svc.repo.db.fetchone("SELECT COUNT(*) AS c FROM hermes_pending_turn_binds")
-    )["c"] == 0
+        await svc.repo.db.fetchone("SELECT turn_id FROM hermes_pending_turn_binds WHERE turn_id = ?", (tid4,))
+    ) is None
+
 
 
 

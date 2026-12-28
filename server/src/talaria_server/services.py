@@ -567,7 +567,16 @@ class Services:
         baseline_ids: set[str],
         baseline_len: int,
         already_bound_keys: set[str] | None = None,
-    ) -> tuple[dict[str, Any], dict[str, Any]] | None:
+    ) -> tuple[tuple[dict[str, Any], dict[str, Any]] | None, bool]:
+        """Locate the remote (user, assistant) pair for a Talaria turn.
+
+        Returns `(pair, ambiguous)`:
+        - `(pair, False)` when a single unambiguous match is found (by exact `response_id`,
+          unique exact `sent_input`, or unique content match);
+        - `(None, True)` when multiple indistinguishable candidates exist without verifiable
+          upstream linkage (caller must keep pending state and never write a speculative bind);
+        - `(None, False)` when no matching candidate exists.
+        """
         bound = already_bound_keys or set()
         candidates = [
             e
@@ -580,14 +589,8 @@ class Services:
             or (not e["explicit_id"] and idx >= baseline_len)
         ]
         if len(candidates) < 2:
-            return None
+            return None, False
 
-        # Collect all matching adjacent (user, assistant) pairs in the post-baseline window.
-        # Priority:
-        #   1) Exact response_id match on assistant;
-        #   2) Exact sent_input match on user (distinguishes wrapped Talaria input from plain text);
-        #   3) Latest matching pair in the window (Talaria's /v1/responses writes at turn end,
-        #      after any independent Q&A that arrived earlier during the same window).
         exact_rid_pairs: list[tuple[dict[str, Any], dict[str, Any]]] = []
         exact_input_pairs: list[tuple[dict[str, Any], dict[str, Any]]] = []
         content_pairs: list[tuple[dict[str, Any], dict[str, Any]]] = []
@@ -612,13 +615,12 @@ class Services:
             else:
                 content_pairs.append((u, a))
 
-        if exact_rid_pairs:
-            return exact_rid_pairs[-1]
-        if exact_input_pairs:
-            return exact_input_pairs[-1]
-        if content_pairs:
-            return content_pairs[-1]
-        return None
+        for bucket in (exact_rid_pairs, exact_input_pairs, content_pairs):
+            if len(bucket) == 1:
+                return bucket[0], False
+            if len(bucket) > 1:
+                return None, True
+        return None, False
 
     async def bind_completed_turn_remote_ids(
         self,
@@ -704,7 +706,7 @@ class Services:
         if not entries:
             return
 
-        matched_pair = self._find_turn_echo_pair(
+        matched_pair, ambiguous = self._find_turn_echo_pair(
             entries,
             user_content=user_msg["content_md"],
             assistant_content=assistant_msg["content_md"],
@@ -713,6 +715,11 @@ class Services:
             baseline_ids=baseline_ids,
             baseline_len=baseline_len,
         )
+        if ambiguous:
+            # Multiple indistinguishable candidates exist without verifiable upstream linkage:
+            # keep pending state and never write a speculative permanent ID mapping.
+            await _save_pending()
+            return
         if matched_pair is None:
             return
 
@@ -886,7 +893,7 @@ class Services:
                                 pb_base_ids = set(json.loads(pb["baseline_ids_json"] or "[]"))
                             except (TypeError, ValueError):
                                 pb_base_ids = set()
-                            pair = self._find_turn_echo_pair(
+                            pair, ambiguous = self._find_turn_echo_pair(
                                 curr_entries,
                                 user_content=pb["user_content"],
                                 assistant_content=pb["assistant_content"],
@@ -896,6 +903,10 @@ class Services:
                                 baseline_len=int(pb["baseline_len"] or 0),
                                 already_bound_keys=existing_keys,
                             )
+                            if ambiguous:
+                                # Still ambiguous without verifiable upstream linkage: keep pending
+                                # and never write a speculative permanent mapping.
+                                continue
                             if pair is not None:
                                 u_entry, a_entry = pair
                                 u_key = f"id:{u_entry['explicit_id']}"
