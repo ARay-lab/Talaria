@@ -1059,6 +1059,91 @@ void main() {
     expect(api.serverFeedback, 'dislike');
   });
 
+  testWidgets(
+      'Repeated taps on like or unlike while first POST is delayed preserve tap intent in list and detail, refresh, and MCP',
+      (tester) async {
+    for (final inDetail in [false, true]) {
+      for (final startLiked in [false, true]) {
+        final db = AppDatabase(NativeDatabase.memory());
+        addTearDown(db.close);
+        SharedPreferences.setMockInitialValues({
+          'talaria.server_url': 'http://serial-fb.test',
+          'talaria.token': 'tok-serial',
+        });
+        final prefs = await SharedPreferences.getInstance();
+        final api = _SerializedServerRaceApi(initialFeedback: startLiked ? 'like' : null);
+        addTearDown(api.close);
+
+        final container = ProviderContainer(
+          overrides: [
+            sharedPreferencesProvider.overrideWithValue(prefs),
+            apiProvider.overrideWithValue(api),
+            databaseProvider.overrideWithValue(db),
+          ],
+        );
+        addTearDown(container.dispose);
+        await container.read(feedControllerProvider.notifier).refresh();
+        await container.read(feedControllerProvider.notifier).waitForIdle();
+
+        await tester.pumpWidget(
+          UncontrolledProviderScope(
+            container: container,
+            child: MaterialApp(
+              theme: TalariaTheme.light(),
+              home: Scaffold(body: feed_ui.FeedPage(onOpenChat: () {})),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        if (inDetail) {
+          await tester.tap(find.text('串行竞态动态'));
+          await tester.pumpAndSettle();
+        }
+
+        final gate = Completer<void>();
+        api.holdFirstFeedbackGate = gate;
+        final tooltip = startLiked ? '取消喜欢' : '喜欢';
+
+        // Tap once (in flight) and tap the same still-unchanged button a second time.
+        await tester.tap(find.byTooltip(tooltip));
+        await tester.pump();
+        await api.firstRequestEntered.future;
+        await tester.tap(find.byTooltip(tooltip));
+        await tester.pump();
+
+        // Release first POST; second tap must preserve original intent rather than flipping it.
+        gate.complete();
+        await container.read(feedControllerProvider.notifier).waitForIdle();
+        await tester.pumpAndSettle();
+
+        final expectedFeedback = startLiked ? null : 'like';
+        expect(api.arrivedFeedbackOrder, [expectedFeedback],
+            reason: 'inDetail=$inDetail startLiked=$startLiked');
+
+        // Verify persisted state after refresh and MCP snapshot.
+        await container.read(feedControllerProvider.notifier).refresh();
+        await container.read(feedControllerProvider.notifier).waitForIdle();
+        await tester.pumpAndSettle();
+
+        expect(
+          container.read(feedControllerProvider).items.single.feedback,
+          expectedFeedback,
+          reason: 'inDetail=$inDetail startLiked=$startLiked',
+        );
+        expect(
+          api.mcpFeedbackSnapshot(),
+          expectedFeedback == null
+              ? isEmpty
+              : [
+                  {'id': 1, 'feedback': 'like'},
+                ],
+          reason: 'inDetail=$inDetail startLiked=$startLiked',
+        );
+      }
+    }
+  });
+
   testWidgets('Switching server clears FeedPage top direction draft input', (tester) async {
     SharedPreferences.setMockInitialValues({
       'talaria.server_url': 'http://server-a.test',

@@ -1373,6 +1373,9 @@ class FeedController extends Notifier<FeedState> {
     if (api == null) return false;
     final gen = _generation;
     final serverKey = _connectionCacheKey(api.config.baseUrl, api.config.token);
+    // Capture explicit user intent from the button state at tap time so repeated taps
+    // while the first request is in flight never flip the preference back.
+    final desiredFeedback = item.isLiked ? null : 'like';
     final clientId = _feedbackClientId;
     final clientSeq = ++_feedbackClientSeq;
     return _serializeItemFeedback<bool>(
@@ -1382,14 +1385,14 @@ class FeedController extends Notifier<FeedState> {
         if (!_current(gen) || !identical(_api(), api)) return false;
         final latest = state.items.where((f) => f.id == item.id).firstOrNull;
         if (latest == null) return false;
-        final nextFeedback = latest.isLiked ? null : 'like';
+        if (latest.feedback == desiredFeedback) return true;
         const fields = {'feedback'};
         final opSeq = _beginItemMutation(item.id);
         try {
           final updated = await api
               .setFeedFeedback(
                 item.id,
-                nextFeedback,
+                desiredFeedback,
                 clientId: clientId,
                 clientSeq: clientSeq,
               )
