@@ -302,6 +302,8 @@ class Repository:
         data = dict(row)
         data.pop("feedback_client_id", None)
         data.pop("feedback_client_seq", None)
+        data.pop("feedback_client_seqs_json", None)
+        data["feedback_rev"] = int(data.get("feedback_rev") or 0)
         data["media"] = _loads(data.pop("media_json", "[]"), [])
         for key in ("is_read", "is_starred", "is_archived"):
             data[key] = bool(data[key])
@@ -391,12 +393,14 @@ class Repository:
         item_id: int,
         changes: dict[str, Any],
         *,
+        expected_feedback_rev: int | None = None,
         client_id: str | None = None,
         client_seq: int | None = None,
     ) -> dict[str, Any] | None:
-        item, _ = await self.update_feed_item_checked(
+        item, _, _ = await self.update_feed_item_checked(
             item_id,
             changes,
+            expected_feedback_rev=expected_feedback_rev,
             client_id=client_id,
             client_seq=client_seq,
         )
@@ -407,9 +411,10 @@ class Repository:
         item_id: int,
         changes: dict[str, Any],
         *,
+        expected_feedback_rev: int | None = None,
         client_id: str | None = None,
         client_seq: int | None = None,
-    ) -> tuple[dict[str, Any] | None, bool]:
+    ) -> tuple[dict[str, Any] | None, bool, bool]:
         now = utc_now()
         bool_allowed = {"is_read", "is_starred", "is_archived"}
         fields: dict[str, Any] = {
@@ -426,40 +431,83 @@ class Repository:
                 fields["is_read"] = 1
         if not fields:
             existing = await self.get_feed_item(item_id)
-            return existing, False
+            return existing, False, False
         async with self.db.transaction() as conn:
             cur_row = await (
                 await conn.execute(
-                    "SELECT feedback_client_id, feedback_client_seq FROM feed_items WHERE id = ?",
+                    "SELECT feedback_rev, feedback_client_id, feedback_client_seq, "
+                    "feedback_client_seqs_json FROM feed_items WHERE id = ?",
                     (item_id,),
                 )
             ).fetchone()
             if cur_row is None:
-                return None, False
+                return None, False, False
+            cur_rev = int(cur_row["feedback_rev"] or 0)
             if has_feedback:
+                raw_client_seqs = _loads(cur_row["feedback_client_seqs_json"], {})
+                client_seqs: dict[str, int] = {}
+                if isinstance(raw_client_seqs, dict):
+                    for k, v in raw_client_seqs.items():
+                        try:
+                            client_seqs[str(k)] = int(v)
+                        except (TypeError, ValueError):
+                            continue
+                prev_client_id = cur_row["feedback_client_id"]
+                prev_client_seq = cur_row["feedback_client_seq"]
+                if prev_client_id is not None and prev_client_seq is not None:
+                    client_seqs.setdefault(str(prev_client_id), int(prev_client_seq))
+
+                # 1. Per-client sequence guard (survives intervening writes by other devices).
                 if client_id is not None and client_seq is not None:
-                    prev_client_id = cur_row["feedback_client_id"]
-                    prev_client_seq = cur_row["feedback_client_seq"]
-                    if (
-                        prev_client_id == client_id
+                    seen_seq = client_seqs.get(client_id)
+                    if seen_seq is not None and int(client_seq) <= seen_seq:
+                        return await self.get_feed_item(item_id), False, True
+
+                # 2. Per-item server revision conditional write (detects cross-device &
+                #    cross-session stale writes while allowing same-session post-timeout progression).
+                if expected_feedback_rev is not None and int(expected_feedback_rev) != cur_rev:
+                    same_session_continuation = (
+                        int(expected_feedback_rev) < cur_rev
+                        and client_id is not None
+                        and client_seq is not None
+                        and prev_client_id == client_id
                         and prev_client_seq is not None
-                        and int(prev_client_seq) >= int(client_seq)
-                    ):
-                        # Reject stale out-of-order feedback from the same client session.
-                        return await self.get_feed_item(item_id), False
+                        and int(client_seq) > int(prev_client_seq)
+                    )
+                    if not same_session_continuation:
+                        return await self.get_feed_item(item_id), False, True
+
+                fields["feedback_rev"] = cur_rev + 1
+                if client_id is not None and client_seq is not None:
                     fields["feedback_client_id"] = client_id
                     fields["feedback_client_seq"] = int(client_seq)
+                    client_seqs.pop(client_id, None)
+                    client_seqs[client_id] = int(client_seq)
+                    if len(client_seqs) > 64:
+                        for oldest in list(client_seqs.keys())[:-64]:
+                            client_seqs.pop(oldest, None)
+                    fields["feedback_client_seqs_json"] = _json(client_seqs, {})
                 else:
                     fields["feedback_client_id"] = None
                     fields["feedback_client_seq"] = None
             fields["updated_at"] = now
             assignments = ", ".join(f"{k} = ?" for k in fields)
-            cur = await conn.execute(
-                f"UPDATE feed_items SET {assignments} WHERE id = ?", (*fields.values(), item_id)
-            )
+            if has_feedback:
+                cur = await conn.execute(
+                    f"UPDATE feed_items SET {assignments} WHERE id = ? AND feedback_rev = ?",
+                    (*fields.values(), item_id, cur_rev),
+                )
+            else:
+                cur = await conn.execute(
+                    f"UPDATE feed_items SET {assignments} WHERE id = ?",
+                    (*fields.values(), item_id),
+                )
             if cur.rowcount == 0:
-                return None, False
-            return await self.get_feed_item(item_id), True
+                latest = await self.get_feed_item(item_id)
+                if latest is None:
+                    return None, False, False
+                return latest, False, True
+            return await self.get_feed_item(item_id), True, False
 
     # ------------------------------------------------------------- interactions
     async def create_interaction(

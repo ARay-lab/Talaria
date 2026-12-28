@@ -190,6 +190,13 @@ class AppDatabase extends _$AppDatabase {
             if (f.feedback != null) f.id.toString(): f.feedback,
         }),
       );
+      await setMeta(
+        'feed_feedback_rev',
+        _jsonEncode({
+          for (final f in visible)
+            if (f.feedbackRev > 0) f.id.toString(): f.feedbackRev,
+        }),
+      );
       if (unreadCount != null) {
         await setMeta('unread_feed_count', '$unreadCount');
       }
@@ -207,6 +214,7 @@ class AppDatabase extends _$AppDatabase {
       }
       final media = _decodeJson(await getMeta('feed_media') ?? '{}', {}) as Map;
       final feedbackMap = _decodeJson(await getMeta('feed_feedback') ?? '{}', {}) as Map;
+      final feedbackRevMap = _decodeJson(await getMeta('feed_feedback_rev') ?? '{}', {}) as Map;
       final rawUnread = await getMeta('unread_feed_count');
       final query = select(cachedFeeds)..orderBy([(t) => OrderingTerm.desc(t.id)]);
       if (!includeArchived) {
@@ -217,6 +225,7 @@ class AppDatabase extends _$AppDatabase {
           .map(
             (r) {
               final fb = feedbackMap[r.id.toString()]?.toString();
+              final rev = (feedbackRevMap[r.id.toString()] as num?)?.toInt() ?? 0;
               return FeedItem(
                 id: r.id,
                 title: r.title,
@@ -229,6 +238,7 @@ class AppDatabase extends _$AppDatabase {
                 isRead: r.isRead,
                 isStarred: r.isStarred,
                 feedback: (fb == 'like' || fb == 'dislike') ? fb : null,
+                feedbackRev: rev,
                 isArchived: r.isArchived,
                 createdAt: r.createdAt,
                 updatedAt: r.updatedAt,

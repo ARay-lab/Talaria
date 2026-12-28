@@ -83,6 +83,7 @@ class FeedPatch(BaseModel):
     is_starred: bool | None = None
     is_archived: bool | None = None
     feedback: Literal["like", "dislike"] | None = None
+    expected_feedback_rev: int | None = Field(default=None, ge=0, le=9223372036854775807)
     client_id: str | None = Field(default=None, min_length=1, max_length=128)
     client_seq: int | None = Field(default=None, ge=1, le=9223372036854775807)
 
@@ -96,6 +97,7 @@ class FeedPatch(BaseModel):
 class FeedFeedback(BaseModel):
     model_config = ConfigDict(extra="forbid")
     feedback: Literal["like", "dislike"] | None
+    expected_feedback_rev: int | None = Field(default=None, ge=0, le=9223372036854775807)
     client_id: str | None = Field(default=None, min_length=1, max_length=128)
     client_seq: int | None = Field(default=None, ge=1, le=9223372036854775807)
 

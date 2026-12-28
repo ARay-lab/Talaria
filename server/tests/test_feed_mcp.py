@@ -698,8 +698,10 @@ async def test_stale_client_seq_late_feedback_cannot_overwrite_confirmed_dislike
         "/api/v1/feed", headers=auth_headers, json={"title": "超时迟到保护", "summary": "摘要"}
     )
     item_id = created.json()["id"]
+    assert created.json()["feedback_rev"] == 0
     assert "feedback_client_id" not in created.json()
     assert "feedback_client_seq" not in created.json()
+    assert "feedback_client_seqs_json" not in created.json()
 
     # Mismatched client_id / client_seq pairing is rejected with 422.
     assert (
@@ -721,28 +723,47 @@ async def test_stale_client_seq_late_feedback_cannot_overwrite_confirmed_dislike
     r_dislike = await client.post(
         f"/api/v1/feed/{item_id}/feedback",
         headers=auth_headers,
-        json={"feedback": "dislike", "client_id": "client-a", "client_seq": 2},
+        json={
+            "feedback": "dislike",
+            "expected_feedback_rev": 0,
+            "client_id": "client-a",
+            "client_seq": 2,
+        },
     )
     assert r_dislike.status_code == 200
     assert r_dislike.json()["feedback"] == "dislike"
+    assert r_dislike.json()["feedback_rev"] == 1
     events_after_dislike = [
         e for e in await app.state.repo.list_events(0) if e.type == "feed.updated"
     ]
     assert len(events_after_dislike) == 1
 
-    # Stale like (seq=1) and stale unlike (seq=2 duplicate) arrive late -> must NOT overwrite dislike.
+    # Stale like (seq=1) and stale unlike (seq=2 duplicate) arrive late -> rejected with 409.
     for stale_body in (
-        {"feedback": "like", "client_id": "client-a", "client_seq": 1},
-        {"feedback": None, "client_id": "client-a", "client_seq": 2},
+        {
+            "feedback": "like",
+            "expected_feedback_rev": 0,
+            "client_id": "client-a",
+            "client_seq": 1,
+        },
+        {
+            "feedback": None,
+            "expected_feedback_rev": 0,
+            "client_id": "client-a",
+            "client_seq": 2,
+        },
     ):
         r_late = await client.post(
             f"/api/v1/feed/{item_id}/feedback",
             headers=auth_headers,
             json=stale_body,
         )
-        assert r_late.status_code == 200
-        assert r_late.json()["feedback"] == "dislike"
-        assert r_late.json()["is_read"] is True
+        assert r_late.status_code == 409
+        body = r_late.json()
+        assert body["code"] == "stale_feedback"
+        assert body["feed_item"]["feedback"] == "dislike"
+        assert body["feed_item"]["feedback_rev"] == 1
+        assert body["feed_item"]["is_read"] is True
 
     # No spurious feed.updated events emitted for rejected stale requests.
     events_after_late = [
@@ -756,13 +777,316 @@ async def test_stale_client_seq_late_feedback_cannot_overwrite_confirmed_dislike
     mcp_fb = await list_feed_feedback_tool(app.state.services, limit=10)
     assert mcp_fb["count"] == 1 and mcp_fb["items"][0]["feedback"] == "dislike"
 
-    # A different client session (or legacy client without client_id) can still update normally.
+    # A different client with up-to-date feedback_rev can still perform a genuine new update.
     r_other = await client.post(
         f"/api/v1/feed/{item_id}/feedback",
         headers=auth_headers,
-        json={"feedback": "like", "client_id": "client-b", "client_seq": 1},
+        json={
+            "feedback": "like",
+            "expected_feedback_rev": 1,
+            "client_id": "client-b",
+            "client_seq": 1,
+        },
     )
-    assert r_other.status_code == 200 and r_other.json()["feedback"] == "like"
+    assert r_other.status_code == 200
+    assert r_other.json()["feedback"] == "like"
+    assert r_other.json()["feedback_rev"] == 2
+
+
+@pytest.mark.asyncio
+async def test_cross_device_and_reconnect_stale_feedback_cannot_restore_like(
+    app, client, auth_headers
+):
+    from talaria_server.mcp.tools import list_feed_feedback_tool
+
+    # --- Scenario 1a: Device A like(seq=1, rev=0) times out; Device A dislike(seq=2, rev=0)
+    # commits; Device B on stale list (rev=0) sends dislike; Device A's late like(seq=1) arrives.
+    item1 = (
+        await client.post(
+            "/api/v1/feed", headers=auth_headers, json={"title": "跨设备竞态1", "summary": "摘要"}
+        )
+    ).json()
+    id1 = item1["id"]
+    assert item1["feedback_rev"] == 0
+
+    r_a2 = await client.post(
+        f"/api/v1/feed/{id1}/feedback",
+        headers=auth_headers,
+        json={
+            "feedback": "dislike",
+            "expected_feedback_rev": 0,
+            "client_id": "device-a",
+            "client_seq": 2,
+        },
+    )
+    assert r_a2.status_code == 200
+    assert r_a2.json()["feedback"] == "dislike"
+    assert r_a2.json()["feedback_rev"] == 1
+
+    # Device B on stale list (rev=0) sends dislike -> 409 returning already-disliked item (no event).
+    r_b_stale = await client.post(
+        f"/api/v1/feed/{id1}/feedback",
+        headers=auth_headers,
+        json={
+            "feedback": "dislike",
+            "expected_feedback_rev": 0,
+            "client_id": "device-b",
+            "client_seq": 1,
+        },
+    )
+    assert r_b_stale.status_code == 409
+    assert r_b_stale.json()["feed_item"]["feedback"] == "dislike"
+    assert r_b_stale.json()["feed_item"]["feedback_rev"] == 1
+
+    # Also test Device B succeeding with rev=1 (or legacy unversioned client-b dislike) before A's seq=1 arrives.
+    r_b_ok = await client.post(
+        f"/api/v1/feed/{id1}/feedback",
+        headers=auth_headers,
+        json={
+            "feedback": "dislike",
+            "client_id": "device-b",
+            "client_seq": 2,
+        },
+    )
+    assert r_b_ok.status_code == 200
+    assert r_b_ok.json()["feedback"] == "dislike"
+    assert r_b_ok.json()["feedback_rev"] == 2
+
+    events_before_late_1 = [
+        e for e in await app.state.repo.list_events(0)
+        if e.type == "feed.updated" and e.payload.get("feed_item_id") == id1
+    ]
+    assert len(events_before_late_1) == 2
+
+    # Device A's delayed seq=1 arrives BOTH with expected_feedback_rev=0 AND without expected_feedback_rev:
+    # both must be rejected with 409 and emit no feed.updated event.
+    for late_payload in (
+        {
+            "feedback": "like",
+            "expected_feedback_rev": 0,
+            "client_id": "device-a",
+            "client_seq": 1,
+        },
+        {
+            "feedback": "like",
+            "client_id": "device-a",
+            "client_seq": 1,
+        },
+    ):
+        r_late = await client.post(
+            f"/api/v1/feed/{id1}/feedback",
+            headers=auth_headers,
+            json=late_payload,
+        )
+        assert r_late.status_code == 409
+        assert r_late.json()["feed_item"]["feedback"] == "dislike"
+        assert r_late.json()["feed_item"]["feedback_rev"] == 2
+
+    events_after_late_1 = [
+        e for e in await app.state.repo.list_events(0)
+        if e.type == "feed.updated" and e.payload.get("feed_item_id") == id1
+    ]
+    assert len(events_after_late_1) == 2
+
+    # --- Scenario 2: Device A session A1 sends like(rev=0) and stalls; A reconnects/restarts
+    # with brand-new session A2 and submits dislike(rev=0); old session A1's like arrives late.
+    item2 = (
+        await client.post(
+            "/api/v1/feed", headers=auth_headers, json={"title": "跨会话重连竞态2", "summary": "摘要"}
+        )
+    ).json()
+    id2 = item2["id"]
+    assert item2["feedback_rev"] == 0
+
+    r_new_session = await client.post(
+        f"/api/v1/feed/{id2}/feedback",
+        headers=auth_headers,
+        json={
+            "feedback": "dislike",
+            "expected_feedback_rev": 0,
+            "client_id": "session-a2",
+            "client_seq": 1,
+        },
+    )
+    assert r_new_session.status_code == 200
+    assert r_new_session.json()["feedback"] == "dislike"
+    assert r_new_session.json()["feedback_rev"] == 1
+
+    events_before_late_2 = [
+        e for e in await app.state.repo.list_events(0)
+        if e.type == "feed.updated" and e.payload.get("feed_item_id") == id2
+    ]
+    assert len(events_before_late_2) == 1
+
+    # Old session A1's delayed like arrives -> rejected with 409 despite different client_id.
+    r_old_session_late = await client.post(
+        f"/api/v1/feed/{id2}/feedback",
+        headers=auth_headers,
+        json={
+            "feedback": "like",
+            "expected_feedback_rev": 0,
+            "client_id": "session-a1",
+            "client_seq": 1,
+        },
+    )
+    assert r_old_session_late.status_code == 409
+    assert r_old_session_late.json()["feed_item"]["feedback"] == "dislike"
+    assert r_old_session_late.json()["feed_item"]["feedback_rev"] == 1
+
+    events_after_late_2 = [
+        e for e in await app.state.repo.list_events(0)
+        if e.type == "feed.updated" and e.payload.get("feed_item_id") == id2
+    ]
+    assert len(events_after_late_2) == 1
+
+    # Both items remain hidden from default feed list and MCP reports dislike for both.
+    feed = (await client.get("/api/v1/feed", headers=auth_headers)).json()
+    assert feed["items"] == []
+    assert feed["unread_count"] == 0
+
+    mcp_fb = await list_feed_feedback_tool(app.state.services, limit=10)
+    by_id = {row["id"]: row["feedback"] for row in mcp_fb["items"]}
+    assert by_id == {id1: "dislike", id2: "dislike"}
+
+
+@pytest.mark.asyncio
+async def test_feedback_rev_preserves_timeout_retry_read_concurrency_and_db_migration(
+    app, client, auth_headers, tmp_path
+):
+    import aiosqlite
+
+    from talaria_server.db import Database, Repository
+
+    # 1) Read mark does NOT bump feedback_rev, so concurrent feedback write still matches rev=0.
+    item = (
+        await client.post(
+            "/api/v1/feed", headers=auth_headers, json={"title": "重试与并发已读", "summary": "摘要"}
+        )
+    ).json()
+    item_id = item["id"]
+    r_read = await client.post(f"/api/v1/feed/{item_id}/read", headers=auth_headers)
+    assert r_read.status_code == 200
+    assert r_read.json()["feedback_rev"] == 0
+
+    # 2) Session A sends like(rev=0, seq=1); server commits it (rev=1), simulate response timeout.
+    r_like_committed = await client.post(
+        f"/api/v1/feed/{item_id}/feedback",
+        headers=auth_headers,
+        json={
+            "feedback": "like",
+            "expected_feedback_rev": 0,
+            "client_id": "session-retry",
+            "client_seq": 1,
+        },
+    )
+    assert r_like_committed.status_code == 200
+    assert r_like_committed.json()["feedback_rev"] == 1
+
+    # Session A timed out on response (still believes rev=0) and clicks dislike(seq=2) -> allowed!
+    r_retry_dislike = await client.post(
+        f"/api/v1/feed/{item_id}/feedback",
+        headers=auth_headers,
+        json={
+            "feedback": "dislike",
+            "expected_feedback_rev": 0,
+            "client_id": "session-retry",
+            "client_seq": 2,
+        },
+    )
+    assert r_retry_dislike.status_code == 200
+    assert r_retry_dislike.json()["feedback"] == "dislike"
+    assert r_retry_dislike.json()["feedback_rev"] == 2
+
+    # 3) Genuine new operation from Device B after refreshing to rev=2 succeeds (rev=3).
+    r_b_new = await client.post(
+        f"/api/v1/feed/{item_id}/feedback",
+        headers=auth_headers,
+        json={
+            "feedback": "like",
+            "expected_feedback_rev": 2,
+            "client_id": "device-b",
+            "client_seq": 1,
+        },
+    )
+    assert r_b_new.status_code == 200
+    assert r_b_new.json()["feedback"] == "like"
+    assert r_b_new.json()["feedback_rev"] == 3
+
+    # 4) Once Device B moved rev to 3, session-retry with stale rev=0 and seq=3 MUST be rejected.
+    r_stale_after_b = await client.post(
+        f"/api/v1/feed/{item_id}/feedback",
+        headers=auth_headers,
+        json={
+            "feedback": "dislike",
+            "expected_feedback_rev": 0,
+            "client_id": "session-retry",
+            "client_seq": 3,
+        },
+    )
+    assert r_stale_after_b.status_code == 409
+    assert r_stale_after_b.json()["feed_item"]["feedback"] == "like"
+    assert r_stale_after_b.json()["feed_item"]["feedback_rev"] == 3
+
+    # 5) Upgrading a DB that had feedback_client_id/seq without feedback_rev or client_seqs_json
+    # backfills feedback_rev=1 for existing feedback and preserves per-client high-water mark.
+    legacy_path = tmp_path / "pre_rev.db"
+    async with aiosqlite.connect(legacy_path) as conn:
+        await conn.executescript(
+            """
+            PRAGMA user_version = 1;
+            CREATE TABLE feed_items (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                title TEXT NOT NULL,
+                summary TEXT NOT NULL DEFAULT '',
+                content_md TEXT NOT NULL DEFAULT '',
+                openui_dsl TEXT,
+                media_json TEXT NOT NULL DEFAULT '[]',
+                source_tag TEXT NOT NULL DEFAULT 'agent',
+                priority TEXT NOT NULL DEFAULT 'normal',
+                is_read INTEGER NOT NULL DEFAULT 0,
+                is_starred INTEGER NOT NULL DEFAULT 0,
+                feedback TEXT CHECK(feedback IS NULL OR feedback IN ('like','dislike')),
+                feedback_updated_at TEXT,
+                feedback_client_id TEXT,
+                feedback_client_seq INTEGER,
+                is_archived INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            INSERT INTO feed_items(
+                id, title, feedback, feedback_updated_at, feedback_client_id, feedback_client_seq,
+                created_at, updated_at
+            ) VALUES (
+                1, '已反馈旧记录', 'dislike', '2026-03-01T00:00:00Z', 'old-client-a', 5,
+                '2026-03-01T00:00:00Z', '2026-03-01T00:00:00Z'
+            );
+            INSERT INTO feed_items(id, title, created_at, updated_at)
+            VALUES (2, '未反馈旧记录', '2026-03-01T00:00:00Z', '2026-03-01T00:00:00Z');
+            """
+        )
+        await conn.commit()
+
+    db = Database(legacy_path)
+    await db.connect()
+    try:
+        repo = Repository(db)
+        row1 = await repo.get_feed_item(1)
+        row2 = await repo.get_feed_item(2)
+        assert row1["feedback_rev"] == 1
+        assert row2["feedback_rev"] == 0
+
+        # Another client writes dislike without rev, then old-client-a seq=4 arrives late -> still stale!
+        _, applied_b, stale_b = await repo.update_feed_item_checked(
+            1, {"feedback": "dislike"}, client_id="old-client-b", client_seq=1
+        )
+        assert applied_b is True and stale_b is False
+        _, applied_late, stale_late = await repo.update_feed_item_checked(
+            1, {"feedback": "like"}, client_id="old-client-a", client_seq=4
+        )
+        assert applied_late is False and stale_late is True
+        assert (await repo.get_feed_item(1))["feedback"] == "dislike"
+    finally:
+        await db.close()
 
 
 @pytest.mark.asyncio

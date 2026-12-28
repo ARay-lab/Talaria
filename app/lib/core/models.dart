@@ -208,6 +208,7 @@ class FeedItem {
     this.isRead = false,
     this.isStarred = false,
     this.feedback,
+    this.feedbackRev = 0,
     this.isArchived = false,
     this.createdAt = '',
     this.updatedAt = '',
@@ -224,6 +225,7 @@ class FeedItem {
   final bool isRead;
   final bool isStarred;
   final String? feedback;
+  final int feedbackRev;
   final bool isArchived;
   final String createdAt;
   final String updatedAt;
@@ -250,6 +252,7 @@ class FeedItem {
       isRead: _asBool(json['is_read']),
       isStarred: _asBool(json['is_starred']),
       feedback: _parseFeedback(json['feedback']),
+      feedbackRev: _asInt(json['feedback_rev']),
       isArchived: _asBool(json['is_archived']),
       createdAt: '${json['created_at'] ?? ''}',
       updatedAt: '${json['updated_at'] ?? ''}',
@@ -268,6 +271,7 @@ class FeedItem {
     'is_read': isRead,
     'is_starred': isStarred,
     'feedback': feedback,
+    'feedback_rev': feedbackRev,
     'is_archived': isArchived,
     'created_at': createdAt,
     'updated_at': updatedAt,
@@ -278,6 +282,7 @@ class FeedItem {
     bool? isStarred,
     String? feedback,
     bool clearFeedback = false,
+    int? feedbackRev,
     bool? isArchived,
     String? updatedAt,
   }) {
@@ -293,6 +298,7 @@ class FeedItem {
       isRead: isRead ?? this.isRead,
       isStarred: isStarred ?? this.isStarred,
       feedback: clearFeedback ? null : (feedback ?? this.feedback),
+      feedbackRev: feedbackRev ?? this.feedbackRev,
       isArchived: isArchived ?? this.isArchived,
       createdAt: createdAt,
       updatedAt: updatedAt ?? this.updatedAt,

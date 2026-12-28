@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request
+from fastapi.responses import JSONResponse
 
 from talaria_server.schemas import FeedCreate, FeedFeedback, FeedPatch
-from talaria_server.services import NotFound
+from talaria_server.services import NotFound, StaleFeedbackConflict
 
 from .deps import require_auth
 
@@ -49,6 +50,7 @@ async def patch_feed(
 ):
     services = request.app.state.services
     raw_changes = payload.model_dump(exclude_unset=True)
+    expected_feedback_rev = raw_changes.pop("expected_feedback_rev", None)
     client_id = raw_changes.pop("client_id", None)
     client_seq = raw_changes.pop("client_seq", None)
     changes = {k: v for k, v in raw_changes.items() if k == "feedback" or v is not None}
@@ -56,11 +58,21 @@ async def patch_feed(
         item, _ = await services.update_feed(
             item_id,
             changes,
+            expected_feedback_rev=expected_feedback_rev,
             client_id=client_id,
             client_seq=client_seq,
         )
     except NotFound as exc:
         raise HTTPException(status_code=404, detail="Feed item not found") from exc
+    except StaleFeedbackConflict as exc:
+        return JSONResponse(
+            status_code=409,
+            content={
+                "detail": str(exc),
+                "code": "stale_feedback",
+                "feed_item": exc.item,
+            },
+        )
     return item
 
 
@@ -75,11 +87,21 @@ async def set_feed_feedback(
         item, _ = await services.set_feed_feedback(
             item_id,
             payload.feedback,
+            expected_feedback_rev=payload.expected_feedback_rev,
             client_id=payload.client_id,
             client_seq=payload.client_seq,
         )
     except NotFound as exc:
         raise HTTPException(status_code=404, detail="Feed item not found") from exc
+    except StaleFeedbackConflict as exc:
+        return JSONResponse(
+            status_code=409,
+            content={
+                "detail": str(exc),
+                "code": "stale_feedback",
+                "feed_item": exc.item,
+            },
+        )
     return item
 
 

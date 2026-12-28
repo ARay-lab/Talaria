@@ -100,6 +100,7 @@ class FakeApi extends TalariaApi {
   Future<FeedItem> setFeedFeedback(
     int id,
     String? feedback, {
+    int? expectedFeedbackRev,
     String? clientId,
     int? clientSeq,
   }) async {

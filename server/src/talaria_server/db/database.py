@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
@@ -134,10 +135,35 @@ class Database:
                 "UPDATE feed_items SET feedback_updated_at = updated_at "
                 "WHERE feedback IS NOT NULL AND feedback_updated_at IS NULL"
             )
+        if "feedback_rev" not in feed_cols:
+            await conn.execute(
+                "ALTER TABLE feed_items ADD COLUMN feedback_rev INTEGER NOT NULL DEFAULT 0"
+            )
+            await conn.execute(
+                "UPDATE feed_items SET feedback_rev = 1 "
+                "WHERE feedback IS NOT NULL AND feedback_rev = 0"
+            )
         if "feedback_client_id" not in feed_cols:
             await conn.execute("ALTER TABLE feed_items ADD COLUMN feedback_client_id TEXT")
         if "feedback_client_seq" not in feed_cols:
             await conn.execute("ALTER TABLE feed_items ADD COLUMN feedback_client_seq INTEGER")
+        if "feedback_client_seqs_json" not in feed_cols:
+            await conn.execute(
+                "ALTER TABLE feed_items ADD COLUMN feedback_client_seqs_json TEXT NOT NULL DEFAULT '{}'"
+            )
+            async with conn.execute(
+                "SELECT id, feedback_client_id, feedback_client_seq FROM feed_items "
+                "WHERE feedback_client_id IS NOT NULL AND feedback_client_seq IS NOT NULL"
+            ) as cur:
+                existing_clients = await cur.fetchall()
+            for row in existing_clients:
+                await conn.execute(
+                    "UPDATE feed_items SET feedback_client_seqs_json = ? WHERE id = ?",
+                    (
+                        json.dumps({str(row["feedback_client_id"]): int(row["feedback_client_seq"])}),
+                        row["id"],
+                    ),
+                )
 
         async with conn.execute("PRAGMA user_version") as cur:
             row = await cur.fetchone()
@@ -146,7 +172,8 @@ class Database:
             await conn.execute(
                 "UPDATE feed_items "
                 "SET feedback = 'like', "
-                "    feedback_updated_at = COALESCE(feedback_updated_at, updated_at) "
+                "    feedback_updated_at = COALESCE(feedback_updated_at, updated_at), "
+                "    feedback_rev = CASE WHEN feedback_rev = 0 THEN 1 ELSE feedback_rev END "
                 "WHERE is_starred = 1 AND feedback IS NULL"
             )
             await conn.execute("PRAGMA user_version = 1")

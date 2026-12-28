@@ -1208,13 +1208,19 @@ class FeedController extends Notifier<FeedState> {
         nextItems.add(current);
         continue;
       }
-      if (_isStaleServerTimestamp(updated.updatedAt, current.updatedAt)) {
+      if (_isStaleServerTimestamp(updated.updatedAt, current.updatedAt) &&
+          updated.feedbackRev <= current.feedbackRev) {
         // Memory already holds a strictly newer server version (e.g. updated by another client).
         nextItems.add(current);
         continue;
       }
       var merged = current;
-      if (_isStrictlyNewerServerTimestamp(updated.updatedAt, current.updatedAt)) {
+      final strictlyNewerTimestamp =
+          _isStrictlyNewerServerTimestamp(updated.updatedAt, current.updatedAt);
+      final strictlyNewerFeedbackRev = updated.feedbackRev > current.feedbackRev;
+      if ((strictlyNewerTimestamp && updated.feedbackRev >= current.feedbackRev) ||
+          (strictlyNewerFeedbackRev &&
+              !_isStaleServerTimestamp(updated.updatedAt, current.updatedAt))) {
         // Incoming response is a strictly newer authoritative full-row server snapshot,
         // so absorb all confirmed server fields atomically (e.g., an earlier read already
         // committed before this like).
@@ -1224,7 +1230,8 @@ class FeedController extends Notifier<FeedState> {
           isArchived: updated.isArchived,
           feedback: updated.feedback,
           clearFeedback: updated.feedback == null,
-          updatedAt: updated.updatedAt,
+          feedbackRev: updated.feedbackRev,
+          updatedAt: updated.updatedAt.isNotEmpty ? updated.updatedAt : merged.updatedAt,
         );
         for (final field in const ['is_read', 'is_starred', 'is_archived', 'feedback']) {
           final prev = _committedFieldSeq[(updated.id, field)] ?? 0;
@@ -1253,10 +1260,12 @@ class FeedController extends Notifier<FeedState> {
           changed = true;
         }
         if (ownedFields.contains('feedback') &&
+            updated.feedbackRev >= merged.feedbackRev &&
             opSeq > (_committedFieldSeq[(updated.id, 'feedback')] ?? 0)) {
-          merged = updated.feedback == null
-              ? merged.copyWith(clearFeedback: true)
-              : merged.copyWith(feedback: updated.feedback);
+          merged = (updated.feedback == null
+                  ? merged.copyWith(clearFeedback: true)
+                  : merged.copyWith(feedback: updated.feedback))
+              .copyWith(feedbackRev: updated.feedbackRev);
           _committedFieldSeq[(updated.id, 'feedback')] = opSeq;
           changed = true;
         }
@@ -1367,6 +1376,15 @@ class FeedController extends Notifier<FeedState> {
     return completer.future;
   }
 
+  FeedItem? _extractConflictFeedItem(TalariaApiException e) {
+    if (e.statusCode != 409) return null;
+    final raw = e.body?['feed_item'];
+    if (raw is Map) {
+      return FeedItem.fromJson(raw.cast<String, dynamic>());
+    }
+    return null;
+  }
+
   Future<bool> toggleLike(FeedItem item, {int? expectedGeneration}) async {
     if (expectedGeneration != null && expectedGeneration != _generation) return false;
     final api = _api();
@@ -1393,6 +1411,7 @@ class FeedController extends Notifier<FeedState> {
               .setFeedFeedback(
                 item.id,
                 desiredFeedback,
+                expectedFeedbackRev: latest.feedbackRev,
                 clientId: clientId,
                 clientSeq: clientSeq,
               )
@@ -1408,6 +1427,27 @@ class FeedController extends Notifier<FeedState> {
           return true;
         } on TimeoutException {
           if (_current(gen)) state = state.copyWith(error: '操作超时，请稍后重试');
+          return false;
+        } on TalariaApiException catch (e) {
+          final conflictItem = _extractConflictFeedItem(e);
+          if (conflictItem != null && _current(gen)) {
+            final alreadyMatched = conflictItem.feedback == desiredFeedback;
+            _applyFieldMutation(
+              conflictItem,
+              opSeq: opSeq,
+              ownedFields: const {'feedback', 'is_read', 'is_starred', 'is_archived'},
+              gen: gen,
+              serverKey: serverKey,
+              preserveExistingError: !alreadyMatched,
+            );
+            if (alreadyMatched) return true;
+            state = state.copyWith(error: '动态状态已在其他设备更新，请重试');
+            return false;
+          }
+          if (_current(gen)) {
+            state = state.copyWith(error: '$e');
+            if (e.statusCode == 409) _refreshNeededAfterMutations = true;
+          }
           return false;
         } catch (e) {
           if (_current(gen)) state = state.copyWith(error: '$e');
@@ -1436,6 +1476,8 @@ class FeedController extends Notifier<FeedState> {
       () async {
         try {
           if (!_current(gen) || !identical(_api(), api)) return false;
+          final latest = state.items.where((f) => f.id == item.id).firstOrNull;
+          final expectedRev = latest?.feedbackRev ?? item.feedbackRev;
           const fields = {'feedback', 'is_read'};
           final opSeq = _beginItemMutation(item.id);
           try {
@@ -1443,6 +1485,7 @@ class FeedController extends Notifier<FeedState> {
                 .setFeedFeedback(
                   item.id,
                   'dislike',
+                  expectedFeedbackRev: expectedRev,
                   clientId: clientId,
                   clientSeq: clientSeq,
                 )
@@ -1458,6 +1501,27 @@ class FeedController extends Notifier<FeedState> {
             return true;
           } on TimeoutException {
             if (_current(gen)) state = state.copyWith(error: '操作超时，请稍后重试');
+            return false;
+          } on TalariaApiException catch (e) {
+            final conflictItem = _extractConflictFeedItem(e);
+            if (conflictItem != null && _current(gen)) {
+              final alreadyDisliked = conflictItem.isDisliked;
+              _applyFieldMutation(
+                conflictItem,
+                opSeq: opSeq,
+                ownedFields: const {'feedback', 'is_read', 'is_starred', 'is_archived'},
+                gen: gen,
+                serverKey: serverKey,
+                preserveExistingError: !alreadyDisliked,
+              );
+              if (alreadyDisliked) return true;
+              state = state.copyWith(error: '动态状态已在其他设备更新，请重试');
+              return false;
+            }
+            if (_current(gen)) {
+              state = state.copyWith(error: '$e');
+              if (e.statusCode == 409) _refreshNeededAfterMutations = true;
+            }
             return false;
           } catch (e) {
             if (_current(gen)) state = state.copyWith(error: '$e');

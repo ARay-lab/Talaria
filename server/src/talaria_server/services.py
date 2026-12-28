@@ -21,6 +21,12 @@ class NotFound(LookupError):
     pass
 
 
+class StaleFeedbackConflict(Conflict):
+    def __init__(self, message: str, item: dict[str, Any]):
+        super().__init__(message)
+        self.item = item
+
+
 class Services:
     def __init__(
         self,
@@ -268,6 +274,7 @@ class Services:
         item_id: int,
         changes: dict[str, Any],
         *,
+        expected_feedback_rev: int | None = None,
         client_id: str | None = None,
         client_seq: int | None = None,
     ) -> tuple[dict[str, Any], Event | None]:
@@ -275,14 +282,17 @@ class Services:
             existing = await self.repo.get_feed_item(item_id)
             if existing is None:
                 raise NotFound(item_id)
-            item, applied = await self.repo.update_feed_item_checked(
+            item, applied, stale = await self.repo.update_feed_item_checked(
                 item_id,
                 changes,
+                expected_feedback_rev=expected_feedback_rev,
                 client_id=client_id,
                 client_seq=client_seq,
             )
             if item is None:
                 raise NotFound(item_id)
+            if stale:
+                raise StaleFeedbackConflict("Stale feedback revision", item)
             event = None
             if applied:
                 event = await self.repo.append_event(
@@ -298,12 +308,14 @@ class Services:
         item_id: int,
         feedback: str | None,
         *,
+        expected_feedback_rev: int | None = None,
         client_id: str | None = None,
         client_seq: int | None = None,
     ) -> tuple[dict[str, Any], Event | None]:
         return await self.update_feed(
             item_id,
             {"feedback": feedback},
+            expected_feedback_rev=expected_feedback_rev,
             client_id=client_id,
             client_seq=client_seq,
         )

@@ -9,9 +9,10 @@ import 'config.dart';
 import 'models.dart';
 
 class TalariaApiException implements Exception {
-  TalariaApiException(this.message, {this.statusCode});
+  TalariaApiException(this.message, {this.statusCode, this.body});
   final String message;
   final int? statusCode;
+  final Map<String, dynamic>? body;
 
   @override
   String toString() => message;
@@ -136,7 +137,16 @@ class TalariaApi {
 
   Future<dynamic> _decode(http.Response response) async {
     if (response.statusCode < 200 || response.statusCode >= 300) {
-      throw TalariaApiException(_detail(response), statusCode: response.statusCode);
+      Map<String, dynamic>? body;
+      try {
+        final decoded = jsonDecode(utf8.decode(response.bodyBytes));
+        if (decoded is Map) body = decoded.cast<String, dynamic>();
+      } catch (_) {}
+      throw TalariaApiException(
+        _detail(response),
+        statusCode: response.statusCode,
+        body: body,
+      );
     }
     if (response.body.isEmpty) return null;
     return jsonDecode(utf8.decode(response.bodyBytes));
@@ -294,11 +304,13 @@ class TalariaApi {
   Future<FeedItem> setFeedFeedback(
     int id,
     String? feedback, {
+    int? expectedFeedbackRev,
     String? clientId,
     int? clientSeq,
   }) async {
     final body = <String, dynamic>{
       'feedback': feedback,
+      if (expectedFeedbackRev != null) 'expected_feedback_rev': expectedFeedbackRev,
       if (clientId != null && clientSeq != null) ...{
         'client_id': clientId,
         'client_seq': clientSeq,
