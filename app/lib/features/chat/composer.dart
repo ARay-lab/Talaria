@@ -114,9 +114,14 @@ class _ComposerState extends ConsumerState<Composer> with WidgetsBindingObserver
       return;
     }
     final quote = ref.read(pendingQuoteProvider);
+    final quoteValid =
+        quote != null && (quote.chatGeneration == null || quote.chatGeneration == chat.generation);
+    if (quote != null && !quoteValid) {
+      ref.read(pendingQuoteProvider.notifier).clear();
+    }
     final ok = await ref.read(chatControllerProvider.notifier).sendMessage(
           text: text,
-          quoteRef: quote?.toRef(),
+          quoteRef: quoteValid ? quote.toRef() : null,
           attachmentIds: _attachments.map((a) => a.id).toList(),
           interrupt: ref.read(displayPrefs)['interrupt'] == '直接插嘴',
           requestId: _requestId ??= DateTime.now().microsecondsSinceEpoch.toString(),
@@ -162,6 +167,15 @@ class _ComposerState extends ConsumerState<Composer> with WidgetsBindingObserver
           loading: () => const <SlashCommand>[],
           error: (_, _) => const <SlashCommand>[],
         );
+
+    ref.listen<int>(chatControllerProvider.select((s) => s.generation), (_, __) {
+      if (_controller.text.isNotEmpty || _attachments.isNotEmpty || _requestId != null) {
+        _controller.clear();
+        _attachments.clear();
+        _requestId = null;
+        if (mounted) setState(() {});
+      }
+    });
 
     ref.listen<String>(draftProvider, (previous, next) {
       if (next.isNotEmpty) {

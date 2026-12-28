@@ -12,3 +12,4 @@ mcp_servers:
       include:
         - talaria_send_message
         - talaria_publish_feed
+        - talaria_list_feed_feedback

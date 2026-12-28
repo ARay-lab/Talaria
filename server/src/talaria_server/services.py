@@ -21,6 +21,12 @@ class NotFound(LookupError):
     pass
 
 
+class StaleFeedbackConflict(Conflict):
+    def __init__(self, message: str, item: dict[str, Any]):
+        super().__init__(message)
+        self.item = item
+
+
 class Services:
     def __init__(
         self,
@@ -263,18 +269,74 @@ class Services:
         )
         return item, event
 
-    async def update_feed(self, item_id: int, changes: dict[str, Any]) -> tuple[dict[str, Any], Event]:
-        existing = await self.repo.get_feed_item(item_id)
-        if existing is None:
-            raise NotFound(item_id)
-        item = await self.repo.update_feed_item(item_id, changes)
-        if item is None:
-            raise NotFound(item_id)
-        event = await self.emit(
-            "feed.updated",
-            {"feed_item": item, "feed_item_id": item["id"], "changes": changes},
-        )
+    async def update_feed(
+        self,
+        item_id: int,
+        changes: dict[str, Any],
+        *,
+        expected_feedback_rev: int | None = None,
+        client_id: str | None = None,
+        client_seq: int | None = None,
+    ) -> tuple[dict[str, Any], Event | None]:
+        async with self.repo.db.transaction():
+            existing = await self.repo.get_feed_item(item_id)
+            if existing is None:
+                raise NotFound(item_id)
+            item, applied, stale = await self.repo.update_feed_item_checked(
+                item_id,
+                changes,
+                expected_feedback_rev=expected_feedback_rev,
+                client_id=client_id,
+                client_seq=client_seq,
+            )
+            if item is None:
+                raise NotFound(item_id)
+            if stale:
+                raise StaleFeedbackConflict("Stale feedback revision", item)
+            event = None
+            if applied:
+                event = await self.repo.append_event(
+                    "feed.updated",
+                    {"feed_item": item, "feed_item_id": item["id"], "changes": changes},
+                )
+        if event is not None:
+            await self.bus.publish(event)
         return item, event
+
+    async def set_feed_feedback(
+        self,
+        item_id: int,
+        feedback: str | None,
+        *,
+        expected_feedback_rev: int | None = None,
+        client_id: str | None = None,
+        client_seq: int | None = None,
+    ) -> tuple[dict[str, Any], Event | None]:
+        return await self.update_feed(
+            item_id,
+            {"feedback": feedback},
+            expected_feedback_rev=expected_feedback_rev,
+            client_id=client_id,
+            client_seq=client_seq,
+        )
+
+    async def list_feed_feedback(
+        self, *, limit: int = 20, feedback: str | None = None
+    ) -> list[dict[str, Any]]:
+        items = await self.repo.list_feed_feedback(limit=limit, feedback=feedback)
+        return [
+            {
+                "id": item["id"],
+                "title": item["title"],
+                "summary": item["summary"],
+                "source_tag": item["source_tag"],
+                "priority": item["priority"],
+                "feedback": item["feedback"],
+                "created_at": item["created_at"],
+                "updated_at": item["updated_at"],
+            }
+            for item in items
+        ]
 
     async def publish_proactive_message(
         self,
@@ -377,7 +439,7 @@ class Services:
             )
             return {"target": "chat", **result}
 
-        if target not in {"feed", "space"}:
+        if target != "space":
             raise ValueError(f"unsupported share target: {target}")
 
         key = payload.get("client_request_id")
@@ -390,46 +452,30 @@ class Services:
                 if previous:
                     return json.loads(previous["response_json"])
 
-            if target == "feed":
-                title = text.strip().partition("\n")[0] or (note or "").strip() or (url or "").strip()
-                item = await self.repo.create_feed_item(
-                    title=(title or "分享内容")[:80],
-                    summary=(note or text or url or "")[:200],
-                    content_md=combined,
-                    openui_dsl=None,
-                    media=media + ([{"type": "url", "url": url}] if url else []),
-                    source_tag="share",
-                    priority="normal",
-                )
-                event = await self.repo.append_event(
-                    "feed.created", {"feed_item": item, "feed_item_id": item["id"]}
-                )
-                result = {"target": target, "feed_item": item}
+            space_id = payload.get("space_id")
+            if space_id is not None:
+                space = await self.repo.get_space(int(space_id))
+                if space is None:
+                    raise NotFound(f"space {space_id}")
             else:
-                space_id = payload.get("space_id")
-                if space_id is not None:
-                    space = await self.repo.get_space(int(space_id))
-                    if space is None:
-                        raise NotFound(f"space {space_id}")
-                else:
-                    space = await self.repo.get_or_create_space("收件箱")
-                inbox = await self.repo.get_space_kv(space["id"], "inbox", [])
-                if not isinstance(inbox, list):
-                    inbox = []
-                entry = {
-                    "id": uuid.uuid4().hex,
-                    "text": text,
-                    "url": url,
-                    "note": note,
-                    "attachments": media,
-                    "created_at": utc_now(),
-                }
-                inbox.append(entry)
-                await self.repo.set_space_kv(space["id"], "inbox", inbox)
-                event = await self.repo.append_event(
-                    "space.updated", {"space_id": space["id"], "space": space, "entry": entry}
-                )
-                result = {"target": target, "space_entry": entry}
+                space = await self.repo.get_or_create_space("收件箱")
+            inbox = await self.repo.get_space_kv(space["id"], "inbox", [])
+            if not isinstance(inbox, list):
+                inbox = []
+            entry = {
+                "id": uuid.uuid4().hex,
+                "text": text,
+                "url": url,
+                "note": note,
+                "attachments": media,
+                "created_at": utc_now(),
+            }
+            inbox.append(entry)
+            await self.repo.set_space_kv(space["id"], "inbox", inbox)
+            event = await self.repo.append_event(
+                "space.updated", {"space_id": space["id"], "space": space, "entry": entry}
+            )
+            result = {"target": target, "space_entry": entry}
             if key:
                 await conn.execute(
                     "INSERT INTO share_receipts(target,request_id,response_json) VALUES(?,?,?)",

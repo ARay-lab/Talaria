@@ -97,8 +97,9 @@ mcp_servers:
 
 Tools:
 
-- `talaria_send_message(text, notify_level="normal", openui_dsl=None)` → persists an assistant message, appends `chat.proactive` and WSS notification.
-- `talaria_publish_feed(title, summary="", content_md="", openui_dsl=None, source_tag="agent", priority="normal", notify_level="normal")` → persists a Feed card and `feed.created` event.
+- `talaria_send_message(text, notify_level="normal", openui_dsl=None)` → persists an assistant message, appends `chat.proactive` and WSS notification (use for all urgent alerts, monitor threshold breaches, due reminders and long-task reports).
+- `talaria_publish_feed(title, summary="", content_md="", openui_dsl=None, source_tag="agent", priority="normal", notify_level="silent")` → persists a quiet asynchronous Feed card and `feed.created` event (silent by default, no push alert).
+- `talaria_list_feed_feedback(limit=20, feedback=None)` → returns recent user `like` / `dislike` Feed preference feedback for calibrating future topics and tone.
 
 All `/mcp` requests require `Authorization: Bearer <TALARIA_TOKEN>`.
 
@@ -120,8 +121,8 @@ All REST and WS endpoints require Bearer auth. WSS accepts `Authorization` heade
 | `GET /api/v1/commands`, `POST /api/v1/commands/exec` | Dynamic commands / lossless pass-through |
 | `POST /api/v1/interactions` | OpenUI card action / form submission |
 | `POST /api/v1/attachments`, `GET /api/v1/attachments/{id}` | Upload / authenticated download (default 5 MB limit) |
-| `POST /api/v1/share` | Share to `chat` (background Hermes turn), `feed` or `space` |
-| `GET/POST /api/v1/feed`, `PATCH /api/v1/feed/{id}`, `POST /api/v1/feed/{id}/read` | Feed stream and read/star/archive state |
+| `POST /api/v1/share` | Share to `chat` (background Hermes turn) or `space` (Spaces inbox) |
+| `GET/POST /api/v1/feed`, `PATCH /api/v1/feed/{id}`, `POST /api/v1/feed/{id}/feedback`, `POST /api/v1/feed/{id}/read` | Silent Feed stream, preference feedback (`like`/`dislike`) and read state |
 | `GET/PATCH /api/v1/profile` | Assistant name/avatar, theme and server health |
 
 Event envelope:

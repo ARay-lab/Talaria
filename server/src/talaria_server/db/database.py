@@ -1,14 +1,19 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from typing import Any, AsyncIterator
 
 import aiosqlite
 
 from .schema import SCHEMA_SQL
+
+
+def _split_sql_statements(script: str) -> list[str]:
+    return [stmt.strip() for stmt in script.split(";") if stmt.strip()]
 
 
 class Database:
@@ -38,18 +43,31 @@ class Database:
                 os.close(fd)
             except FileExistsError:
                 db_existed = True
-        conn = await aiosqlite.connect(self.path)
+        conn = await aiosqlite.connect(self.path, isolation_level=None)
         conn.row_factory = aiosqlite.Row
         self._conn = conn
-        await conn.execute("PRAGMA journal_mode=WAL")
-        await conn.execute("PRAGMA foreign_keys=ON")
-        await conn.execute("PRAGMA busy_timeout=5000")
-        await conn.executescript(SCHEMA_SQL)
-        async with conn.execute("PRAGMA table_info(messages)") as cur:
-            columns = {row["name"] for row in await cur.fetchall()}
-        if "context_consumed_at" not in columns:
-            await conn.execute("ALTER TABLE messages ADD COLUMN context_consumed_at TEXT")
-        await conn.commit()
+        try:
+            await conn.execute("PRAGMA journal_mode=WAL")
+            await conn.execute("PRAGMA foreign_keys=OFF")
+            await conn.execute("PRAGMA busy_timeout=5000")
+            await conn.execute("BEGIN IMMEDIATE")
+            for stmt in _split_sql_statements(SCHEMA_SQL):
+                await conn.execute(stmt)
+            await self._migrate(conn)
+            async with conn.execute("PRAGMA foreign_key_check") as cur:
+                violations = await cur.fetchall()
+            if violations:
+                raise RuntimeError(f"SQLite foreign key check failed after migration: {violations}")
+            await conn.execute("COMMIT")
+            await conn.execute("PRAGMA foreign_keys=ON")
+        except BaseException:
+            if conn.in_transaction:
+                with suppress(Exception):
+                    await conn.execute("ROLLBACK")
+            self._conn = None
+            with suppress(Exception):
+                await conn.close()
+            raise
         if not db_existed and os.name == "posix":
             euid = os.geteuid()
             for suffix in ("", "-wal", "-shm"):
@@ -57,10 +75,292 @@ class Database:
                 if db_file.exists() and db_file.stat().st_uid == euid:
                     os.chmod(db_file, 0o600)
 
+    async def _table_columns(self, conn: aiosqlite.Connection, table: str) -> dict[str, aiosqlite.Row]:
+        async with conn.execute(f"PRAGMA table_info({table})") as cur:
+            return {row["name"]: row for row in await cur.fetchall()}
+
+    async def _table_sql(self, conn: aiosqlite.Connection, table: str) -> str:
+        async with conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?", (table,)
+        ) as cur:
+            row = await cur.fetchone()
+            return str(row["sql"] or "") if row else ""
+
+    async def _get_sequence(self, conn: aiosqlite.Connection, table: str) -> int | None:
+        async with conn.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'sqlite_sequence'"
+        ) as cur:
+            if await cur.fetchone() is None:
+                return None
+        async with conn.execute(
+            "SELECT seq FROM sqlite_sequence WHERE name = ?", (table,)
+        ) as cur:
+            row = await cur.fetchone()
+            return int(row["seq"]) if row is not None else None
+
+    async def _restore_sequence(
+        self, conn: aiosqlite.Connection, table: str, prev_seq: int | None
+    ) -> None:
+        if prev_seq is None:
+            return
+        async with conn.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'sqlite_sequence'"
+        ) as cur:
+            if await cur.fetchone() is None:
+                return
+        cur_seq = await self._get_sequence(conn, table)
+        if cur_seq is None:
+            await conn.execute(
+                "INSERT INTO sqlite_sequence(name, seq) VALUES (?, ?)", (table, prev_seq)
+            )
+        elif cur_seq < prev_seq:
+            await conn.execute(
+                "UPDATE sqlite_sequence SET seq = ? WHERE name = ?", (prev_seq, table)
+            )
+
+    async def _migrate(self, conn: aiosqlite.Connection) -> None:
+        msg_cols = await self._table_columns(conn, "messages")
+        if "context_consumed_at" not in msg_cols:
+            await conn.execute("ALTER TABLE messages ADD COLUMN context_consumed_at TEXT")
+
+        feed_cols = await self._table_columns(conn, "feed_items")
+        if "feedback" not in feed_cols:
+            await conn.execute(
+                "ALTER TABLE feed_items ADD COLUMN feedback TEXT "
+                "CHECK(feedback IS NULL OR feedback IN ('like','dislike'))"
+            )
+        if "feedback_updated_at" not in feed_cols:
+            await conn.execute("ALTER TABLE feed_items ADD COLUMN feedback_updated_at TEXT")
+            await conn.execute(
+                "UPDATE feed_items SET feedback_updated_at = updated_at "
+                "WHERE feedback IS NOT NULL AND feedback_updated_at IS NULL"
+            )
+        if "feedback_rev" not in feed_cols:
+            await conn.execute(
+                "ALTER TABLE feed_items ADD COLUMN feedback_rev INTEGER NOT NULL DEFAULT 0"
+            )
+            await conn.execute(
+                "UPDATE feed_items SET feedback_rev = 1 "
+                "WHERE feedback IS NOT NULL AND feedback_rev = 0"
+            )
+        if "feedback_client_id" not in feed_cols:
+            await conn.execute("ALTER TABLE feed_items ADD COLUMN feedback_client_id TEXT")
+        if "feedback_client_seq" not in feed_cols:
+            await conn.execute("ALTER TABLE feed_items ADD COLUMN feedback_client_seq INTEGER")
+        if "feedback_client_seqs_json" not in feed_cols:
+            await conn.execute(
+                "ALTER TABLE feed_items ADD COLUMN feedback_client_seqs_json TEXT NOT NULL DEFAULT '{}'"
+            )
+            async with conn.execute(
+                "SELECT id, feedback_client_id, feedback_client_seq FROM feed_items "
+                "WHERE feedback_client_id IS NOT NULL AND feedback_client_seq IS NOT NULL"
+            ) as cur:
+                existing_clients = await cur.fetchall()
+            for row in existing_clients:
+                await conn.execute(
+                    "UPDATE feed_items SET feedback_client_seqs_json = ? WHERE id = ?",
+                    (
+                        json.dumps({str(row["feedback_client_id"]): int(row["feedback_client_seq"])}),
+                        row["id"],
+                    ),
+                )
+
+        async with conn.execute("PRAGMA user_version") as cur:
+            row = await cur.fetchone()
+            user_version = int(row[0]) if row is not None else 0
+        if user_version < 1:
+            await conn.execute(
+                "UPDATE feed_items "
+                "SET feedback = 'like', "
+                "    feedback_updated_at = COALESCE(feedback_updated_at, updated_at), "
+                "    feedback_rev = CASE WHEN feedback_rev = 0 THEN 1 ELSE feedback_rev END "
+                "WHERE is_starred = 1 AND feedback IS NULL"
+            )
+            await conn.execute("PRAGMA user_version = 1")
+
+        await self._migrate_goals(conn)
+        await self._migrate_ideas(conn)
+
+    async def _migrate_goals(self, conn: aiosqlite.Connection) -> None:
+        cols = await self._table_columns(conn, "goals")
+        ddl = await self._table_sql(conn, "goals")
+        needs_rebuild = (
+            "parent_id" not in cols
+            or "check_in_rule" in cols
+            or "milestones_json" in cols
+            or (cols.get("progress") is not None and bool(cols["progress"]["notnull"]))
+            or "CHECK" not in ddl.upper()
+        )
+        if not needs_rebuild:
+            await conn.execute("CREATE INDEX IF NOT EXISTS idx_goals_parent ON goals(parent_id)")
+            return
+
+        prev_seq = await self._get_sequence(conn, "goals")
+        await conn.execute("DROP TABLE IF EXISTS goals_v2")
+        await conn.execute(
+            """
+            CREATE TABLE goals_v2 (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                parent_id INTEGER REFERENCES goals(id) ON DELETE SET NULL,
+                category TEXT NOT NULL DEFAULT 'custom',
+                title TEXT NOT NULL,
+                description TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','completed')),
+                progress REAL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+            """
+        )
+        parent_expr = "parent_id" if "parent_id" in cols else "NULL"
+        category_expr = "COALESCE(category, 'custom')" if "category" in cols else "'custom'"
+        desc_expr = "COALESCE(description, '')" if "description" in cols else "''"
+        progress_expr = "progress" if "progress" in cols else "NULL"
+        updated_expr = "COALESCE(updated_at, created_at)" if "updated_at" in cols else "created_at"
+        await conn.execute(
+            f"""
+            INSERT INTO goals_v2 (id, parent_id, category, title, description, status, progress, created_at, updated_at)
+            SELECT
+                id,
+                {parent_expr},
+                {category_expr},
+                title,
+                {desc_expr},
+                CASE WHEN status IN ('active', 'completed') THEN status ELSE 'active' END,
+                {progress_expr},
+                created_at,
+                {updated_expr}
+            FROM goals
+            """
+        )
+        await conn.execute("DROP TABLE goals")
+        await conn.execute("ALTER TABLE goals_v2 RENAME TO goals")
+        await self._restore_sequence(conn, "goals", prev_seq)
+        await conn.execute("CREATE INDEX IF NOT EXISTS idx_goals_parent ON goals(parent_id)")
+
+    async def _migrate_ideas(self, conn: aiosqlite.Connection) -> None:
+        cols = await self._table_columns(conn, "ideas")
+        ddl = await self._table_sql(conn, "ideas")
+        expected = {
+            "id",
+            "title",
+            "pitch",
+            "reason",
+            "action_prompt",
+            "status",
+            "turn_id",
+            "result_ref",
+            "expires_at",
+            "created_at",
+            "updated_at",
+        }
+        needs_rebuild = set(cols.keys()) != expected or "CHECK" not in ddl.upper()
+        if not needs_rebuild:
+            await conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_ideas_status ON ideas(status, id DESC)"
+            )
+            return
+
+        prev_seq = await self._get_sequence(conn, "ideas")
+        await conn.execute("DROP TABLE IF EXISTS ideas_v2")
+        await conn.execute(
+            """
+            CREATE TABLE ideas_v2 (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                title TEXT NOT NULL,
+                pitch TEXT NOT NULL DEFAULT '',
+                reason TEXT NOT NULL DEFAULT '',
+                action_prompt TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL DEFAULT 'proposed' CHECK(status IN ('proposed','running','done','dismissed','expired')),
+                turn_id INTEGER REFERENCES turns(turn_id) ON DELETE SET NULL,
+                result_ref TEXT,
+                expires_at TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+            """
+        )
+        pitch_expr = "COALESCE(pitch, '')" if "pitch" in cols else "''"
+        reason_expr = "COALESCE(reason, '')" if "reason" in cols else "''"
+        action_expr = "COALESCE(action_prompt, '')" if "action_prompt" in cols else "''"
+        turn_expr = "turn_id" if "turn_id" in cols else "NULL"
+        if "result_ref" in cols:
+            result_expr = "result_ref"
+        elif "converted_ref" in cols:
+            result_expr = "converted_ref"
+        else:
+            result_expr = "NULL"
+        expires_expr = "expires_at" if "expires_at" in cols else "NULL"
+        updated_expr = "COALESCE(updated_at, created_at)" if "updated_at" in cols else "created_at"
+        if "origin" in cols:
+            status_expr = (
+                "CASE "
+                "WHEN status = 'converted' THEN 'done' "
+                "WHEN origin = 'user' THEN 'dismissed' "
+                "WHEN status IN ('proposed','running','done','dismissed','expired') THEN status "
+                "ELSE 'proposed' "
+                "END"
+            )
+        else:
+            status_expr = (
+                "CASE "
+                "WHEN status = 'converted' THEN 'done' "
+                "WHEN status IN ('proposed','running','done','dismissed','expired') THEN status "
+                "ELSE 'proposed' "
+                "END"
+            )
+        await conn.execute(
+            f"""
+            INSERT INTO ideas_v2 (
+                id, title, pitch, reason, action_prompt, status,
+                turn_id, result_ref, expires_at, created_at, updated_at
+            )
+            SELECT
+                id,
+                title,
+                {pitch_expr},
+                {reason_expr},
+                {action_expr},
+                {status_expr},
+                {turn_expr},
+                {result_expr},
+                {expires_expr},
+                created_at,
+                {updated_expr}
+            FROM ideas
+            """
+        )
+        await conn.execute("DROP TABLE ideas")
+        await conn.execute("ALTER TABLE ideas_v2 RENAME TO ideas")
+        await self._restore_sequence(conn, "ideas", prev_seq)
+        await conn.execute("CREATE INDEX IF NOT EXISTS idx_ideas_status ON ideas(status, id DESC)")
+
     async def close(self) -> None:
         if self._conn is not None:
             await self._conn.close()
             self._conn = None
+
+    async def _await_uninterruptible(self, fut: asyncio.Future[Any]) -> None:
+        while not fut.done():
+            try:
+                await asyncio.shield(fut)
+            except asyncio.CancelledError:
+                continue
+
+    async def _rollback_or_discard(self, conn: aiosqlite.Connection) -> None:
+        rollback_failed = False
+        if conn.in_transaction:
+            rb_task = asyncio.ensure_future(conn.execute("ROLLBACK"))
+            try:
+                await self._await_uninterruptible(rb_task)
+            except BaseException:
+                rollback_failed = True
+        if rollback_failed or conn.in_transaction:
+            if self._conn is conn:
+                self._conn = None
+            close_task = asyncio.ensure_future(conn.close())
+            with suppress(BaseException):
+                await self._await_uninterruptible(close_task)
 
     @asynccontextmanager
     async def transaction(self) -> AsyncIterator[aiosqlite.Connection]:
@@ -71,21 +371,45 @@ class Database:
         async with self._lock:
             conn = self.conn
             self._owner = asyncio.current_task()
+            begin_task: asyncio.Task[Any] | None = None
+            committed = False
             try:
+                begin_task = asyncio.ensure_future(conn.execute("BEGIN"))
+                await asyncio.shield(begin_task)
                 yield conn
-                await conn.commit()
+                commit_task = asyncio.ensure_future(conn.execute("COMMIT"))
+                try:
+                    await asyncio.shield(commit_task)
+                except BaseException:
+                    if not commit_task.done():
+                        with suppress(BaseException):
+                            await self._await_uninterruptible(commit_task)
+                    if not conn.in_transaction:
+                        committed = True
+                    raise
+                committed = True
             except BaseException:
-                await conn.rollback()
+                if begin_task is not None and not begin_task.done():
+                    with suppress(BaseException):
+                        await self._await_uninterruptible(begin_task)
+                if not committed:
+                    await self._rollback_or_discard(conn)
                 raise
             finally:
                 self._owner = None
 
     async def fetchone(self, sql: str, params: tuple[Any, ...] = ()) -> aiosqlite.Row | None:
-        async with self.transaction() as conn:
-            async with conn.execute(sql, params) as cur:
+        if self._owner is asyncio.current_task():
+            async with self.conn.execute(sql, params) as cur:
+                return await cur.fetchone()
+        async with self._lock:
+            async with self.conn.execute(sql, params) as cur:
                 return await cur.fetchone()
 
     async def fetchall(self, sql: str, params: tuple[Any, ...] = ()) -> list[aiosqlite.Row]:
-        async with self.transaction() as conn:
-            async with conn.execute(sql, params) as cur:
+        if self._owner is asyncio.current_task():
+            async with self.conn.execute(sql, params) as cur:
+                return list(await cur.fetchall())
+        async with self._lock:
+            async with self.conn.execute(sql, params) as cur:
                 return list(await cur.fetchall())

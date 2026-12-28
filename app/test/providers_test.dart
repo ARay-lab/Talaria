@@ -85,13 +85,30 @@ class FakeApi extends TalariaApi {
   }
 
   @override
-  Future<FeedItem> patchFeed(int id, Map<String, bool> changes) async {
+  Future<FeedItem> patchFeed(int id, Map<String, dynamic> changes) async {
     return FeedItem(
       id: id,
       title: id == 1 ? '早报' : '稍后阅读',
-      isStarred: changes['is_starred'] ?? false,
-      isArchived: changes['is_archived'] ?? false,
-      isRead: changes['is_read'] ?? false,
+      isStarred: (changes['is_starred'] as bool?) ?? false,
+      isArchived: (changes['is_archived'] as bool?) ?? false,
+      isRead: (changes['is_read'] as bool?) ?? false,
+      feedback: changes['feedback'] as String?,
+    );
+  }
+
+  @override
+  Future<FeedItem> setFeedFeedback(
+    int id,
+    String? feedback, {
+    int? expectedFeedbackRev,
+    String? clientId,
+    int? clientSeq,
+  }) async {
+    return FeedItem(
+      id: id,
+      title: id == 1 ? '早报' : '稍后阅读',
+      feedback: feedback,
+      isRead: feedback == 'dislike',
     );
   }
 
@@ -320,6 +337,32 @@ void main() {
     for (final s in api.streams.values) {
       await s.close();
     }
+  });
+
+  test('FeedController toggles like feedback and removes disliked items', () async {
+    final api = FakeApi();
+    final c = ProviderContainer(
+      overrides: [
+        apiProvider.overrideWithValue(api),
+        cacheEnabledProvider.overrideWithValue(false),
+        databaseProvider.overrideWithValue(null),
+      ],
+    );
+    addTearDown(c.dispose);
+    final feed = c.read(feedControllerProvider.notifier);
+    await feed.refresh();
+    expect(c.read(feedControllerProvider).items.length, 2);
+
+    await feed.toggleLike(c.read(feedControllerProvider).items.first);
+    expect(c.read(feedControllerProvider).items.first.isLiked, isTrue);
+
+    await feed.toggleLike(c.read(feedControllerProvider).items.first);
+    expect(c.read(feedControllerProvider).items.first.feedback, isNull);
+
+    final ok = await feed.dislike(c.read(feedControllerProvider).items.last);
+    expect(ok, isTrue);
+    expect(c.read(feedControllerProvider).items.map((e) => e.id).toList(), [1]);
+    expect(c.read(feedControllerProvider).unreadCount, 1);
   });
 }
 

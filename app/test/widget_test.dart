@@ -28,8 +28,8 @@ void main() {
     expect(tester.takeException(), isNull);
     await tester.tap(find.byTooltip('打开导航'));
     await tester.pumpAndSettle();
-    await tester.ensureVisible(find.text('设置').last);
-    await tester.tap(find.text('设置').last);
+    await tester.ensureVisible(find.byTooltip('设置'));
+    await tester.tap(find.byTooltip('设置'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('外观'));
     await tester.pumpAndSettle();
@@ -62,11 +62,13 @@ void main() {
     expect(find.text('点子'), findsOneWidget);
     expect(find.text('目标'), findsOneWidget);
     expect(find.text('空间收件箱'), findsOneWidget);
-    expect(find.text('设置'), findsOneWidget);
+    expect(find.byTooltip('设置'), findsOneWidget);
+    expect(find.textContaining('飞鞋'), findsNothing);
+    expect(find.textContaining('实时连接'), findsNothing);
 
     // Open independent Settings route and inspect Muse-style grouped entries (#26, #27, #39).
-    await tester.ensureVisible(find.text('设置').last);
-    await tester.tap(find.text('设置').last);
+    await tester.ensureVisible(find.byTooltip('设置'));
+    await tester.tap(find.byTooltip('设置'));
     await tester.pumpAndSettle();
     expect(find.text('连接'), findsOneWidget);
     expect(find.text('助手形象'), findsOneWidget);
@@ -106,7 +108,7 @@ void main() {
     await tester.tap(find.text('动态').last);
     await tester.pumpAndSettle();
     expect(find.text('暂无动态'), findsOneWidget);
-    expect(find.textContaining('想让助手多关注哪些动态'), findsOneWidget);
+    expect(find.textContaining('调整动态方向'), findsOneWidget);
   });
 
   testWidgets('ShareIntakeSheet rotates client_request_id when note is edited after failure', (tester) async {
@@ -135,20 +137,24 @@ void main() {
     );
     await tester.pumpAndSettle();
 
+    expect(find.text('存为动态'), findsNothing);
+    expect(find.text('发给助手'), findsOneWidget);
+    expect(find.text('存入空间'), findsOneWidget);
+
     await tester.enterText(find.byType(TextField), 'note-1');
-    await tester.tap(find.text('存为动态'));
+    await tester.tap(find.text('存入空间'));
     await tester.pumpAndSettle();
     expect(seen.length, 1);
 
     // Retry with same note keeps the same idempotency key.
-    await tester.tap(find.text('存为动态'));
+    await tester.tap(find.text('存入空间'));
     await tester.pumpAndSettle();
     expect(seen.length, 2);
     expect(seen[1].$1, seen[0].$1);
 
     // Editing note rotates the idempotency key so the new note is not dropped.
     await tester.enterText(find.byType(TextField), 'note-2');
-    await tester.tap(find.text('存为动态'));
+    await tester.tap(find.text('存入空间'));
     await tester.pumpAndSettle();
     expect(seen.length, 3);
     expect(seen[2].$1, isNot(seen[0].$1));
@@ -224,7 +230,7 @@ class _ShareRetryApi extends TalariaApi {
   }) async {
     seen.add((requestId, note));
     if (seen.length < 3) throw TalariaApiException('timeout');
-    return {'target': target, 'feed_item': {'id': 1}};
+    return {'target': target, 'space_entry': {'id': 'e1'}};
   }
 }
 

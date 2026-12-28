@@ -102,7 +102,7 @@ class _HomeShellState extends ConsumerState<HomeShell> {
     if (type.startsWith('chat.')) {
       ref.read(chatControllerProvider.notifier).applyRealtimeEvent(envelope);
     } else if (type.startsWith('feed.')) {
-      unawaited(ref.read(feedControllerProvider.notifier).refresh());
+      unawaited(ref.read(feedControllerProvider.notifier).refresh(preserveError: true));
     } else if (type == 'profile.updated') {
       ref.invalidate(profileProvider);
     }
@@ -154,9 +154,6 @@ class _HomeShellState extends ConsumerState<HomeShell> {
       if (!ref.read(chatControllerProvider).supportsTurns) {
         unawaited(ref.read(chatControllerProvider.notifier).refresh());
       }
-    } else if (result == 'feed') {
-      setState(() => _index = 1);
-      unawaited(ref.read(feedControllerProvider.notifier).refresh());
     } else if (result == 'settings') {
       await _openSettings();
     }
@@ -435,6 +432,8 @@ class _HomeShellState extends ConsumerState<HomeShell> {
           previous.baseUrl != next.baseUrl || previous.token != next.token;
       if (connectionChanged) {
         _disposeRealtime();
+        ref.read(pendingQuoteProvider.notifier).clear();
+        ref.read(draftProvider.notifier).clear();
         unawaited(
           ref.read(chatControllerProvider.notifier).resetAndLoad().then((_) {
             if (!mounted) return;
@@ -469,7 +468,7 @@ class _HomeShellState extends ConsumerState<HomeShell> {
       onDrawerChanged: (opened) {
         if (opened) _dismissKeyboard();
       },
-      drawer: _buildDrawer(context, config, chat, unread),
+      drawer: _buildDrawer(context, config, unread),
       body: Column(
         children: [
           _FloatingTopBar(
@@ -550,7 +549,7 @@ class _HomeShellState extends ConsumerState<HomeShell> {
     );
   }
 
-  Widget _buildDrawer(BuildContext context, AppConfig config, ChatState chat, int unread) {
+  Widget _buildDrawer(BuildContext context, AppConfig config, int unread) {
     final p = context.talaria;
     final textTheme = Theme.of(context).textTheme;
     void go(int index) {
@@ -580,22 +579,12 @@ class _HomeShellState extends ConsumerState<HomeShell> {
                         const TalariaAppBadge(size: 44),
                         const SizedBox(width: 13),
                         Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                'Talaria',
-                                style: textTheme.titleLarge?.copyWith(
-                                  fontWeight: FontWeight.w800,
-                                  letterSpacing: -0.4,
-                                ),
-                              ),
-                              const SizedBox(height: 1),
-                              Text(
-                                'Hermes 的飞鞋',
-                                style: textTheme.labelSmall?.copyWith(color: p.textSubtle),
-                              ),
-                            ],
+                          child: Text(
+                            'Talaria',
+                            style: textTheme.titleLarge?.copyWith(
+                              fontWeight: FontWeight.w800,
+                              letterSpacing: -0.4,
+                            ),
                           ),
                         ),
                       ],
@@ -631,77 +620,31 @@ class _HomeShellState extends ConsumerState<HomeShell> {
                     icon: Icons.lightbulb_outline_rounded,
                     inactiveIcon: Icons.lightbulb_outline_rounded,
                     label: '点子',
-                    subtitle: '灵感沉淀与助手提案 · Phase 2',
+                    subtitle: 'AI 可执行提案池 · Phase 2',
                     enabled: false,
                   ),
                   const _DrawerItem(
                     icon: Icons.flag_outlined,
                     inactiveIcon: Icons.flag_outlined,
                     label: '目标',
-                    subtitle: '长期目标追踪 · Phase 2',
+                    subtitle: '长期锚点与进展日志 · Phase 2',
                     enabled: false,
                   ),
                 ],
               ),
             ),
             Padding(
-              padding: const EdgeInsets.fromLTRB(14, 0, 14, 4),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Divider(height: 1, color: p.hairline),
-                  const SizedBox(height: 8),
-                  _DrawerItem(
-                    icon: Icons.tune_rounded,
-                    inactiveIcon: Icons.tune_rounded,
-                    label: '设置',
-                    onTap: () {
-                      Navigator.of(context).pop();
-                      unawaited(_openSettings());
-                    },
-                  ),
-                ],
-              ),
-            ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 4, 16, 14),
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
-                decoration: BoxDecoration(
-                  color: p.surfaceSoft,
-                  borderRadius: BorderRadius.circular(16),
-                ),
-                child: Row(
-                  children: [
-                    StatusDot(
-                      color: chat.online ? p.success : p.textSubtle,
-                      size: 8,
-                      pulse: chat.online,
-                    ),
-                    const SizedBox(width: 8),
-                    Text(
-                      chat.online ? '实时连接已建立' : '实时连接离线',
-                      style: textTheme.labelSmall?.copyWith(
-                        color: p.textMuted,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        config.isConfigured
-                            ? config.baseUrl.replaceFirst(RegExp(r'^https?://'), '')
-                            : '未配置',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        textAlign: TextAlign.right,
-                        style: textTheme.labelSmall?.copyWith(
-                          color: p.textSubtle,
-                          fontFeatures: const [FontFeature.tabularFigures()],
-                        ),
-                      ),
-                    ),
-                  ],
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: FloatingCircleButton(
+                  tooltip: '设置',
+                  size: 44,
+                  icon: const Icon(Icons.settings_outlined),
+                  onPressed: () {
+                    Navigator.of(context).pop();
+                    unawaited(_openSettings());
+                  },
                 ),
               ),
             ),

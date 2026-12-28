@@ -59,6 +59,7 @@ class MessageBubble extends ConsumerWidget {
             title: message.isUser ? '你之前的消息' : '$assistantName 的回复',
             content: text,
             messageId: message.id > 0 ? message.id : null,
+            chatGeneration: ref.read(chatControllerProvider).generation,
           ),
         );
   }
@@ -209,7 +210,7 @@ class MessageBubble extends ConsumerWidget {
               AnimatedContainer(
                 duration: const Duration(milliseconds: 240),
                 width: double.infinity,
-                padding: const EdgeInsets.fromLTRB(16, 13, 16, 10),
+                padding: const EdgeInsets.fromLTRB(16, 13, 16, 13),
                 decoration: BoxDecoration(
                   color: isError ? p.dangerSoft : p.aiBubble,
                   borderRadius: radius,
@@ -292,18 +293,21 @@ class MessageBubble extends ConsumerWidget {
                       const SizedBox(height: 6),
                       SelectionContainer.disabled(child: _ToolList(message.toolTrace)),
                     ],
-                    if (hasText || timeLabel.isNotEmpty)
-                      SelectionContainer.disabled(
-                        child: _BubbleFooterActions(
-                          hasText: hasText,
-                          timeLabel: timeLabel,
-                          onCopy: () => _copyMessage(context),
-                          onQuote: () => _quoteMessage(ref),
-                        ),
-                      ),
                   ],
                 ),
               ),
+              if (hasText || timeLabel.isNotEmpty)
+                SelectionContainer.disabled(
+                  child: Padding(
+                    padding: const EdgeInsets.only(left: 4),
+                    child: _BubbleFooterActions(
+                      hasText: hasText,
+                      timeLabel: timeLabel,
+                      onCopy: () => _copyMessage(context),
+                      onQuote: () => _quoteMessage(ref),
+                    ),
+                  ),
+                ),
             ],
           ),
         ),
@@ -318,24 +322,18 @@ class _BubbleFooterActions extends StatelessWidget {
     required this.timeLabel,
     required this.onCopy,
     required this.onQuote,
-    this.onUserBubble = false,
   });
 
   final bool hasText;
   final String timeLabel;
   final VoidCallback onCopy;
   final VoidCallback onQuote;
-  final bool onUserBubble;
 
   @override
   Widget build(BuildContext context) {
     final p = context.talaria;
-    final fg = onUserBubble
-        ? p.userBubbleText.withValues(alpha: 0.65)
-        : p.textSubtle;
-    final splash = onUserBubble
-        ? p.userBubbleText.withValues(alpha: 0.14)
-        : p.accent.withValues(alpha: 0.12);
+    final fg = p.textSubtle;
+    final splash = p.accent.withValues(alpha: 0.12);
 
     Widget actionIcon({
       required IconData icon,
@@ -632,7 +630,7 @@ class _UserBubble extends StatelessWidget {
             AnimatedContainer(
               duration: const Duration(milliseconds: 240),
               constraints: BoxConstraints(maxWidth: MediaQuery.sizeOf(context).width * 0.82),
-              padding: const EdgeInsets.fromLTRB(16, 11, 16, 8),
+              padding: const EdgeInsets.fromLTRB(16, 11, 16, 11),
               decoration: BoxDecoration(
                 color: p.userBubble,
                 borderRadius: radius,
@@ -669,19 +667,21 @@ class _UserBubble extends StatelessWidget {
                     SelectionContainer.disabled(
                       child: AttachmentList(attachments: fileAttachments, onUserBubble: true),
                     ),
-                  if (hasText || timeLabel.isNotEmpty)
-                    SelectionContainer.disabled(
-                      child: _BubbleFooterActions(
-                        hasText: hasText,
-                        timeLabel: timeLabel,
-                        onCopy: onCopyAll,
-                        onQuote: onQuote,
-                        onUserBubble: true,
-                      ),
-                    ),
                 ],
               ),
             ),
+            if (hasText || timeLabel.isNotEmpty)
+              SelectionContainer.disabled(
+                child: Padding(
+                  padding: const EdgeInsets.only(right: 4),
+                  child: _BubbleFooterActions(
+                    hasText: hasText,
+                    timeLabel: timeLabel,
+                    onCopy: onCopyAll,
+                    onQuote: onQuote,
+                  ),
+                ),
+              ),
           ],
         ),
       ),

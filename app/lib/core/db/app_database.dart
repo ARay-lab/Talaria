@@ -145,68 +145,133 @@ class AppDatabase extends _$AppDatabase {
     }).toList();
   }
 
-  Future<void> cacheFeed(List<FeedItem> items, {int? unreadCount}) async {
+  Future<void> cacheFeed(
+    List<FeedItem> items, {
+    int? unreadCount,
+    String? serverKey,
+  }) async {
     final db = this;
-    await db.batch((batch) {
-      batch.insertAllOnConflictUpdate(
-        db.cachedFeeds,
-        items
-            .map(
-              (f) => CachedFeedsCompanion.insert(
-                id: Value(f.id),
-                title: f.title,
-                summary: Value(f.summary),
-                contentMd: Value(f.contentMd),
-                openuiDsl: Value(f.openuiDsl),
-                sourceTag: Value(f.sourceTag),
-                priority: Value(f.priority),
-                isRead: Value(f.isRead),
-                isStarred: Value(f.isStarred),
-                isArchived: Value(f.isArchived),
-                createdAt: Value(f.createdAt),
-                updatedAt: Value(f.updatedAt),
-              ),
-            )
-            .toList(),
+    final visible = items.where((f) => !f.isArchived && !f.isDisliked).toList();
+    await db.transaction(() async {
+      await delete(db.cachedFeeds).go();
+      if (serverKey != null && serverKey.isNotEmpty) {
+        await setMeta('cached_feed_server', serverKey);
+      }
+      if (visible.isNotEmpty) {
+        await db.batch((batch) {
+          batch.insertAllOnConflictUpdate(
+            db.cachedFeeds,
+            visible
+                .map(
+                  (f) => CachedFeedsCompanion.insert(
+                    id: Value(f.id),
+                    title: f.title,
+                    summary: Value(f.summary),
+                    contentMd: Value(f.contentMd),
+                    openuiDsl: Value(f.openuiDsl),
+                    sourceTag: Value(f.sourceTag),
+                    priority: Value(f.priority),
+                    isRead: Value(f.isRead),
+                    isStarred: Value(f.isStarred),
+                    isArchived: Value(f.isArchived),
+                    createdAt: Value(f.createdAt),
+                    updatedAt: Value(f.updatedAt),
+                  ),
+                )
+                .toList(),
+          );
+        });
+      }
+      await setMeta('feed_media', _jsonEncode({for (final f in visible) f.id.toString(): f.media}));
+      await setMeta(
+        'feed_feedback',
+        _jsonEncode({
+          for (final f in visible)
+            if (f.feedback != null) f.id.toString(): f.feedback,
+        }),
       );
+      await setMeta(
+        'feed_feedback_rev',
+        _jsonEncode({
+          for (final f in visible)
+            if (f.feedbackRev > 0) f.id.toString(): f.feedbackRev,
+        }),
+      );
+      if (unreadCount != null) {
+        await setMeta('unread_feed_count', '$unreadCount');
+      }
     });
-    await setMeta('feed_media', _jsonEncode({for (final f in items) f.id.toString(): f.media}));
-    if (unreadCount != null) {
-      await setMeta('unread_feed_count', '$unreadCount');
-    }
   }
 
-  Future<List<FeedItem>> readCachedFeed({bool includeArchived = false}) async {
-    final media = _decodeJson(await getMeta('feed_media') ?? '{}', {}) as Map;
-    final query = select(cachedFeeds)..orderBy([(t) => OrderingTerm.desc(t.id)]);
-    if (!includeArchived) {
-      query.where((t) => t.isArchived.equals(false));
-    }
-    final rows = await query.get();
-    return rows
-        .map(
-          (r) => FeedItem(
-            id: r.id,
-            title: r.title,
-            summary: r.summary,
-            contentMd: r.contentMd,
-            openuiDsl: r.openuiDsl,
-            media: (media[r.id.toString()] as List? ?? []).cast<Map<String, dynamic>>(),
-            sourceTag: r.sourceTag,
-            priority: r.priority,
-            isRead: r.isRead,
-            isStarred: r.isStarred,
-            isArchived: r.isArchived,
-            createdAt: r.createdAt,
-            updatedAt: r.updatedAt,
-          ),
-        )
-        .toList();
+  Future<FeedPage> readCachedFeedSnapshot({
+    bool includeArchived = false,
+    String? serverKey,
+  }) async {
+    return transaction(() async {
+      if (serverKey != null && serverKey.isNotEmpty) {
+        final currentServer = await getMeta('cached_feed_server');
+        if (currentServer != serverKey) return const FeedPage();
+      }
+      final media = _decodeJson(await getMeta('feed_media') ?? '{}', {}) as Map;
+      final feedbackMap = _decodeJson(await getMeta('feed_feedback') ?? '{}', {}) as Map;
+      final feedbackRevMap = _decodeJson(await getMeta('feed_feedback_rev') ?? '{}', {}) as Map;
+      final rawUnread = await getMeta('unread_feed_count');
+      final query = select(cachedFeeds)..orderBy([(t) => OrderingTerm.desc(t.id)]);
+      if (!includeArchived) {
+        query.where((t) => t.isArchived.equals(false));
+      }
+      final rows = await query.get();
+      final items = rows
+          .map(
+            (r) {
+              final fb = feedbackMap[r.id.toString()]?.toString();
+              final rev = (feedbackRevMap[r.id.toString()] as num?)?.toInt() ?? 0;
+              return FeedItem(
+                id: r.id,
+                title: r.title,
+                summary: r.summary,
+                contentMd: r.contentMd,
+                openuiDsl: r.openuiDsl,
+                media: (media[r.id.toString()] as List? ?? []).cast<Map<String, dynamic>>(),
+                sourceTag: r.sourceTag,
+                priority: r.priority,
+                isRead: r.isRead,
+                isStarred: r.isStarred,
+                feedback: (fb == 'like' || fb == 'dislike') ? fb : null,
+                feedbackRev: rev,
+                isArchived: r.isArchived,
+                createdAt: r.createdAt,
+                updatedAt: r.updatedAt,
+              );
+            },
+          )
+          .where((f) => !f.isDisliked)
+          .toList();
+      final unread = int.tryParse(rawUnread ?? '') ?? items.where((f) => !f.isRead).length;
+      return FeedPage(items: items, unreadCount: unread);
+    });
   }
 
-  Future<int> readCachedUnreadCount() async {
-    final raw = await getMeta('unread_feed_count');
-    return int.tryParse(raw ?? '') ?? 0;
+  Future<List<FeedItem>> readCachedFeed({
+    bool includeArchived = false,
+    String? serverKey,
+  }) async {
+    final snapshot = await readCachedFeedSnapshot(
+      includeArchived: includeArchived,
+      serverKey: serverKey,
+    );
+    return snapshot.items;
+  }
+
+  Future<int> readCachedUnreadCount({String? serverKey}) async {
+    return transaction(() async {
+      if (serverKey != null && serverKey.isNotEmpty) {
+        final currentServer = await getMeta('cached_feed_server');
+        if (currentServer != serverKey) return 0;
+      }
+      final raw = await getMeta('unread_feed_count');
+      return int.tryParse(raw ?? '') ?? 0;
+    });
   }
 
   Future<void> setMeta(String key, String value) async {

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
 class RequestIdentity(BaseModel):
@@ -82,10 +82,34 @@ class FeedPatch(BaseModel):
     is_read: bool | None = None
     is_starred: bool | None = None
     is_archived: bool | None = None
+    feedback: Literal["like", "dislike"] | None = None
+    expected_feedback_rev: int | None = Field(default=None, ge=0, le=9223372036854775807)
+    client_id: str | None = Field(default=None, min_length=1, max_length=128)
+    client_seq: int | None = Field(default=None, ge=1, le=9223372036854775807)
+
+    @model_validator(mode="after")
+    def pair_client_order(self) -> "FeedPatch":
+        if (self.client_id is None) != (self.client_seq is None):
+            raise ValueError("client_id and client_seq must be provided together")
+        return self
+
+
+class FeedFeedback(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    feedback: Literal["like", "dislike"] | None
+    expected_feedback_rev: int | None = Field(default=None, ge=0, le=9223372036854775807)
+    client_id: str | None = Field(default=None, min_length=1, max_length=128)
+    client_seq: int | None = Field(default=None, ge=1, le=9223372036854775807)
+
+    @model_validator(mode="after")
+    def pair_client_order(self) -> "FeedFeedback":
+        if (self.client_id is None) != (self.client_seq is None):
+            raise ValueError("client_id and client_seq must be provided together")
+        return self
 
 
 class ShareRequest(RequestIdentity):
-    target: Literal["chat", "feed", "space"] = "chat"
+    target: Literal["chat", "space"] = "chat"
     text: str = ""
     url: str | None = None
     note: str | None = None

@@ -9,9 +9,10 @@ import 'config.dart';
 import 'models.dart';
 
 class TalariaApiException implements Exception {
-  TalariaApiException(this.message, {this.statusCode});
+  TalariaApiException(this.message, {this.statusCode, this.body});
   final String message;
   final int? statusCode;
+  final Map<String, dynamic>? body;
 
   @override
   String toString() => message;
@@ -120,10 +121,15 @@ Stream<SseFrame> parseSseLines(Stream<String> lines) async* {
 }
 
 class TalariaApi {
-  TalariaApi(this.config, {http.Client? client}) : _client = client ?? http.Client();
+  TalariaApi(
+    this.config, {
+    http.Client? client,
+    this.feedbackTimeout = const Duration(seconds: 15),
+  }) : _client = client ?? http.Client();
 
   final AppConfig config;
   final http.Client _client;
+  final Duration feedbackTimeout;
 
   Map<String, String> get _auth => {'Authorization': 'Bearer ${config.token}'};
 
@@ -131,7 +137,16 @@ class TalariaApi {
 
   Future<dynamic> _decode(http.Response response) async {
     if (response.statusCode < 200 || response.statusCode >= 300) {
-      throw TalariaApiException(_detail(response), statusCode: response.statusCode);
+      Map<String, dynamic>? body;
+      try {
+        final decoded = jsonDecode(utf8.decode(response.bodyBytes));
+        if (decoded is Map) body = decoded.cast<String, dynamic>();
+      } catch (_) {}
+      throw TalariaApiException(
+        _detail(response),
+        statusCode: response.statusCode,
+        body: body,
+      );
     }
     if (response.body.isEmpty) return null;
     return jsonDecode(utf8.decode(response.bodyBytes));
@@ -274,18 +289,48 @@ class TalariaApi {
     return FeedPage(items: items, unreadCount: (data['unread_count'] as num?)?.toInt() ?? 0);
   }
 
-  Future<FeedItem> patchFeed(int id, Map<String, bool> changes) async {
-    final response = await _client.patch(
-      config.endpoint('/api/v1/feed/$id'),
-      headers: {..._auth, 'Content-Type': 'application/json'},
-      body: jsonEncode(changes),
-    );
+  Future<FeedItem> patchFeed(int id, Map<String, dynamic> changes) async {
+    final response = await _client
+        .patch(
+          config.endpoint('/api/v1/feed/$id'),
+          headers: {..._auth, 'Content-Type': 'application/json'},
+          body: jsonEncode(changes),
+        )
+        .timeout(feedbackTimeout);
+    final data = await _decode(response);
+    return FeedItem.fromJson((data as Map).cast<String, dynamic>());
+  }
+
+  Future<FeedItem> setFeedFeedback(
+    int id,
+    String? feedback, {
+    int? expectedFeedbackRev,
+    String? clientId,
+    int? clientSeq,
+  }) async {
+    final body = <String, dynamic>{
+      'feedback': feedback,
+      if (expectedFeedbackRev != null) 'expected_feedback_rev': expectedFeedbackRev,
+      if (clientId != null && clientSeq != null) ...{
+        'client_id': clientId,
+        'client_seq': clientSeq,
+      },
+    };
+    final response = await _client
+        .post(
+          config.endpoint('/api/v1/feed/$id/feedback'),
+          headers: {..._auth, 'Content-Type': 'application/json'},
+          body: jsonEncode(body),
+        )
+        .timeout(feedbackTimeout);
     final data = await _decode(response);
     return FeedItem.fromJson((data as Map).cast<String, dynamic>());
   }
 
   Future<FeedItem> markFeedRead(int id) async {
-    final response = await _client.post(config.endpoint('/api/v1/feed/$id/read'), headers: _auth);
+    final response = await _client
+        .post(config.endpoint('/api/v1/feed/$id/read'), headers: _auth)
+        .timeout(feedbackTimeout);
     final data = await _decode(response);
     return FeedItem.fromJson((data as Map).cast<String, dynamic>());
   }

@@ -28,9 +28,9 @@
 - **OpenUI 原生流式交互卡片 v1**：借鉴 `thesysdev/openui` 的紧凑行式 DSL 理念，在 Flutter 端原生渲染确认按钮、单选/多选、指标卡、提示卡、链接卡与轻量表单，点击直接回传 Hermes。
 - **指令与回合恢复**　默认支持本地 /new、/status 和 /help。其他指令和上下文压缩需要配置指令桥。新版服务端支持断线恢复、排队和定向停止。
 - **零第三方服务的 Android 主动提醒**：由原生 Kotlin `ForegroundService` 维持 OkHttp WSS 长连接（心跳、指数退避重连、本地 SQLite 游标补拉、分级原生通知渠道），后台不拉起 Flutter 引擎，轻量稳定。
-- **Android 系统级分享接收**：在浏览器、相册、文件管理器或任意 App 中点击「分享 → Talaria」，通过轻量底部面板一键发送到 **对话 / 动态 / 空间**。
-- **Feed 动态聚合页**：集中呈现定时任务产出、每日简报与助手主动发现，支持未读/收藏/归档筛选与一键**引用到主对话**。
-- **内置 MCP Server 与 Hermes Skill**：通过 Streamable HTTP MCP 暴露 `talaria_send_message` 与 `talaria_publish_feed`，让 Hermes 主动发消息或发布结构化动态卡片。
+- **Android 系统级分享接收**：在浏览器、相册、文件管理器或任意 App 中点击「分享 → Talaria」，通过轻量底部面板一键 **发给助手** 或 **存入空间**。
+- **Feed 动态聚合页**：静默呈现定时简报、个性化短文与非紧急汇总，支持列表摘要与详情全文阅读、「喜欢 / 不感兴趣」口味反馈回流，以及一键**引用到主对话**。
+- **内置 MCP Server 与 Hermes Skill**：通过 Streamable HTTP MCP 暴露 `talaria_send_message`、`talaria_publish_feed` 与 `talaria_list_feed_feedback`，让紧急告警与提醒直达主对话、简报静默进入动态，并持续根据偏好反馈校准内容口味。
 
 ### 后续规划
 - **Phase 2**：动态（Feed）静默化与口味反馈回流、AI 可执行点子提案池（点击即执行、可见进度、自动过期代谢）、长期目标锚点与进展日志（仅进行中/已完成双状态、支持子目标、提醒与 Hermes cron 解耦）、Jetpack Glance Android 桌面小部件、局域网/Tailscale/外网多地址自动切换。
