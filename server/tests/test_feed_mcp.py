@@ -539,6 +539,156 @@ async def test_database_transaction_cancellation_and_ws_disconnect_keep_connecti
 
 
 @pytest.mark.asyncio
+async def test_legacy_starred_feed_items_migrate_to_like_and_preserve_explicit_feedback(tmp_path):
+    import aiosqlite
+
+    from talaria_server.db import Database, Repository
+
+    # 1) Legacy Phase 1 DB (no feedback column) with starred & unstarred items.
+    db_path = tmp_path / "legacy_starred.db"
+    async with aiosqlite.connect(db_path) as conn:
+        await conn.executescript(
+            """
+            CREATE TABLE feed_items (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                title TEXT NOT NULL,
+                summary TEXT NOT NULL DEFAULT '',
+                content_md TEXT NOT NULL DEFAULT '',
+                openui_dsl TEXT,
+                media_json TEXT NOT NULL DEFAULT '[]',
+                source_tag TEXT NOT NULL DEFAULT 'agent',
+                priority TEXT NOT NULL DEFAULT 'normal',
+                is_read INTEGER NOT NULL DEFAULT 0,
+                is_starred INTEGER NOT NULL DEFAULT 0,
+                is_archived INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            INSERT INTO feed_items(id, title, is_starred, created_at, updated_at)
+            VALUES (1, '旧版收藏动态', 1, '2026-01-01T00:00:00Z', '2026-01-01T08:00:00Z');
+            INSERT INTO feed_items(id, title, is_starred, created_at, updated_at)
+            VALUES (2, '旧版普通动态', 0, '2026-01-01T00:00:00Z', '2026-01-01T09:00:00Z');
+            """
+        )
+        await conn.commit()
+
+    db = Database(db_path)
+    await db.connect()
+    try:
+        repo = Repository(db)
+        items = {item["id"]: item for item in await repo.list_feed()}
+        assert items[1]["is_starred"] is True
+        assert items[1]["feedback"] == "like"
+        assert items[1]["feedback_updated_at"] == "2026-01-01T08:00:00Z"
+        assert items[2]["feedback"] is None
+
+        liked = await repo.list_feed_feedback(feedback="like")
+        assert [row["id"] for row in liked] == [1]
+
+        # User explicitly clears like on migrated item; subsequent restart must NOT re-like it.
+        cleared = await repo.update_feed_item(1, {"feedback": None})
+        assert cleared is not None and cleared["feedback"] is None
+    finally:
+        await db.close()
+
+    db_reopened = Database(db_path)
+    await db_reopened.connect()
+    try:
+        repo2 = Repository(db_reopened)
+        item1 = await repo2.get_feed_item(1)
+        assert item1 is not None
+        assert item1["is_starred"] is True
+        assert item1["feedback"] is None
+    finally:
+        await db_reopened.close()
+
+    # 2) Pre-backfill DB that already has feedback column & explicit feedback values (user_version=0).
+    mixed_path = tmp_path / "mixed_feedback.db"
+    async with aiosqlite.connect(mixed_path) as conn:
+        await conn.executescript(
+            """
+            CREATE TABLE feed_items (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                title TEXT NOT NULL,
+                summary TEXT NOT NULL DEFAULT '',
+                content_md TEXT NOT NULL DEFAULT '',
+                openui_dsl TEXT,
+                media_json TEXT NOT NULL DEFAULT '[]',
+                source_tag TEXT NOT NULL DEFAULT 'agent',
+                priority TEXT NOT NULL DEFAULT 'normal',
+                is_read INTEGER NOT NULL DEFAULT 0,
+                is_starred INTEGER NOT NULL DEFAULT 0,
+                feedback TEXT CHECK(feedback IS NULL OR feedback IN ('like','dislike')),
+                feedback_updated_at TEXT,
+                is_archived INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            INSERT INTO feed_items(id, title, is_starred, feedback, feedback_updated_at, created_at, updated_at)
+            VALUES (10, '收藏但已不感兴趣', 1, 'dislike', '2026-02-01T10:00:00Z', '2026-01-01T00:00:00Z', '2026-02-01T10:00:00Z');
+            INSERT INTO feed_items(id, title, is_starred, feedback, feedback_updated_at, created_at, updated_at)
+            VALUES (11, '收藏且已喜欢', 1, 'like', '2026-02-02T10:00:00Z', '2026-01-01T00:00:00Z', '2026-02-05T10:00:00Z');
+            INSERT INTO feed_items(id, title, is_starred, feedback, feedback_updated_at, created_at, updated_at)
+            VALUES (12, '仅收藏未反馈', 1, NULL, NULL, '2026-01-01T00:00:00Z', '2026-02-03T10:00:00Z');
+            """
+        )
+        await conn.commit()
+
+    db_mixed = Database(mixed_path)
+    await db_mixed.connect()
+    try:
+        repo_m = Repository(db_mixed)
+        it10 = await repo_m.get_feed_item(10)
+        it11 = await repo_m.get_feed_item(11)
+        it12 = await repo_m.get_feed_item(12)
+        assert it10["feedback"] == "dislike"
+        assert it10["feedback_updated_at"] == "2026-02-01T10:00:00Z"
+        assert it11["feedback"] == "like"
+        assert it11["feedback_updated_at"] == "2026-02-02T10:00:00Z"
+        assert it12["feedback"] == "like"
+        assert it12["feedback_updated_at"] == "2026-02-03T10:00:00Z"
+        assert [i["id"] for i in await repo_m.list_feed()] == [12, 11]
+    finally:
+        await db_mixed.close()
+
+
+@pytest.mark.asyncio
+async def test_serialized_feedback_sequence_ends_disliked_in_feed_and_mcp(app, client, auth_headers):
+    from talaria_server.mcp.tools import list_feed_feedback_tool
+
+    created = await client.post(
+        "/api/v1/feed", headers=auth_headers, json={"title": "顺序偏好验证", "summary": "摘要"}
+    )
+    item_id = created.json()["id"]
+
+    # Simulate client-serialized sequence: like -> clear -> dislike.
+    assert (
+        await client.post(
+            f"/api/v1/feed/{item_id}/feedback", headers=auth_headers, json={"feedback": "like"}
+        )
+    ).status_code == 200
+    assert (
+        await client.post(
+            f"/api/v1/feed/{item_id}/feedback", headers=auth_headers, json={"feedback": None}
+        )
+    ).status_code == 200
+    assert (
+        await client.post(
+            f"/api/v1/feed/{item_id}/feedback", headers=auth_headers, json={"feedback": "dislike"}
+        )
+    ).status_code == 200
+
+    feed = (await client.get("/api/v1/feed", headers=auth_headers)).json()
+    assert feed["items"] == []
+    assert feed["unread_count"] == 0
+
+    mcp_fb = await list_feed_feedback_tool(app.state.services, limit=10)
+    assert mcp_fb["count"] == 1
+    assert mcp_fb["items"][0]["id"] == item_id
+    assert mcp_fb["items"][0]["feedback"] == "dislike"
+
+
+@pytest.mark.asyncio
 async def test_mcp_endpoint_requires_bearer_token(client, auth_headers):
     r = await client.post(
         "/mcp",

@@ -956,6 +956,7 @@ class FeedController extends Notifier<FeedState> {
   int _cacheSeq = 0;
   int _lastSafeRefreshStartSeq = 0;
   int _totalInFlightMutations = 0;
+  int _queuedFeedbackOps = 0;
   bool _refreshNeededAfterMutations = false;
   Future<void> _pendingCache = Future<void>.value();
   Future<void>? _activeRefresh;
@@ -963,6 +964,7 @@ class FeedController extends Notifier<FeedState> {
   final Map<int, int> _inFlightByItem = {};
   final Set<int> _hadOverlapByItem = {};
   final Set<int> _pendingDislikeIds = {};
+  final Map<int, Future<void>> _feedbackQueueByItem = {};
 
   @override
   FeedState build() => const FeedState();
@@ -980,9 +982,14 @@ class FeedController extends Notifier<FeedState> {
   /// Waits for any queued Drift cache writes to finish (for deterministic tests).
   Future<void> waitForPendingCache() => _pendingCache;
 
-  /// Waits for both any active follow-up refresh and queued Drift writes to settle.
+  /// Waits for queued feedback mutations, active follow-up refreshes, and Drift writes to settle.
   Future<void> waitForIdle() async {
     while (true) {
+      if (_feedbackQueueByItem.isNotEmpty) {
+        final pendingFeedback = List<Future<void>>.of(_feedbackQueueByItem.values);
+        await Future.wait(pendingFeedback);
+        continue;
+      }
       final refreshFuture = _activeRefresh;
       if (refreshFuture != null) {
         await refreshFuture;
@@ -990,7 +997,9 @@ class FeedController extends Notifier<FeedState> {
       }
       final cacheFuture = _pendingCache;
       await cacheFuture;
-      if (_activeRefresh == null && identical(_pendingCache, cacheFuture)) {
+      if (_feedbackQueueByItem.isEmpty &&
+          _activeRefresh == null &&
+          identical(_pendingCache, cacheFuture)) {
         break;
       }
     }
@@ -1006,12 +1015,14 @@ class FeedController extends Notifier<FeedState> {
     _refreshSeq = 0;
     _lastSafeRefreshStartSeq = 0;
     _totalInFlightMutations = 0;
+    _queuedFeedbackOps = 0;
     _refreshNeededAfterMutations = false;
     _activeRefresh = null;
     _committedFieldSeq.clear();
     _inFlightByItem.clear();
     _hadOverlapByItem.clear();
     _pendingDislikeIds.clear();
+    _feedbackQueueByItem.clear();
     ref.read(pendingQuoteProvider.notifier).clear();
     ref.read(draftProvider.notifier).clear();
     state = FeedState(generation: _generation);
@@ -1150,7 +1161,9 @@ class FeedController extends Notifier<FeedState> {
     } else {
       _inFlightByItem[itemId] = remaining;
     }
-    if (_totalInFlightMutations == 0 && _refreshNeededAfterMutations) {
+    if (_totalInFlightMutations == 0 &&
+        _queuedFeedbackOps == 0 &&
+        _refreshNeededAfterMutations) {
       _refreshNeededAfterMutations = false;
       unawaited(refresh(preserveError: true));
     }
@@ -1306,26 +1319,81 @@ class FeedController extends Notifier<FeedState> {
     }
   }
 
+  Future<T> _serializeItemFeedback<T>(
+    int itemId,
+    int gen,
+    Future<T> Function() action, {
+    required T cancelledResult,
+  }) {
+    _queuedFeedbackOps++;
+    final prev = _feedbackQueueByItem[itemId] ?? Future<void>.value();
+    final completer = Completer<T>();
+    late final Future<void> tail;
+    tail = prev.whenComplete(() async {
+      try {
+        if (!_current(gen)) {
+          completer.complete(cancelledResult);
+          return;
+        }
+        final result = await action();
+        completer.complete(result);
+      } catch (e, st) {
+        completer.completeError(e, st);
+      } finally {
+        if (_current(gen)) {
+          if (_queuedFeedbackOps > 0) _queuedFeedbackOps--;
+          if (identical(_feedbackQueueByItem[itemId], tail)) {
+            _feedbackQueueByItem.remove(itemId);
+          }
+          if (_totalInFlightMutations == 0 &&
+              _queuedFeedbackOps == 0 &&
+              _refreshNeededAfterMutations) {
+            _refreshNeededAfterMutations = false;
+            unawaited(refresh(preserveError: true));
+          }
+        }
+      }
+    });
+    _feedbackQueueByItem[itemId] = tail;
+    return completer.future;
+  }
+
   Future<bool> toggleLike(FeedItem item, {int? expectedGeneration}) async {
     if (expectedGeneration != null && expectedGeneration != _generation) return false;
     final api = _api();
     if (api == null) return false;
     final gen = _generation;
     final serverKey = _connectionCacheKey(api.config.baseUrl, api.config.token);
-    final nextFeedback = item.isLiked ? null : 'like';
-    const fields = {'feedback'};
-    final opSeq = _beginItemMutation(item.id);
-    try {
-      final updated = await api.setFeedFeedback(item.id, nextFeedback);
-      if (!_current(gen)) return false;
-      _applyFieldMutation(updated, opSeq: opSeq, ownedFields: fields, gen: gen, serverKey: serverKey);
-      return true;
-    } catch (e) {
-      if (_current(gen)) state = state.copyWith(error: '$e');
-      return false;
-    } finally {
-      _endItemMutation(item.id, gen);
-    }
+    return _serializeItemFeedback<bool>(
+      item.id,
+      gen,
+      () async {
+        if (!_current(gen) || !identical(_api(), api)) return false;
+        final latest = state.items.where((f) => f.id == item.id).firstOrNull;
+        if (latest == null) return false;
+        final nextFeedback = latest.isLiked ? null : 'like';
+        const fields = {'feedback'};
+        final opSeq = _beginItemMutation(item.id);
+        try {
+          final updated = await api.setFeedFeedback(item.id, nextFeedback);
+          if (!_current(gen)) return false;
+          _applyFieldMutation(
+            updated,
+            opSeq: opSeq,
+            ownedFields: fields,
+            gen: gen,
+            serverKey: serverKey,
+          );
+          return true;
+        } catch (e) {
+          if (_current(gen)) state = state.copyWith(error: '$e');
+          return false;
+        } finally {
+          _endItemMutation(item.id, gen);
+        }
+      },
+      cancelledResult: false,
+    );
   }
 
   Future<bool> dislike(FeedItem item, {int? expectedGeneration}) async {
@@ -1335,29 +1403,40 @@ class FeedController extends Notifier<FeedState> {
     if (api == null) return false;
     final gen = _generation;
     final serverKey = _connectionCacheKey(api.config.baseUrl, api.config.token);
-    const fields = {'feedback', 'is_read'};
     _pendingDislikeIds.add(item.id);
-    final opSeq = _beginItemMutation(item.id);
-    try {
-      final updated = await api.setFeedFeedback(item.id, 'dislike');
-      if (!_current(gen)) return false;
-      _applyFieldMutation(
-        updated.copyWith(feedback: 'dislike', isRead: true),
-        opSeq: opSeq,
-        ownedFields: fields,
-        gen: gen,
-        serverKey: serverKey,
-      );
-      return true;
-    } catch (e) {
-      if (_current(gen)) state = state.copyWith(error: '$e');
-      return false;
-    } finally {
-      if (_current(gen)) {
-        _pendingDislikeIds.remove(item.id);
-      }
-      _endItemMutation(item.id, gen);
-    }
+    return _serializeItemFeedback<bool>(
+      item.id,
+      gen,
+      () async {
+        try {
+          if (!_current(gen) || !identical(_api(), api)) return false;
+          const fields = {'feedback', 'is_read'};
+          final opSeq = _beginItemMutation(item.id);
+          try {
+            final updated = await api.setFeedFeedback(item.id, 'dislike');
+            if (!_current(gen)) return false;
+            _applyFieldMutation(
+              updated.copyWith(feedback: 'dislike', isRead: true),
+              opSeq: opSeq,
+              ownedFields: fields,
+              gen: gen,
+              serverKey: serverKey,
+            );
+            return true;
+          } catch (e) {
+            if (_current(gen)) state = state.copyWith(error: '$e');
+            return false;
+          } finally {
+            _endItemMutation(item.id, gen);
+          }
+        } finally {
+          if (_current(gen)) {
+            _pendingDislikeIds.remove(item.id);
+          }
+        }
+      },
+      cancelledResult: false,
+    );
   }
 
   Future<void> toggleStar(FeedItem item, {int? expectedGeneration}) async {

@@ -135,6 +135,18 @@ class Database:
                 "WHERE feedback IS NOT NULL AND feedback_updated_at IS NULL"
             )
 
+        async with conn.execute("PRAGMA user_version") as cur:
+            row = await cur.fetchone()
+            user_version = int(row[0]) if row is not None else 0
+        if user_version < 1:
+            await conn.execute(
+                "UPDATE feed_items "
+                "SET feedback = 'like', "
+                "    feedback_updated_at = COALESCE(feedback_updated_at, updated_at) "
+                "WHERE is_starred = 1 AND feedback IS NULL"
+            )
+            await conn.execute("PRAGMA user_version = 1")
+
         await self._migrate_goals(conn)
         await self._migrate_ideas(conn)
 

@@ -832,7 +832,7 @@ void main() {
     expect(cached.items.single.feedback, isNull);
   });
 
-  test('Overlapping write where second fails and follow-up GET is offline preserves first committed write and error',
+  test('Overlapping markRead + failing dislike (with offline follow-up GET) preserves committed read and error',
       () async {
     for (final secondFailsFirst in [true, false]) {
       final db = AppDatabase(NativeDatabase.memory());
@@ -857,42 +857,117 @@ void main() {
       await notifier.refresh();
       await notifier.waitForIdle();
 
-      final likeC = Completer<FeedItem>();
+      final readC = Completer<FeedItem>();
       final dislikeC = Completer<FeedItem>();
-      api.completers = [likeC, dislikeC];
+      api.nextReadCompleter = readC;
+      api.completers = [dislikeC];
       api.failNextGet = true;
 
-      final fLike = notifier.toggleLike(c.read(feedControllerProvider).items.single);
+      final fRead = notifier.markRead(c.read(feedControllerProvider).items.single);
       final fDislike = notifier.dislike(c.read(feedControllerProvider).items.single);
 
       // Duplicate dislike while first dislike is in flight is deduplicated.
       expect(await notifier.dislike(c.read(feedControllerProvider).items.single), isFalse);
-      expect(api.feedbackCallCount, 2);
+      expect(api.feedbackCallCount, 1);
 
-      const likeDone = FeedItem(
+      const readDone = FeedItem(
         id: 1,
         title: '重叠失败测试',
-        feedback: 'like',
+        isRead: true,
         updatedAt: '2026-12-28T16:00:01.000Z',
       );
       if (secondFailsFirst) {
         dislikeC.completeError(TalariaApiException('dislike failed'));
         expect(await fDislike, isFalse);
-        likeC.complete(likeDone);
-        expect(await fLike, isTrue);
+        readC.complete(readDone);
+        await fRead;
       } else {
-        likeC.complete(likeDone);
-        expect(await fLike, isTrue);
+        readC.complete(readDone);
+        await fRead;
         dislikeC.completeError(TalariaApiException('dislike failed'));
         expect(await fDislike, isFalse);
       }
       await notifier.waitForIdle();
 
-      expect(c.read(feedControllerProvider).items.single.feedback, 'like');
+      expect(c.read(feedControllerProvider).items.single.isRead, isTrue);
+      expect(c.read(feedControllerProvider).unreadCount, 0);
       expect(c.read(feedControllerProvider).error, contains('dislike failed'));
       final cached =
           await db.readCachedFeedSnapshot(serverKey: await db.getMeta('cached_feed_server'));
-      expect(cached.items.single.feedback, 'like');
+      expect(cached.items.single.isRead, isTrue);
+      expect(cached.unreadCount, 0);
+    }
+  });
+
+  test(
+      'Per-item feedback serialization guarantees earlier like/unlike cannot overtake later dislike on server, refresh, or MCP',
+      () async {
+    for (final scenario in ['like_then_dislike', 'unlike_then_dislike', 'failed_like_then_dislike']) {
+      final db = AppDatabase(NativeDatabase.memory());
+      addTearDown(db.close);
+      SharedPreferences.setMockInitialValues({
+        'talaria.server_url': 'http://serial-fb.test',
+        'talaria.token': 'tok-serial',
+      });
+      final prefs = await SharedPreferences.getInstance();
+      final startLiked = scenario == 'unlike_then_dislike';
+      final api = _SerializedServerRaceApi(initialFeedback: startLiked ? 'like' : null);
+      addTearDown(api.close);
+
+      final c = ProviderContainer(
+        overrides: [
+          sharedPreferencesProvider.overrideWithValue(prefs),
+          apiProvider.overrideWithValue(api),
+          databaseProvider.overrideWithValue(db),
+        ],
+      );
+      addTearDown(c.dispose);
+      final notifier = c.read(feedControllerProvider.notifier);
+      await notifier.refresh();
+      await notifier.waitForIdle();
+
+      // Hold the first like/unlike HTTP request in flight.
+      final firstGate = Completer<void>();
+      api.holdFirstFeedbackGate = firstGate;
+      final item = c.read(feedControllerProvider).items.single;
+      final firstFuture = notifier.toggleLike(item);
+      await api.firstRequestEntered.future;
+
+      // User immediately taps "不感兴趣" while earlier like/unlike is still in flight.
+      final dislikeFuture = notifier.dislike(item);
+      await Future<void>.delayed(Duration.zero);
+
+      // Dislike MUST wait behind the earlier feedback request so it can never be overtaken on the server.
+      expect(api.arrivedFeedbackOrder, [startLiked ? null : 'like']);
+
+      // Complete (or fail) the first request -> dislike now sends and commits last.
+      if (scenario == 'failed_like_then_dislike') {
+        firstGate.completeError(TalariaApiException('temporary error'));
+        expect(await firstFuture, isFalse);
+      } else {
+        firstGate.complete();
+        expect(await firstFuture, isTrue);
+      }
+      expect(await dislikeFuture, isTrue);
+      await notifier.waitForIdle();
+
+      expect(
+        api.arrivedFeedbackOrder,
+        [startLiked ? null : 'like', 'dislike'],
+        reason: 'scenario=$scenario',
+      );
+
+      // Refresh from server -> disliked item stays hidden and MCP sees final 'dislike'.
+      await notifier.refresh();
+      await notifier.waitForIdle();
+      expect(c.read(feedControllerProvider).items, isEmpty, reason: 'scenario=$scenario');
+      expect(c.read(feedControllerProvider).unreadCount, 0, reason: 'scenario=$scenario');
+      final cached =
+          await db.readCachedFeedSnapshot(serverKey: await db.getMeta('cached_feed_server'));
+      expect(cached.items, isEmpty, reason: 'scenario=$scenario');
+      expect(api.mcpFeedbackSnapshot(), [
+        {'id': 1, 'feedback': 'dislike'},
+      ], reason: 'scenario=$scenario');
     }
   });
 
@@ -1530,6 +1605,7 @@ class _OverlapFailureApi extends TalariaApi {
       : super(const AppConfig(serverUrl: 'http://overlap-fail.test', token: 'tok-overlap'));
 
   List<Completer<FeedItem>> completers = [];
+  Completer<FeedItem>? nextReadCompleter;
   int feedbackCallCount = 0;
   bool failNextGet = false;
 
@@ -1545,12 +1621,80 @@ class _OverlapFailureApi extends TalariaApi {
   }
 
   @override
+  Future<FeedItem> markFeedRead(int id) {
+    final c = nextReadCompleter;
+    if (c != null) {
+      nextReadCompleter = null;
+      return c.future;
+    }
+    return Future.value(FeedItem(id: id, title: '重叠失败测试', isRead: true));
+  }
+
+  @override
   Future<FeedItem> setFeedFeedback(int id, String? feedback) {
     feedbackCallCount++;
     if (completers.isNotEmpty) {
       return completers.removeAt(0).future;
     }
     return Future.value(FeedItem(id: id, title: '重叠失败测试', feedback: feedback));
+  }
+}
+
+class _SerializedServerRaceApi extends TalariaApi {
+  _SerializedServerRaceApi({String? initialFeedback})
+      : _serverFeedback = initialFeedback,
+        super(const AppConfig(serverUrl: 'http://serial-fb.test', token: 'tok-serial'));
+
+  String? _serverFeedback;
+  bool _serverIsRead = false;
+  int _tick = 0;
+  Completer<void>? holdFirstFeedbackGate;
+  final Completer<void> firstRequestEntered = Completer<void>();
+  final List<String?> arrivedFeedbackOrder = [];
+
+  String _nextTs() => '2026-12-28T18:00:0${++_tick}.000Z';
+
+  List<Map<String, dynamic>> mcpFeedbackSnapshot() => [
+        if (_serverFeedback != null) {'id': 1, 'feedback': _serverFeedback},
+      ];
+
+  @override
+  Future<FeedPage> getFeed({bool includeArchived = false}) async {
+    if (_serverFeedback == 'dislike') {
+      return const FeedPage(items: [], unreadCount: 0);
+    }
+    return FeedPage(
+      items: [
+        FeedItem(
+          id: 1,
+          title: '串行竞态动态',
+          isRead: _serverIsRead,
+          feedback: _serverFeedback,
+          updatedAt: '2026-12-28T18:00:0$_tick.000Z',
+        ),
+      ],
+      unreadCount: _serverIsRead ? 0 : 1,
+    );
+  }
+
+  @override
+  Future<FeedItem> setFeedFeedback(int id, String? feedback) async {
+    arrivedFeedbackOrder.add(feedback);
+    final gate = holdFirstFeedbackGate;
+    if (gate != null) {
+      holdFirstFeedbackGate = null;
+      if (!firstRequestEntered.isCompleted) firstRequestEntered.complete();
+      await gate.future;
+    }
+    _serverFeedback = feedback;
+    if (feedback == 'dislike') _serverIsRead = true;
+    return FeedItem(
+      id: id,
+      title: '串行竞态动态',
+      isRead: _serverIsRead,
+      feedback: _serverFeedback,
+      updatedAt: _nextTs(),
+    );
   }
 }
 
