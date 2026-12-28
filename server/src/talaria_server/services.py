@@ -399,6 +399,34 @@ class Services:
             return True
         return True
 
+    @staticmethod
+    def _window_entry_aligns(
+        prev_entry: dict[str, Any],
+        curr_entry: dict[str, Any],
+        known_id_map: dict[str, int],
+    ) -> bool:
+        if prev_entry.get("role") != curr_entry["role"]:
+            return False
+        if prev_entry.get("fp") != curr_entry["fp"]:
+            return False
+        prev_ts = prev_entry.get("created_at")
+        curr_ts = curr_entry.get("created_at")
+        if prev_ts and curr_ts and prev_ts != curr_ts:
+            return False
+        prev_id = prev_entry.get("explicit_id")
+        curr_id = curr_entry["explicit_id"]
+        if prev_id and curr_id:
+            return prev_id == curr_id
+        if prev_id and not curr_id:
+            return False
+        if not prev_id and curr_id:
+            # Allow in-place ID upgrade only if curr_id is not already bound to a different local message.
+            existing_mid = known_id_map.get(f"id:{curr_id}")
+            if existing_mid is not None and existing_mid != prev_entry.get("message_id"):
+                return False
+            return True
+        return True
+
     @classmethod
     def _compute_window_overlap(
         cls,
@@ -415,22 +443,45 @@ class Services:
             ):
                 continue
             # If any position in the overlap upgrades an ID-less entry to a brand-new explicit ID,
-            # require at least one non-upgraded anchor entry in the overlap so a full-window slide
-            # whose leading new message happens to share text with the previous trailing ID-less
-            # message is never misclassified as an in-place upgrade.
+            # require verifiable evidence so a same-text false overlap (e.g. [Z, A, B] -> [A(id), B, C])
+            # never permanently binds a new stable ID to an old message:
+            #   1) At least one strong ID anchor in the overlap (prev_id == curr_id), OR
+            #   2) Matching explicit timestamps on the upgraded entry, OR
+            #   3) Single-message in-place upgrade ([A] -> [A(id)]) with no window slide.
             has_upgrade = any(
                 not prev_window[offset + i].get("explicit_id") and curr_entries[i]["explicit_id"]
                 for i in range(overlap)
             )
             if has_upgrade:
-                has_anchor = any(
-                    not (not prev_window[offset + i].get("explicit_id") and curr_entries[i]["explicit_id"])
+                has_strong_id_anchor = any(
+                    bool(prev_window[offset + i].get("explicit_id"))
+                    and prev_window[offset + i].get("explicit_id") == curr_entries[i]["explicit_id"]
                     for i in range(overlap)
                 )
-                if not has_anchor:
+                has_timestamp_match = all(
+                    (
+                        bool(prev_window[offset + i].get("created_at"))
+                        and prev_window[offset + i].get("created_at") == curr_entries[i].get("created_at")
+                    )
+                    for i in range(overlap)
+                    if not prev_window[offset + i].get("explicit_id") and curr_entries[i]["explicit_id"]
+                )
+                is_single_entry_inplace = (
+                    len(prev_window) == 1 and len(curr_entries) == 1 and overlap == 1
+                )
+                if not (has_strong_id_anchor or has_timestamp_match or is_single_entry_inplace):
                     continue
             return overlap
         return 0
+
+    @staticmethod
+    def _has_talaria_wrapper(text: str) -> bool:
+        t = text.strip()
+        return (
+            t.startswith("[引用的上下文:")
+            or t.startswith("[系统主动推送，非用户发言")
+            or ("--- 附件 " in t and "--- 附件结束 ---" in t)
+        )
 
     @classmethod
     def _is_stale_prefix_snapshot(
@@ -461,80 +512,100 @@ class Services:
             segment = await self.repo.get_or_create_active_segment()
             conversation_id = f"talaria-{segment['external_id']}"
 
-            try:
-                sessions = await self.hermes.list_sessions(limit=100)
-            except Exception:
-                return 0
-
-            # Always verify session ownership against the live session list; if unavailable or reassigned, skip.
-            matched_session_id = self._match_hermes_session_id(sessions, conversation_id)
-            if not matched_session_id:
-                return 0
-
-            cached = await self.repo.db.fetchone(
-                "SELECT hermes_session_id FROM hermes_sync_entries WHERE segment_id = ? LIMIT 1",
-                (segment["id"],),
-            )
-            if cached and cached["hermes_session_id"] != matched_session_id:
-                return 0
-            session_id = matched_session_id
-
-            try:
-                remote_messages = await self.hermes.get_session_messages(session_id)
-            except Exception:
-                return 0
-            if not remote_messages:
-                return 0
-
-            # Normalize valid remote entries first so window overlap alignment operates cleanly.
-            curr_entries: list[dict[str, Any]] = []
-            for item in remote_messages:
-                msg_convs = self._explicit_conversations(item)
-                if msg_convs and msg_convs != {conversation_id}:
-                    continue
-                role = str(item.get("role") or "").strip().lower()
-                if role not in ("user", "assistant"):
-                    continue
-                text = self._extract_remote_text(item.get("content"))
-                if not text:
-                    continue
-                raw_id = item.get("id") or item.get("message_id")
-                explicit_id = str(raw_id).strip() if raw_id not in (None, "") else None
-                raw_resp_id = item.get("response_id")
-                response_id = str(raw_resp_id).strip() if raw_resp_id not in (None, "") else None
-                curr_entries.append(
-                    {
-                        "role": role,
-                        "text": text,
-                        "fp": self._content_fingerprint(role, text),
-                        "explicit_id": explicit_id,
-                        "response_id": response_id,
-                    }
-                )
-            if not curr_entries:
-                return 0
-
-            # Reconcile and persist atomically inside a single transaction with optimistic version
-            # check so concurrent services/connections cannot overwrite a newer window snapshot.
+            # Retry full fetch + atomic commit when a concurrent sync advances `version`
+            # between pre-fetch version capture and commit, preventing stale HTTP responses
+            # (including equal-length sliding windows) from overwriting newer state.
             for _attempt in range(3):
+                try:
+                    sessions = await self.hermes.list_sessions(limit=100)
+                except Exception:
+                    return 0
+
+                # Always verify session ownership against the live session list; if unavailable or reassigned, skip.
+                matched_session_id = self._match_hermes_session_id(sessions, conversation_id)
+                if not matched_session_id:
+                    return 0
+
+                cached = await self.repo.db.fetchone(
+                    "SELECT hermes_session_id FROM hermes_sync_entries WHERE segment_id = ? LIMIT 1",
+                    (segment["id"],),
+                )
+                if cached and cached["hermes_session_id"] != matched_session_id:
+                    return 0
+                session_id = matched_session_id
+
+                # Capture state version BEFORE fetching remote messages so any concurrent commit
+                # during the HTTP round-trip invalidates this response and forces a fresh fetch.
+                pre_now = utc_now()
+                async with self.repo.db.transaction() as conn:
+                    await conn.execute(
+                        "INSERT OR IGNORE INTO hermes_sync_state"
+                        "(segment_id, hermes_session_id, last_window_json, next_seq, version, updated_at) "
+                        "VALUES (?, ?, '[]', 1, 0, ?)",
+                        (segment["id"], session_id, pre_now),
+                    )
+                    async with conn.execute(
+                        "SELECT version FROM hermes_sync_state "
+                        "WHERE segment_id = ? AND hermes_session_id = ?",
+                        (segment["id"], session_id),
+                    ) as cur:
+                        pre_row = await cur.fetchone()
+                    pre_fetch_version = int(pre_row["version"])
+
+                try:
+                    remote_messages = await self.hermes.get_session_messages(session_id)
+                except Exception:
+                    return 0
+                if not remote_messages:
+                    return 0
+
+                # Normalize valid remote entries first so window overlap alignment operates cleanly.
+                curr_entries: list[dict[str, Any]] = []
+                for item in remote_messages:
+                    msg_convs = self._explicit_conversations(item)
+                    if msg_convs and msg_convs != {conversation_id}:
+                        continue
+                    role = str(item.get("role") or "").strip().lower()
+                    if role not in ("user", "assistant"):
+                        continue
+                    text = self._extract_remote_text(item.get("content"))
+                    if not text:
+                        continue
+                    raw_id = item.get("id") or item.get("message_id")
+                    explicit_id = str(raw_id).strip() if raw_id not in (None, "") else None
+                    raw_resp_id = item.get("response_id")
+                    response_id = str(raw_resp_id).strip() if raw_resp_id not in (None, "") else None
+                    raw_idem = item.get("idempotency_key")
+                    idempotency_key = str(raw_idem).strip() if raw_idem not in (None, "") else None
+                    raw_ts = item.get("created_at") or item.get("timestamp")
+                    created_at = str(raw_ts).strip() if raw_ts not in (None, "") else None
+                    curr_entries.append(
+                        {
+                            "role": role,
+                            "text": text,
+                            "fp": self._content_fingerprint(role, text),
+                            "explicit_id": explicit_id,
+                            "response_id": response_id,
+                            "idempotency_key": idempotency_key,
+                            "created_at": created_at,
+                        }
+                    )
+                if not curr_entries:
+                    return 0
+
                 emitted_messages: list[dict[str, Any]] = []
                 now = utc_now()
                 try:
                     async with self.repo.db.transaction() as conn:
-                        # Ensure state row exists so we can CAS on its version atomically.
-                        await conn.execute(
-                            "INSERT OR IGNORE INTO hermes_sync_state"
-                            "(segment_id, hermes_session_id, last_window_json, next_seq, version, updated_at) "
-                            "VALUES (?, ?, '[]', 1, 0, ?)",
-                            (segment["id"], session_id, now),
-                        )
                         async with conn.execute(
                             "SELECT last_window_json, next_seq, version FROM hermes_sync_state "
                             "WHERE segment_id = ? AND hermes_session_id = ?",
                             (segment["id"], session_id),
                         ) as cur:
                             state_row = await cur.fetchone()
-                        expected_version = int(state_row["version"])
+                        current_version = int(state_row["version"])
+                        if current_version != pre_fetch_version:
+                            raise _SyncVersionConflict()
                         prev_window: list[dict[str, Any]] = []
                         try:
                             loaded = json.loads(state_row["last_window_json"] or "[]")
@@ -599,7 +670,7 @@ class Services:
                         new_window: list[dict[str, Any]] = []
                         prev_matched_user_turn_id: int | None = None
 
-                        # 1. Process overlapped prefix (handles in-place ID upgrade without duplication).
+                        # 1. Process overlapped prefix (handles verified in-place ID upgrade without duplication).
                         for i in range(overlap):
                             prev_entry = prev_window[overlap_offset + i]
                             curr = curr_entries[i]
@@ -627,17 +698,21 @@ class Services:
                                     "role": curr["role"],
                                     "fp": curr["fp"],
                                     "explicit_id": curr_id or prev_id,
+                                    "created_at": curr["created_at"] or prev_entry.get("created_at"),
                                     "message_id": mid,
                                 }
                             )
 
                         # 2. Process new entries after the overlapped prefix.
-                        for curr in curr_entries[overlap:]:
+                        tail_entries = curr_entries[overlap:]
+                        for idx, curr in enumerate(tail_entries):
                             role = curr["role"]
                             text = curr["text"]
                             fp = curr["fp"]
                             explicit_id = curr["explicit_id"]
                             response_id = curr["response_id"]
+                            idempotency_key = curr["idempotency_key"]
+                            next_entry = tail_entries[idx + 1] if idx + 1 < len(tail_entries) else None
 
                             if explicit_id:
                                 remote_key = f"id:{explicit_id}"
@@ -653,6 +728,7 @@ class Services:
                                             "role": role,
                                             "fp": fp,
                                             "explicit_id": explicit_id,
+                                            "created_at": curr["created_at"],
                                             "message_id": existing_mid,
                                         }
                                     )
@@ -661,11 +737,12 @@ class Services:
                                 remote_key = f"seq:{next_seq}:{fp}"
                                 next_seq += 1
 
-                            # Match Talaria-originated local echo with strong identity evidence:
-                            # - User messages match Talaria turn user messages by content/wrapper.
-                            # - Assistant replies require EITHER exact upstream response_id match
-                            #   OR immediate adjacency to the paired turn's user message (preventing
-                            #   an independent same-text Hermes assistant message from swallowing a turn).
+                            # Match Talaria-originated local echo only with verifiable upstream identity:
+                            # - Assistant: exact `response_id` (or `id == response_id`), OR paired with a
+                            #   verifiably matched user turn when the local turn lacks a response_id.
+                            # - User: exact `idempotency_key`, OR Talaria-injected wrapper (quote/proactive/attachment),
+                            #   OR immediately followed by the paired assistant reply whose `response_id` matches
+                            #   the local turn's `response_id` (or local turn has no response_id).
                             matched_idx = None
                             if role == "assistant":
                                 if response_id or explicit_id:
@@ -697,15 +774,41 @@ class Services:
                                         None,
                                     )
                             else:
-                                matched_idx = next(
-                                    (
-                                        i
-                                        for i, loc in enumerate(unmatched_local)
-                                        if loc["role"] == "user"
-                                        and self._content_matches_local("user", text, loc["content_md"])
-                                    ),
-                                    None,
-                                )
+                                # 1) Exact idempotency_key match.
+                                if idempotency_key:
+                                    matched_idx = next(
+                                        (
+                                            i
+                                            for i, loc in enumerate(unmatched_local)
+                                            if loc["role"] == "user"
+                                            and loc["turn_id"] is not None
+                                            and idempotency_key == f"{conversation_id}-{loc['turn_id']}"
+                                        ),
+                                        None,
+                                    )
+                                # 2) Talaria wrapper or paired assistant response_id verification.
+                                if matched_idx is None:
+                                    has_wrapper = self._has_talaria_wrapper(text)
+                                    next_rid = (
+                                        (next_entry["response_id"] or next_entry["explicit_id"])
+                                        if next_entry and next_entry["role"] == "assistant"
+                                        else None
+                                    )
+                                    matched_idx = next(
+                                        (
+                                            i
+                                            for i, loc in enumerate(unmatched_local)
+                                            if loc["role"] == "user"
+                                            and self._content_matches_local("user", text, loc["content_md"])
+                                            and (
+                                                has_wrapper
+                                                or not explicit_id
+                                                or not loc["response_id"]
+                                                or (next_rid is not None and next_rid == loc["response_id"])
+                                            )
+                                        ),
+                                        None,
+                                    )
 
                             if matched_idx is not None:
                                 local_msg = unmatched_local.pop(matched_idx)
@@ -725,6 +828,7 @@ class Services:
                                         "role": role,
                                         "fp": fp,
                                         "explicit_id": explicit_id,
+                                        "created_at": curr["created_at"],
                                         "message_id": local_msg["id"],
                                     }
                                 )
@@ -744,6 +848,7 @@ class Services:
                                         "role": role,
                                         "fp": fp,
                                         "explicit_id": explicit_id,
+                                        "created_at": curr["created_at"],
                                         "message_id": known_id_map.get(remote_key),
                                     }
                                 )
@@ -766,13 +871,14 @@ class Services:
                                     "role": role,
                                     "fp": fp,
                                     "explicit_id": explicit_id,
+                                    "created_at": curr["created_at"],
                                     "message_id": new_msg["id"],
                                 }
                             )
                             emitted_messages.append(new_msg)
 
-                        # Atomic CAS update of sync window state; if another connection advanced
-                        # `version`, raise to roll back this attempt and reconcile against latest state.
+                        # Atomic CAS update against pre_fetch_version so any concurrent sync that
+                        # committed during HTTP fetch triggers a clean rollback and fresh re-fetch.
                         cur = await conn.execute(
                             "UPDATE hermes_sync_state "
                             "SET last_window_json = ?, next_seq = ?, version = version + 1, updated_at = ? "
@@ -783,7 +889,7 @@ class Services:
                                 now,
                                 segment["id"],
                                 session_id,
-                                expected_version,
+                                pre_fetch_version,
                             ),
                         )
                         if cur.rowcount == 0:

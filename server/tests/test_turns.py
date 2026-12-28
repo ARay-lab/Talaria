@@ -160,7 +160,7 @@ async def test_hermes_reverse_sync_imports_only_matching_session_without_duplica
 
     remote_messages = [
         {"id": "hm-1", "role": "user", "content": "来自 Talaria 的第一句"},
-        {"id": "hm-2", "role": "assistant", "content": "Talaria 回复第一句"},
+        {"id": "hm-2", "role": "assistant", "response_id": "r_s1", "content": "Talaria 回复第一句"},
         {"id": "hm-tool", "role": "tool", "content": "tool output should be ignored"},
         {"id": "hm-3", "role": "user", "content": "在 Hermes 侧继续追问"},
         {
@@ -539,29 +539,29 @@ async def test_hermes_sync_proactive_same_text_sliding_repeat_and_upgrade_vs_new
     msgs2 = (await client.get("/api/v1/messages", headers=auth_headers)).json()["messages"]
     assert [m["content_md"] for m in msgs2[2:]] == ["A", "B", "A"]
 
-    # 3. True in-place ID upgrade vs independent new ID with same text.
+    # 3. True in-place ID upgrade WITH strong ID anchor vs independent new ID with same text.
     remote["messages"] = [
+        {"id": "anchor-y", "role": "assistant", "content": "Y"},
         {"role": "user", "content": "X"},
-        {"role": "assistant", "content": "Y"},
     ]
     await client.get("/api/v1/messages", headers=auth_headers)
 
-    # Same position gains explicit ID -> true upgrade, 0 new rows.
+    # Same position gains explicit ID alongside strong ID anchor -> true upgrade, 0 new rows.
     remote["messages"] = [
+        {"id": "anchor-y", "role": "assistant", "content": "Y"},
         {"id": "x-1", "role": "user", "content": "X"},
-        {"role": "assistant", "content": "Y"},
     ]
     msgs_upgraded = (await client.get("/api/v1/messages", headers=auth_headers)).json()["messages"]
-    assert [m["content_md"] for m in msgs_upgraded[5:]] == ["X", "Y"]
+    assert [m["content_md"] for m in msgs_upgraded[5:]] == ["Y", "X"]
 
-    # Independent new ID with the same text "X" appended after Y -> MUST import as a new message.
+    # Independent new ID with the same text "X" appended after x-1 -> MUST import as a new message.
     remote["messages"] = [
+        {"id": "anchor-y", "role": "assistant", "content": "Y"},
         {"id": "x-1", "role": "user", "content": "X"},
-        {"role": "assistant", "content": "Y"},
         {"id": "x-2", "role": "user", "content": "X"},
     ]
     msgs_new_id = (await client.get("/api/v1/messages", headers=auth_headers)).json()["messages"]
-    assert [m["content_md"] for m in msgs_new_id[5:]] == ["X", "Y", "X"]
+    assert [m["content_md"] for m in msgs_new_id[5:]] == ["Y", "X", "X"]
 
 
 async def test_proactive_consumption_rolls_back_on_finish_error_and_stays_pending_on_stop(
@@ -669,40 +669,78 @@ async def test_hermes_sync_independent_same_text_assistant_and_full_window_slide
     r1 = await client.post("/api/v1/turns", headers=auth_headers, json={"text": "本地提问"})
     await collect(app, r1.json()["turn_id"])
 
-    # An isolated Hermes assistant message "收到" with a new ID and no response_id / paired user
-    # must be imported as an independent message rather than swallowing the unmapped local reply.
-    remote["messages"] = [{"id": "ext-ack-99", "role": "assistant", "content": "收到"}]
+    # An independent same-text Q&A pair with new stable IDs and NO response_id must NOT be
+    # swallowed by the unmapped local turn.
+    remote["messages"] = [
+        {"id": "ext-u-99", "role": "user", "content": "本地提问"},
+        {"id": "ext-ack-99", "role": "assistant", "content": "收到"},
+    ]
     msgs1 = (await client.get("/api/v1/messages", headers=auth_headers)).json()["messages"]
     assert [(m["source_type"], m["content_md"]) for m in msgs1] == [
         ("user", "本地提问"),
         ("agent", "收到"),
+        ("hermes", "本地提问"),
         ("hermes", "收到"),
     ]
 
-    # When the true Talaria turn pair appears later, it deduplicates cleanly.
+    # When the true Talaria turn pair (with verifiable upstream response_id) appears, it deduplicates cleanly.
     remote["messages"] = [
         {"id": "u-local-1", "role": "user", "content": "本地提问"},
-        {"id": "a-local-1", "role": "assistant", "content": "收到"},
+        {"id": "a-local-1", "role": "assistant", "response_id": "resp_local_1", "content": "收到"},
+        {"id": "ext-u-99", "role": "user", "content": "本地提问"},
         {"id": "ext-ack-99", "role": "assistant", "content": "收到"},
     ]
     msgs2 = (await client.get("/api/v1/messages", headers=auth_headers)).json()["messages"]
-    assert len(msgs2) == 3
+    assert len(msgs2) == 4
 
-    # 2. Full-window slide: previous tail is ID-less "A", new head is brand-new ID "a-new" with text "A"
-    # and no other overlapping anchor -> must NOT be treated as an upgrade; must import "a-new".
-    remote["messages"] = [{"role": "user", "content": "Z"}, {"role": "user", "content": "A"}]
+    # 2. False overlap on full-window slide: ID-less [Z, A, B] -> [A(id), B, C] has NO strong ID anchor,
+    # so new A(id) and B must NOT be swallowed.
+    remote["messages"] = [
+        {"role": "user", "content": "Z"},
+        {"role": "user", "content": "A"},
+        {"role": "assistant", "content": "B"},
+    ]
     await client.get("/api/v1/messages", headers=auth_headers)
-    remote["messages"] = [{"id": "a-new", "role": "user", "content": "A"}, {"role": "assistant", "content": "B"}]
+    remote["messages"] = [
+        {"id": "a-new", "role": "user", "content": "A"},
+        {"role": "assistant", "content": "B"},
+        {"role": "user", "content": "C"},
+    ]
     msgs3 = (await client.get("/api/v1/messages", headers=auth_headers)).json()["messages"]
-    assert [m["content_md"] for m in msgs3[3:]] == ["Z", "A", "A", "B"]
+    assert [m["content_md"] for m in msgs3[4:]] == ["Z", "A", "B", "A", "B", "C"]
 
-    # 3. True in-place upgrade WITH anchor: [a-new:A, ID-less:B] -> [a-new:A, id-b:B] -> 0 new rows.
+    # 3. True in-place upgrade WITH strong ID anchor: [a-new:A, ID-less:B, ID-less:C] -> [a-new:A, id-b:B, ID-less:C].
     remote["messages"] = [
         {"id": "a-new", "role": "user", "content": "A"},
         {"id": "id-b", "role": "assistant", "content": "B"},
+        {"role": "user", "content": "C"},
     ]
     msgs4 = (await client.get("/api/v1/messages", headers=auth_headers)).json()["messages"]
-    assert [m["content_md"] for m in msgs4[3:]] == ["Z", "A", "A", "B"]
+    assert [m["content_md"] for m in msgs4[4:]] == ["Z", "A", "B", "A", "B", "C"]
+
+
+async def test_hermes_sync_single_entry_window_true_upgrade(app, settings, client, auth_headers):
+    svc = app.state.services
+    segment = await svc.repo.get_or_create_active_segment()
+    conv_id = f"talaria-{segment['external_id']}"
+
+    remote = {"messages": [{"role": "user", "content": "SOLO"}]}
+
+    def handler(request):
+        if request.url.path == "/api/sessions":
+            return httpx.Response(200, json={"sessions": [{"id": "s_solo", "conversation": conv_id}]})
+        if request.url.path == "/api/sessions/s_solo/messages":
+            return httpx.Response(200, json={"messages": remote["messages"]})
+        return httpx.Response(404)
+
+    svc.hermes = HermesClient(settings, transport=httpx.MockTransport(handler))
+    msgs1 = (await client.get("/api/v1/messages", headers=auth_headers)).json()["messages"]
+    assert [m["content_md"] for m in msgs1] == ["SOLO"]
+
+    # Single-entry window [A] -> [A(id)] upgrades in-place without duplicating A.
+    remote["messages"] = [{"id": "solo-1", "role": "user", "content": "SOLO"}]
+    msgs2 = (await client.get("/api/v1/messages", headers=auth_headers)).json()["messages"]
+    assert [m["content_md"] for m in msgs2] == ["SOLO"]
 
 
 async def test_hermes_sync_concurrent_connections_do_not_regress_window_or_duplicate_c(
@@ -784,6 +822,78 @@ async def test_hermes_sync_concurrent_connections_do_not_regress_window_or_dupli
                 {"role": "user", "content": "C"},
             ]
         )
+        assert await svc1.sync_hermes_session() == 0
+        history = (await client.get("/api/v1/messages", headers=auth_headers)).json()["messages"]
+        assert [m["content_md"] for m in history] == ["A", "B", "C"]
+    finally:
+        await db2.close()
+
+
+async def test_hermes_sync_concurrent_equal_length_sliding_window_discards_stale_response(
+    app, settings, client, auth_headers
+):
+    from talaria_server.db import Database, Repository
+    from talaria_server.events import EventBus
+    from talaria_server.hermes import CommandService
+    from talaria_server.services import Services
+
+    svc1 = app.state.services
+    segment = await svc1.repo.get_or_create_active_segment()
+    conv_id = f"talaria-{segment['external_id']}"
+
+    db2 = Database(settings.database_path)
+    await db2.connect()
+    try:
+        repo2 = Repository(db2)
+        bus2 = EventBus()
+
+        window_ab = [{"role": "user", "content": "A"}, {"role": "assistant", "content": "B"}]
+        window_bc = [{"role": "assistant", "content": "B"}, {"role": "user", "content": "C"}]
+
+        class _SeqStubHermes:
+            def __init__(self, responses, gate_on_first=None, notify_first=None):
+                self._responses = list(responses)
+                self._gate = gate_on_first
+                self._notify = notify_first
+                self.calls = 0
+
+            async def list_sessions(self, limit=100):
+                return [{"id": "s1", "conversation": conv_id}]
+
+            async def get_session_messages(self, session_id):
+                self.calls += 1
+                if self.calls == 1:
+                    if self._notify is not None:
+                        self._notify.set()
+                    if self._gate is not None:
+                        await self._gate.wait()
+                idx = min(self.calls - 1, len(self._responses) - 1)
+                return list(self._responses[idx])
+
+            async def close(self):
+                pass
+
+        # Seed saved ID-less window [A, B].
+        svc1.hermes = _SeqStubHermes([window_ab])
+        assert await svc1.sync_hermes_session() == 2
+
+        # Conn 1 fetches stale equal-length [A, B], pauses while Conn 2 commits [B, C],
+        # then Conn 1 must detect version mismatch, discard stale [A, B], and re-fetch [B, C].
+        fetched_stale = asyncio.Event()
+        release_stale = asyncio.Event()
+        stub1 = _SeqStubHermes([window_ab, window_bc], gate_on_first=release_stale, notify_first=fetched_stale)
+        svc1.hermes = stub1
+        svc2 = Services(settings, repo2, bus2, _SeqStubHermes([window_bc]), CommandService(settings))
+
+        t_stale = asyncio.create_task(svc1.sync_hermes_session())
+        await fetched_stale.wait()
+        assert await svc2.sync_hermes_session() == 1
+        release_stale.set()
+        assert await t_stale == 0
+        assert stub1.calls == 2
+
+        # Subsequent pull of [B, C] must remain idempotent with only one C.
+        svc1.hermes = _SeqStubHermes([window_bc])
         assert await svc1.sync_hermes_session() == 0
         history = (await client.get("/api/v1/messages", headers=auth_headers)).json()["messages"]
         assert [m["content_md"] for m in history] == ["A", "B", "C"]
