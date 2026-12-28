@@ -33,7 +33,7 @@
 - **内置 MCP Server 与 Hermes Skill**：通过 Streamable HTTP MCP 暴露 `talaria_send_message` 与 `talaria_publish_feed`，让 Hermes 主动发消息或发布结构化动态卡片。
 
 ### 后续规划
-- **Phase 2**：目标追踪（Goals 对话式共建与定期回访）、双向灵感池（Ideas）、Jetpack Glance Android 桌面小部件、局域网/Tailscale/外网多地址自动切换。
+- **Phase 2**：动态（Feed）静默化与口味反馈回流、AI 可执行点子提案池（点击即执行、可见进度、自动过期代谢）、长期目标锚点与进展日志（仅进行中/已完成双状态、支持子目标、提醒与 Hermes cron 解耦）、Jetpack Glance Android 桌面小部件、局域网/Tailscale/外网多地址自动切换。
 - **Phase 3**：Spaces 双引擎专属小应用（OpenUI 声明式空间 + 沙盒 Web Mini-App 与 `window.talaria` 原生桥接，如 HomeLab 监控面板）、OpenUI v2 组件，以及桌面端与 iOS 适配。
 
 ## 系统架构
@@ -181,7 +181,7 @@ cd app/android
 ## 路线图
 
 - [x] **Phase 1**：单一时间线主对话、富文本/横滑表格/代码/附件、工具状态胶囊、OpenUI v1 原生卡片、本地指令与可选指令桥、Kotlin 前台 WSS 保活与原生通知、Android 系统分享、Feed 动态页 v1、Talaria MCP Server 与 Hermes Skill。
-- [ ] **Phase 2**：Goals 目标追踪、Ideas 双向点子池、Jetpack Glance Android 桌面小部件、多地址（局域网 / Tailscale / 外网）自动探测切换。
+- [ ] **Phase 2**：动态静默化与偏好回流、AI 可执行点子提案池（点击即执行与自动过期）、长期目标锚点与进展日志（解耦提醒调度）、Jetpack Glance Android 桌面小部件、多地址（局域网 / Tailscale / 外网）自动探测切换。
 - [ ] **Phase 3**：Spaces 双引擎专属小应用（OpenUI 空间 + 沙盒 Web Mini-App 与 `window.talaria` 桥接）、OpenUI v2 组件、桌面端与 iOS 适配。
 
 ## 致谢

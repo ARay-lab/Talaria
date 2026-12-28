@@ -1,7 +1,7 @@
 # Talaria — 独立 Hermes Agent 个人助手客户端设计文档
 
 > **项目代号**：Talaria（赫尔墨斯的飞鞋）  
-> **文档状态**：初版定稿（供架构评审与分阶段开发参考）  
+> **文档状态**：v1.1 修订（已重梳动态 / 点子 / 目标 / 空间的产品边界）  
 > **目标平台**：Android 优先（原生流畅 + 桌面小部件），架构天然支持未来扩展至 Windows / macOS / Linux / iOS  
 > **部署环境**：自托管 HomeLab（优先适配宿主机直接安装的 Hermes Agent，同时兼容 Docker 通用部署）
 
@@ -98,14 +98,15 @@ Talaria **不硬编码阉割指令集**，而是采用 **“动态指令发现 +
 
 | MCP 工具名 | 作用 | 触发效果 |
 | :--- | :--- | :--- |
-| `talaria_send_message` | 主动发送一条消息到主对话流 | 写入主对话 + 可选强/普通系统通知，支持附带 OpenUI 交互卡片 |
-| `talaria_publish_feed` | 发布一条结构化动态卡片到 Feed | 写入 Feed 列表 + 未读计数 + 可选通知（静默/普通/重要） |
-| `talaria_list_goals` / `talaria_upsert_goal` | 读取、创建或更新目标及里程碑进度 | 同步更新 Goals 页面与桌面目标小部件 |
-| `talaria_list_ideas` / `talaria_propose_idea` | 读取用户灵感，或结合 Hindsight 主动提出新点子 | 写入 Ideas 列表（标注来源与可执行建议） |
-| `talaria_manage_space` | 创建、更新或发布一个 Space（OpenUI 声明或 Web Mini-App 包） | 侧边栏动态新增/更新专属空间，无需重装 App |
-| `talaria_space_kv_get` / `talaria_space_kv_set` | 读写指定 Space 的持久化结构化数据 | 驱动 HomeLab 监控面板、打卡器等空间实时更新 |
+| `talaria_send_message` | 主动发送一条消息到主对话流（负责所有需要即时触达的强提醒、紧急告警、到点约定提醒与长任务完成汇报） | 写入主对话 + 按需普通/强系统通知，支持附带 OpenUI 交互卡片 |
+| `talaria_publish_feed` | 发布一条异步产出动态卡片到 Feed（定时简报、结合兴趣/聊天/目标撰写的短文、非紧急巡检汇总） | 写入 Feed 列表 + 未读计数，**默认静默不弹通知** |
+| `talaria_list_feed_feedback` | 读取用户近期对动态的「喜欢 / 不感兴趣」反馈 | 帮助 Hermes 持续校准动态选题、写作口味与简报粒度 |
+| `talaria_list_goals` / `talaria_upsert_goal` / `talaria_append_goal_log` | 读取或维护长期目标与子目标，追加时间线进展日志 | 同步更新 Goals 页面与桌面目标小部件，同时作为动态与点子的显性上下文（**不内置提醒调度**） |
+| `talaria_list_ideas` / `talaria_propose_idea` / `talaria_update_idea` | 读取待选/已划掉提案、结合记忆与目标提出可执行点子，或回写执行结果 | 写入 Ideas 提案池（带可执行意图与过期时间）；用户点击后触发 Hermes 执行并展示进度 |
+| `talaria_manage_space` | 创建、更新或发布一个 Space（OpenUI 声明或 Web Mini-App 包） | 侧边栏动态新增/更新专属空间，承接监控面板、打卡器、收件箱等具体工具需求 |
+| `talaria_space_kv_get` / `talaria_space_kv_set` | 读写指定 Space 的持久化结构化数据 | 驱动 HomeLab 监控面板、打卡器、收件箱等空间实时更新 |
 
-> **可选增强**：如希望保留现有 Hermes `cron` 任务而不修改其提示词，可在 `~/.hermes/plugins/` 中放置一个极薄的 `talaria` Gateway Platform Adapter，将原有 `cron` 的投递输出自动转交 `Talaria Server` 的 Feed 或主动消息接口。
+> **可选增强**：如希望保留现有 Hermes `cron` 任务而不修改其提示词，可在 `~/.hermes/plugins/` 中放置一个极薄的 `talaria` Gateway Platform Adapter，将静默类简报转交 `Talaria Server` 的 Feed 接口，将需要即时触达的提醒/告警转交 `talaria_send_message`。
 
 ---
 
@@ -122,11 +123,11 @@ Talaria **不硬编码阉割指令集**，而是采用 **“动态指令发现 +
   - **侧边栏（Drawer / 跨端响应式左侧栏）**：
     - 手机端为流畅滑出抽屉；未来平板与桌面端自动常驻为左侧栏。
     - 导航顺序：
-      1. **对话（Chat）** — 默认主视图
-      2. **动态（Feed）** — 显示未读数
-      3. **点子（Ideas）** — 显示新提案数
-      4. **目标（Goals）** — 显示追踪中数量
-      5. **我的空间（Spaces）** — 直接列出常用专属空间快捷入口 + `+ 新建空间`
+      1. **对话（Chat）** — 默认主视图（实时交流 + 强触达通道）
+      2. **动态（Feed）** — 静默异步产出流，显示未读数
+      3. **点子（Ideas）** — AI 可执行提案池，显示待选提案数
+      4. **目标（Goals）** — 长期锚点与进展日志，显示进行中数量
+      5. **我的空间（Spaces）** — 直接列出常用专属空间快捷入口（含收件箱等）+ `+ 新建空间`
       6. 底部：连接状态（局域网 / Tailscale / 外网）与系统设置
 
 ### 4.2 主对话（Chat）与 OpenUI 流式交互卡片
@@ -149,23 +150,36 @@ Talaria **不硬编码阉割指令集**，而是采用 **“动态指令发现 +
   - 单张 / 多张图片与截图
   - 任意文件（PDF、文档、日志、音视频等）
 - **不打断当前阅读的轻量弹窗体验**：
-  - 在任意 App 点击“分享 → Talaria”后，弹出简洁的半屏底部面板（展示分享内容预览 + 可选一句话附言输入框），提供三个一键去向：
-    1. **发给助手（Chat）**：立即送入主对话流（支持勾选“后台发送并留在原 App”或“发送并打开对话”）。
-    2. **存为点子（Ideas）**：直接沉淀进灵感池，后台通知 Hermes 归类并补充关联思考。
-    3. **存入空间（Spaces）**：直接归档到某个指定 Space（如“稍后阅读”、“购物对比”）。
+  - 在任意 App 点击“分享 → Talaria”后，弹出简洁的半屏底部面板（展示分享内容预览 + 可选一句话附言输入框），收敛为两个职责清晰的去向（**不混入 AI 产出的动态，也不塞进 AI 提案的点子池**）：
+    1. **发给助手（Chat）**：立即送入主对话流（支持后台发送并留在原 App，或发送并打开对话），由 Hermes 直接阅读、总结或按指示归档到外部笔记/知识库。
+    2. **存入空间（Spaces）**：直接归档到默认「收件箱」或指定 Space（如“稍后阅读”、“购物对比”）。
 
-### 4.4 动态（Feed）、目标（Goals）、点子（Ideas）
-- **Feed（动态聚合）**：
-  - 承接定时任务产出、每日简报、监控变化、Agent 主动发现与建议，与主对话里的短提醒自然分工。
-  - 顶部提供快捷定制输入条（如“想让助手多关注哪些动态…”），点击后直接带入主对话让 Hermes 配置对应监控/定时规则。
-  - 卡片同时支持富文本与 OpenUI 声明式卡片；支持已读、收藏、归档，以及一键 **“和助手聊聊”**（切回主 Chat 并在输入框上方挂起该动态的引用条）。
-- **Goals（目标推进）**：
-  - 上方展示“正在追踪”的活跃目标（状态、进度条、最近进展、下次检查时间）；下方提供分类快捷入口（健康、效率、财务、事业、兴趣、自定义）。
-  - 创建目标采用**对话式共建**：点 `+` 切回主 Chat 并注入引导上下文，与 Hermes 聊清预期后，由 Hermes 调用 MCP 自动落地为结构化目标并安排周期回顾。
-- **Ideas（双向灵感池）**：
-  - **助手提案**：Hermes 定期结合 Hindsight 长期记忆提出有价值的行动建议（带配图/图标、标题、可执行描述、提出原因）。
-  - **我的灵感**：用户随手记录或通过系统分享/桌面小部件写入的碎片想法。
-  - 每条点子支持一键：**开始聊 / 转为目标 / 建一个空间 / 归档**。
+### 4.4 五大模块边界：动态（Feed）、点子（Ideas）、目标（Goals）与空间（Spaces）
+
+为了避免 Talaria 沦为“监控箱 + 备忘录 + OKR 软件”的拼装，五大模块严格按 **「是否打扰用户」×「谁来主导」** 切分职责——每个模块只做普通效率工具无法替代、必须依赖 Agent 与长期记忆完成的事：
+
+| 模块 | 一句话定位 | 谁主导 | 通知策略 | 边界约束 |
+| :--- | :--- | :--- | :--- | :--- |
+| **主对话（Chat）** | 实时沟通 + **强触达通道** | 双向 | 按需提醒 / 紧急强提醒 | 正常聊天、紧急告警、到点约定提醒、长任务完成汇报 |
+| **动态（Feed）** | **安静的异步产出流** | AI → 人 | **默认绝对静默** | 定时简报、个性化短文、非紧急巡检汇总；**不放**紧急告警和用户分享 |
+| **点子（Ideas）** | **一键开干的 AI 提案池** | AI → 人 | 静默 | AI 提议“可以帮你做”的可交付事项（点下真执行）；**不做**用户备忘录 |
+| **目标（Goals）** | **长期锚点 + 陪伴日志** | 人定方向，AI 陪跑 | 无独立通知 | 长期方向、子目标、进展日志；**不内置**定时提醒调度器 |
+| **空间（Spaces）** | **具体工具与数据容器** | AI 生成，人使用 | 无 | 监控面板、打卡器、稍后阅读收件箱、对比清单等重工具 |
+
+- **Feed（动态 · 静默异步产出流）**：
+  - **内容定位**：承接 Hermes 异步产出的慢阅读内容——包括每日/周期简报、结合网上信息 + 个人兴趣 + 近期对话 + 活跃目标为你撰写的短文、以及非紧急巡检汇总。所有**需要立刻打扰用户的告警与提醒统一走主对话 `talaria_send_message`**，用户自己通过系统分享保存的链接走「空间/收件箱」或「发给助手」，不污染动态流。
+  - **绝对静默**：新内容安安静静出现在动态页，**默认不弹系统通知**，仅在导航处呈现轻量未读数。
+  - **阅读与口味回流**：卡片在列表中优先呈现标题、摘要与轻量 OpenUI 卡片，长文点击进入详情页阅读；每条支持 **「喜欢」「不感兴趣（删除）」「和助手聊聊」**（切回主 Chat 挂起引用条）。其中「喜欢 / 不感兴趣」会持久化并回传给 Hermes / Hindsight，持续调优后续内容口味。
+  - **自然语言调方向**：顶部保留快捷输入条（如“调整动态方向，例如：多写健康美食、早报精简到 5 条…”），带入主对话让 Hermes 调整内容偏好与简报风格。
+- **Ideas（点子 · AI 单向可执行提案池）**：
+  - **单向提议，不做备忘录**：纯粹由 Hermes 结合 Hindsight 记忆、近期对话与活跃目标主动提出“**可以帮你做完的事情**”（例如“做一个晚餐记录 Space”、“把上周聊的几个方案整理成对比表”、“规划一次周末出游”）。用户自己的随手记与碎片链接交给专门笔记工具、主对话或空间收件箱，不混入点子池。
+  - **点下去就真的开始做**：每张点子卡片绑定明确的执行意图（`action_prompt`）。用户点「去做吧」后，直接提交给 Hermes 后台执行，并在卡片上实时呈现执行进度（运行中 / 已完成），完成后可一键直达对话交付结果或新创建的 Space。
+  - **自动代谢、零积压负担**：不喜欢的卡片支持**长按划掉（Dismiss）**并记录负反馈供 Hermes 学习；卡片自带过期时间（`expires_at`，如默认 7 天），过期未采纳自动清理，不变成压迫感十足的任务清单。用户也可以随时在主对话里说“给我想几个点子”即时触发生成。
+- **Goals（目标 · 长期锚点与陪伴日志）**：
+  - **极简反焦虑状态**：目标承载想长期推进的事（如「控制体重」「长期写作」），**仅保留「进行中（active）」和「已完成（completed）」两种状态**。想休息或暂缓时无需删除，也不设“暂停/失败/逾期”状态，只需暂停对应的外部提醒或在目标里记一笔“这周先歇歇”。
+  - **进展日志 + 子目标拆分（弱化硬性进度条）**：核心是按时间线沉淀的**进展日志（Goal Logs）**（比如哪天晚餐吃了什么、有没有散步、阶段复盘）以及**大目标拆成小目标（子目标）**；数值进度条设为可选项，仅适合量化目标时使用。
+  - **创建与联动**：点 `+` 切回主 Chat 进行对话式共建，聊清方向后由 Hermes 调用 MCP 落库。目标不仅给人看，更作为 **Hermes 的显性长期上下文**——自动影响动态选题与点子提案。
+  - **彻底解耦自动调度**：**目标本身不会自动干活、不内置定时调度器**。定时提醒与周期复盘完全由用户与 Hermes 另行约定的 `cron` 任务或外部待办提醒工具负责，避免目标字段与真实调度状态脱节。
 
 ### 4.5 空间（Spaces）—— 个人专属迷你应用引擎
 为了真正实现“每个人按自身需求定制专属小应用（如 HomeLab 监控面板、健身打卡、购物对比、项目管理）”，Spaces 采用 **双引擎托管架构**：
@@ -192,9 +206,9 @@ Talaria **不硬编码阉割指令集**，而是采用 **“动态指令发现 +
    - 纯原生轻量进程维持 WSS 长连接，支持心跳保活（30~60s）、网络变化监听（Wi-Fi/5G 切换自动重连）与指数退避重连。
    - 收到服务端推送事件后，Kotlin 层直接落盘本地 SQLite、弹出 **Android 原生 Notification**，并触发桌面小部件刷新。
    - 通知渠道分级：
-     - `urgent_alerts`：重要提醒（响铃 + 震动 + 悬浮横幅）
-     - `proactive_chat`：助手主动消息（标准提醒 + 支持通知栏快捷操作）
-     - `feed_updates`：动态简报（静默或轻提示，不打扰）
+     - `urgent_alerts`：紧急告警与强提醒（主对话 `talaria_send_message`，响铃 + 震动 + 悬浮横幅）
+     - `proactive_chat`：助手主动消息与约定提醒（主对话 `talaria_send_message`，标准提醒 + 支持通知栏快捷操作）
+     - `feed_updates`：动态异步产出（**默认静默不弹窗**，仅更新未读计数；渠道保留作用户显式开启时可选）
      - `connection_service`：保活常驻通道（最低优先级，用户可在系统设置中完全静默隐藏）
 2. **可靠兜底通道（事件序列号 + WorkManager）**：
    - 服务端所有下发事件均带单调递增 `event_id`；客户端重连或通过 `WorkManager` 周期唤醒时携带 `last_event_id` 拉取增量，确保断网、进地铁或偶发杀后台后**零漏报**。
@@ -206,9 +220,9 @@ Talaria **不硬编码阉割指令集**，而是采用 **“动态指令发现 +
 
 ### 5.3 Android 桌面小部件（Jetpack Glance）
 由原生 Kotlin 后台服务实时驱动更新，规划三款高价值小部件：
-1. **快捷开口 / 速记小部件**：桌面一键直达主对话输入框，或 3 秒快速记录一条 Idea。
-2. **最新动态 / 助手状态小部件**：展示最新一条未读提醒或 Feed 摘要，以及当前后台任务状态。
-3. **今日目标小部件**：展示置顶的 1~3 个核心 Goals 进度与快捷打卡入口。
+1. **快捷开口小部件**：桌面一键直达主对话输入框，快速发消息或丢一段想法给 Hermes 处理。
+2. **最新动态 / 助手状态小部件**：展示最新一条动态摘要或助手当前后台任务状态（如正在执行的点子/长任务进度）。
+3. **长期目标小部件**：展示置顶的 1~3 个进行中目标与最近一条进展，支持一键补记进展日志。
 
 ---
 
@@ -218,9 +232,10 @@ Talaria **不硬编码阉割指令集**，而是采用 **“动态指令发现 +
 - `messages`：主对话连续时间线（`id`, `segment_id`, `role`, `content_md`, `openui_dsl`, `tool_trace_json`, `quote_ref_json`, `source_type` [user/agent/proactive/system/share], `created_at`）
 - `context_segments`：上下文段落记录（对应 `/new` 与 `/compact` 产生的 Hermes session 映射与视觉分割线）
 - `attachments`：图片与文件元信息及本地存储路径（含缩略图）
-- `feed_items`：动态流卡片（`id`, `title`, `summary`, `content_md`, `openui_dsl`, `media_json`, `source_tag`, `priority`, `is_read`, `is_starred`, `is_archived`, `created_at`）
-- `goals`：目标主表（`id`, `category`, `title`, `description`, `status`, `progress`, `milestones_json`, `check_in_rule`, `updated_at`）
-- `ideas`：灵感池（`id`, `origin` [user/agent], `title`, `pitch`, `reason`, `status`, `converted_ref`, `created_at`）
+- `feed_items`：静默异步动态流（`id`, `title`, `summary`, `content_md`, `openui_dsl`, `media_json`, `source_tag`, `priority`, `is_read`, `feedback` [`like`/`dislike`/null], `is_archived`, `created_at`, `updated_at`）
+- `goals`：长期目标主表（`id`, `parent_id` [支持大目标拆子目标], `category`, `title`, `description`, `status` [`active`/`completed`], `progress` [可空，仅量化型目标使用], `created_at`, `updated_at`；**不内置调度字段**）
+- `goal_logs`：目标时间线进展日志（`id`, `goal_id`, `content_md`, `author` [`user`/`agent`], `created_at`）
+- `ideas`：AI 单向可执行提案池（`id`, `title`, `pitch`, `reason`, `action_prompt`, `status` [`proposed`/`running`/`done`/`dismissed`/`expired`], `turn_id` [关联执行中的后台回合], `result_ref` [产出消息或 Space 引用], `expires_at`, `created_at`, `updated_at`）
 - `spaces` & `space_kv`：空间元数据（`type` [openui/webapp/external], `bundle_path`, `icon`, `pinned`, `order`）及各空间隔离的 KV/JSON 数据存储
 - `events`：全局有序事件日志（`event_id`, `type`, `payload_json`, `created_at`），支撑 WSS 推送与断线游标补拉
 
@@ -230,10 +245,10 @@ Talaria **不硬编码阉割指令集**，而是采用 **“动态指令发现 +
   - 会话与消息：`GET /messages`、`POST /messages`（SSE 流式回复）、`POST /messages/stop`、`GET /commands`、`POST /commands/exec`
   - 卡片交互：`POST /interactions`（回传 OpenUI 交互卡片按钮/表单动作）
   - 媒体与分享：`POST /attachments`、`POST /share`
-  - 业务模块：`/feed`、`/goals`、`/ideas`、`/spaces`、`/spaces/{id}/kv`、`/spaces/{id}/actions`
+  - 业务模块：`/feed`（含偏好反馈 `/feed/{id}/feedback`）、`/goals`（含进展日志 `/goals/{id}/logs`）、`/ideas`（含一键执行 `/ideas/{id}/execute` 与划掉 `/ideas/{id}/dismiss`）、`/spaces`、`/spaces/{id}/kv`、`/spaces/{id}/actions`
   - 同步与配置：`GET /events?since={event_id}`、`GET /profile`（助手名称、头像、服务健康状态）
 - **WebSocket（`/api/v1/ws?since={event_id}`）**：
-  - 统一事件信封：`{ "event_id": 1024, "type": "chat.proactive | feed.created | goal.updated | idea.created | space.updated | task.status", "notify": { "level": "...", "title": "...", "body": "..." }, "payload": { ... } }`
+  - 统一事件信封：`{ "event_id": 1024, "type": "chat.proactive | feed.created | goal.updated | idea.created | idea.updated | space.updated | task.status", "notify": { "level": "...", "title": "...", "body": "..." }, "payload": { ... } }`
 
 ---
 
@@ -284,10 +299,11 @@ Talaria/
   - **Android 系统分享接收（Share Sheet）**：一键把链接、文字、图片、文件发给 Hermes。
   - **Feed 动态页 v1**：展示定时任务与主动信息流，支持一键引用到主对话。
 
-### Phase 2：个人助手进化（目标、灵感与桌面生态）
-- **Goals 模块**：活跃目标追踪、分类对话共建、里程碑与 Hermes 主动定期回访提醒。
-- **Ideas 模块**：双向灵感池（用户速记/系统分享 + Hermes 结合 Hindsight 主动提案），支持一键转化。
-- **Android 桌面小部件（Jetpack Glance）**：快捷开口/速记、最新动态、今日目标三款小部件。
+### Phase 2：个人助手进化（静默动态闭环、可执行点子、长期目标与桌面生态）
+- **Feed 动态流收敛**：彻底静默不弹通知、移除系统分享混入、补齐「喜欢 / 不感兴趣」口味反馈回流给 Hermes/Hindsight，以及列表摘要 + 详情阅读体验。
+- **Ideas 可执行提案池**：纯 AI 提案（结合记忆、对话与活跃目标）、点下直接触发 Hermes 后台执行并展示进度、长按划掉负反馈与到期自动过期代谢。
+- **Goals 长期锚点与陪伴日志**：仅「进行中 / 已完成」双状态、时间线进展日志、子目标拆分与对话式共建，提醒调度完全解耦交由 Hermes `cron` 或外部工具，同时向动态与点子提供显性长期上下文。
+- **Android 桌面小部件（Jetpack Glance）**：快捷开口、最新动态/任务状态、长期目标三款小部件。
 - **多地址自动切换**：局域网直连、Tailscale、外网穿透智能切换优化。
 
 ### Phase 3：无限扩展与跨端（Spaces 迷你应用 + 桌面/iOS）

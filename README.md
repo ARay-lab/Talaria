@@ -30,7 +30,7 @@ Instead of squeezing a personal AI assistant into a generic chat messenger or ju
 - **Built-in MCP Server & Hermes Skill**: Exposes `talaria_send_message` and `talaria_publish_feed` over Streamable HTTP MCP so Hermes can proactively message you or publish structured Feed cards on its own.
 
 ### On the Roadmap
-- **Phase 2**: Goals tracking (conversational goal creation & check-ins), bidirectional Ideas pool (user capture + Hindsight-driven agent proposals), Jetpack Glance Android home-screen widgets, and automatic LAN/Tailscale/remote endpoint switching.
+- **Phase 2**: Silent Feed with preference feedback loop back to Hermes, AI-proposed executable Ideas pool (tap to run with live progress, dismiss feedback, auto-expiration), lightweight long-term Goals with progress logs & sub-goals (decoupled from Hermes cron reminders), Jetpack Glance Android home-screen widgets, and automatic LAN/Tailscale/remote endpoint switching.
 - **Phase 3**: Spaces mini-app engine (declarative OpenUI spaces + sandboxed Web Mini-App spaces with `window.talaria` native bridge, e.g., HomeLab dashboards), OpenUI v2 components, and Desktop/iOS builds.
 
 ## Architecture
@@ -178,7 +178,7 @@ cd app/android
 ## Roadmap
 
 - [x] **Phase 1**: Single-timeline Chat, Markdown/table/code/attachment rendering, tool capsules, OpenUI v1 native cards, local commands and optional command bridge, Kotlin foreground WSS & native notifications, Android Share Sheet, Feed v1, Talaria MCP server & Hermes skill.
-- [ ] **Phase 2**: Goals tracking, bidirectional Ideas pool, Jetpack Glance Android home-screen widgets, multi-endpoint LAN/Tailscale/remote auto-switching.
+- [ ] **Phase 2**: Silent Feed with feedback loop, executable AI Ideas pool (tap-to-run & auto-expire), long-term Goals with progress logs & sub-goals (decoupled reminders), Jetpack Glance Android home-screen widgets, multi-endpoint LAN/Tailscale/remote auto-switching.
 - [ ] **Phase 3**: Spaces dual-engine mini-apps (OpenUI Spaces + sandboxed Web Mini-App Spaces with `window.talaria` bridge), OpenUI v2 components, Desktop & iOS support.
 
 ## Acknowledgements
