@@ -36,7 +36,22 @@ MediaType? _mediaTypeFor(String filename) {
   if (lower.endsWith('.webp')) return MediaType('image', 'webp');
   if (lower.endsWith('.gif')) return MediaType('image', 'gif');
   if (lower.endsWith('.pdf')) return MediaType('application', 'pdf');
-  if (lower.endsWith('.txt') || lower.endsWith('.md')) {
+  if (lower.endsWith('.csv')) return MediaType('text', 'csv');
+  if (lower.endsWith('.tsv')) return MediaType('text', 'tab-separated-values');
+  if (lower.endsWith('.json')) return MediaType('application', 'json');
+  if (lower.endsWith('.xml')) return MediaType('application', 'xml');
+  if (lower.endsWith('.yaml') || lower.endsWith('.yml')) {
+    return MediaType('text', 'yaml');
+  }
+  if (lower.endsWith('.xlsx')) {
+    return MediaType('application', 'vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+  }
+  if (lower.endsWith('.xls')) return MediaType('application', 'vnd.ms-excel');
+  if (lower.endsWith('.docx')) {
+    return MediaType('application', 'vnd.openxmlformats-officedocument.wordprocessingml.document');
+  }
+  if (lower.endsWith('.zip')) return MediaType('application', 'zip');
+  if (lower.endsWith('.txt') || lower.endsWith('.md') || lower.endsWith('.log')) {
     return MediaType('text', 'plain');
   }
   return MediaType('application', 'octet-stream');

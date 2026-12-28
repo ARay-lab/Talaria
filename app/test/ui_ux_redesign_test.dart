@@ -223,7 +223,7 @@ void main() {
     expect(scrollController.offset, closeTo(scrollController.position.maxScrollExtent, 2.0));
   });
 
-  testWidgets('long-pressing assistant message prose exposes quote action in context menu', (tester) async {
+  testWidgets('assistant message bubble exposes footer quote button and native long-press selection', (tester) async {
     SharedPreferences.setMockInitialValues({});
     final prefs = await SharedPreferences.getInstance();
     final container = ProviderContainer(
@@ -255,15 +255,16 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    await tester.longPress(find.textContaining('可引用回复内容', findRichText: true).first);
-    await tester.pumpAndSettle();
-    expect(find.text('引用并回复'), findsOneWidget);
-
-    await tester.tap(find.text('引用并回复'));
+    await tester.tap(find.byTooltip('引用并回复'));
     await tester.pumpAndSettle();
     final quote = container.read(pendingQuoteProvider);
     expect(quote, isNotNull);
     expect(quote!.content, '这是助手的一条可引用回复内容');
+
+    await tester.longPress(find.textContaining('可引用回复内容', findRichText: true).first);
+    await tester.pumpAndSettle();
+    expect(find.text('选择内容'), findsNothing);
+    expect(container.read(activeTextSelectionProvider), isTrue);
   });
 
   testWidgets('tapping right edge of wide top-bar assistant name pill opens status sheet', (tester) async {

@@ -18,6 +18,7 @@ class MarkdownView extends StatelessWidget {
     this.onUserBubble = false,
     this.onQuote,
     this.onCopyAll,
+    this.onSelectionChanged,
   });
 
   final String data;
@@ -27,6 +28,7 @@ class MarkdownView extends StatelessWidget {
   final bool onUserBubble;
   final VoidCallback? onQuote;
   final VoidCallback? onCopyAll;
+  final ValueChanged<bool>? onSelectionChanged;
 
   @override
   Widget build(BuildContext context) {
@@ -49,32 +51,43 @@ class MarkdownView extends StatelessWidget {
       ),
     );
     if (!selectable) return content;
+    if (SelectionContainer.maybeOf(context) != null) return content;
     final hasCustomActions = onQuote != null || onCopyAll != null;
     return SelectionArea(
-      contextMenuBuilder: hasCustomActions
-          ? (context, state) => AdaptiveTextSelectionToolbar.buttonItems(
-                anchors: state.contextMenuAnchors,
-                buttonItems: [
-                  ...state.contextMenuButtonItems,
-                  if (onQuote != null)
-                    ContextMenuButtonItem(
-                      label: '引用并回复',
-                      onPressed: () {
-                        ContextMenuController.removeAny();
-                        onQuote!();
-                      },
-                    ),
-                  if (onCopyAll != null)
-                    ContextMenuButtonItem(
-                      label: '复制全文',
-                      onPressed: () {
-                        ContextMenuController.removeAny();
-                        onCopyAll!();
-                      },
-                    ),
-                ],
-              )
-          : null,
+      onSelectionChanged: onSelectionChanged == null
+          ? null
+          : (selected) => onSelectionChanged!(
+                selected != null && selected.plainText.isNotEmpty,
+              ),
+      contextMenuBuilder: (context, state) {
+        if (!hasCustomActions) {
+          return AdaptiveTextSelectionToolbar.selectableRegion(
+            selectableRegionState: state,
+          );
+        }
+        return AdaptiveTextSelectionToolbar.buttonItems(
+          anchors: state.contextMenuAnchors,
+          buttonItems: [
+            ...state.contextMenuButtonItems,
+            if (onQuote != null)
+              ContextMenuButtonItem(
+                label: '引用并回复',
+                onPressed: () {
+                  ContextMenuController.removeAny();
+                  onQuote!();
+                },
+              ),
+            if (onCopyAll != null)
+              ContextMenuButtonItem(
+                label: '复制全文',
+                onPressed: () {
+                  ContextMenuController.removeAny();
+                  onCopyAll!();
+                },
+              ),
+          ],
+        );
+      },
       child: content,
     );
   }

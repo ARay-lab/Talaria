@@ -92,3 +92,62 @@ async def test_stream_error_raises_hermes_error(settings):
             pass
     assert "500" in str(exc.value) or "boom" in str(exc.value)
     await client.close()
+
+
+@pytest.mark.asyncio
+async def test_attachments_pass_through_gbk_csv_and_arbitrary_binary_with_host_path(
+    settings, tmp_path
+):
+    captured = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured["json"] = json.loads(request.content)
+        return httpx.Response(
+            200, headers={"content-type": "text/event-stream"}, content=_stream_body().encode()
+        )
+
+    csv_path = tmp_path / "abc.csv"
+    csv_path.write_bytes("交易时间,商品说明,金额\n2026-12-28,午餐,32.50\n".encode("gb18030"))
+    xlsx_path = tmp_path / "def.xlsx"
+    xlsx_path.write_bytes(b"PK\x03\x04binary-excel-bytes")
+    bad_png_path = tmp_path / "bad.png"
+    bad_png_path.write_bytes(b"not-a-real-png")
+
+    settings.host_attachments_dir = tmp_path / "host-mount"
+    client = HermesClient(settings, transport=httpx.MockTransport(handler))
+    events = [
+        e
+        async for e in client.stream_turn(
+            "帮我记账",
+            segment_external_id="seg-1",
+            message_id="99",
+            attachments=[
+                {
+                    "filename": "支付宝账单.csv",
+                    "mime_type": "application/octet-stream",
+                    "path": str(csv_path),
+                },
+                {
+                    "filename": "微信账单.xlsx",
+                    "mime_type": "application/octet-stream",
+                    "path": str(xlsx_path),
+                },
+                {
+                    "filename": "broken.png",
+                    "mime_type": "image/png",
+                    "path": str(bad_png_path),
+                },
+            ],
+        )
+    ]
+    assert events[-1].kind == "completed"
+    prompt = captured["json"]["input"]
+    assert isinstance(prompt, str)
+    assert "帮我记账" in prompt
+    assert "商品说明" in prompt and "午餐" in prompt
+    assert str(settings.host_attachments_dir / "abc.csv") in prompt
+    assert "微信账单.xlsx" in prompt
+    assert str(settings.host_attachments_dir / "def.xlsx") in prompt
+    assert "broken.png" in prompt
+    assert str(settings.host_attachments_dir / "bad.png") in prompt
+    await client.close()

@@ -53,9 +53,12 @@ Upgrade the server first. Tables are added on startup. Keep the existing data di
 Wait for the queue to drain before rollback. Native clients detect `turn_protocol: 1`
 in the history response and retain legacy chat support on older servers.
 
-Images (PNG, JPEG, WebP or GIF) are passed as inline `input_image` parts. UTF-8 text is
-limited to 64 KiB per file. The upload limit also applies to the combined size per turn.
-Other formats are stored for download. The selected model must support vision for images.
+Images (PNG, JPEG, WebP or GIF) are passed as inline `input_image` parts. Common text files
+(UTF-8 or GB18030, e.g. `.txt`, `.md`, `.csv`, `.json`, `.yaml`, `.log`) inline up to 64 KiB
+with their path; all other formats (such as `.xlsx`, `.pdf`, or larger files) are passed to
+Hermes as file metadata + accessible path (configurable via `TALARIA_HOST_ATTACHMENTS_DIR`) so
+Hermes decides whether it can read them. Default upload and per-turn limit is 5 MB (`TALARIA_MAX_ATTACHMENT_BYTES`).
+The selected model must support vision for images.
 
 ### Slash commands
 
@@ -106,7 +109,7 @@ All REST and WS endpoints require Bearer auth. WSS accepts `Authorization` heade
 | `GET /api/v1/spaces/inbox` | Shared inbox entries and attachment metadata |
 | `GET /api/v1/commands`, `POST /api/v1/commands/exec` | Dynamic commands / lossless pass-through |
 | `POST /api/v1/interactions` | OpenUI card action / form submission |
-| `POST /api/v1/attachments`, `GET /api/v1/attachments/{id}` | Upload / authenticated download (default 25 MB limit) |
+| `POST /api/v1/attachments`, `GET /api/v1/attachments/{id}` | Upload / authenticated download (default 5 MB limit) |
 | `POST /api/v1/share` | Share to `chat` (background Hermes turn), `feed` or `space` |
 | `GET/POST /api/v1/feed`, `PATCH /api/v1/feed/{id}`, `POST /api/v1/feed/{id}/read` | Feed stream and read/star/archive state |
 | `GET/PATCH /api/v1/profile` | Assistant name/avatar, theme and server health |

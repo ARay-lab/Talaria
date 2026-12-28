@@ -19,17 +19,19 @@ class Composer extends ConsumerStatefulWidget {
   ConsumerState<Composer> createState() => _ComposerState();
 }
 
-class _ComposerState extends ConsumerState<Composer> {
+class _ComposerState extends ConsumerState<Composer> with WidgetsBindingObserver {
   final TextEditingController _controller = TextEditingController();
   final FocusNode _focusNode = FocusNode();
   final List<AttachmentInfo> _attachments = [];
   bool _uploading = false;
   bool _queueExpanded = false;
   String? _requestId;
+  double _lastKeyboardInset = 0.0;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _focusNode.addListener(_onFocusChange);
   }
 
@@ -38,7 +40,20 @@ class _ComposerState extends ConsumerState<Composer> {
   }
 
   @override
+  void didChangeMetrics() {
+    super.didChangeMetrics();
+    if (!mounted) return;
+    final view = View.maybeOf(context);
+    final inset = view?.viewInsets.bottom ?? 0.0;
+    if (_lastKeyboardInset > 0 && inset == 0 && _focusNode.hasFocus) {
+      _focusNode.unfocus();
+    }
+    _lastKeyboardInset = inset;
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _focusNode.removeListener(_onFocusChange);
     _controller.dispose();
     _focusNode.dispose();
@@ -47,6 +62,7 @@ class _ComposerState extends ConsumerState<Composer> {
 
   Future<void> _pickFiles() async {
     if (_uploading) return;
+    FocusManager.instance.primaryFocus?.unfocus();
     try {
       final files = await FilePicker.pickFiles();
       if (files.isEmpty) return;
@@ -100,7 +116,6 @@ class _ComposerState extends ConsumerState<Composer> {
       _requestId = null;
     });
     ref.read(pendingQuoteProvider.notifier).clear();
-    _focusNode.requestFocus();
   }
 
   void _pickCommand(SlashCommand command) {

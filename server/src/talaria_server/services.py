@@ -177,9 +177,11 @@ class Services:
         safe_name = Path(filename or "file").name or "file"
         attachment_id = uuid.uuid4().hex
         suffix = Path(safe_name).suffix[:20]
-        type_ = (
-            mime_type or __import__("mimetypes").guess_type(safe_name)[0] or "application/octet-stream"
-        )
+        cleaned_mime = (mime_type or "").partition(";")[0].strip().lower()
+        if not cleaned_mime or cleaned_mime == "application/octet-stream":
+            type_ = __import__("mimetypes").guess_type(safe_name)[0] or "application/octet-stream"
+        else:
+            type_ = cleaned_mime
         kind = "image" if type_.startswith("image/") else "file"
         self.settings.attachments_dir.mkdir(parents=True, exist_ok=True)
         path = self.settings.attachments_dir / f"{attachment_id}{suffix}"

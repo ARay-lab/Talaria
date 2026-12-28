@@ -110,16 +110,17 @@ class FocusMessageNotifier extends Notifier<FocusMessageRequest?> {
 final focusMessageProvider =
     NotifierProvider<FocusMessageNotifier, FocusMessageRequest?>(FocusMessageNotifier.new);
 
-class SelectingMessageNotifier extends Notifier<int?> {
+class ActiveTextSelectionNotifier extends Notifier<bool> {
   @override
-  int? build() => null;
+  bool build() => false;
 
-  void select(int? messageId) => state = messageId;
-  void clear() => state = null;
+  void setActive(bool value) {
+    if (state != value) state = value;
+  }
 }
 
-final selectingMessageIdProvider =
-    NotifierProvider<SelectingMessageNotifier, int?>(SelectingMessageNotifier.new);
+final activeTextSelectionProvider =
+    NotifierProvider<ActiveTextSelectionNotifier, bool>(ActiveTextSelectionNotifier.new);
 
 enum FeedFilter { all, unread, starred }
 
@@ -239,7 +240,7 @@ class ChatController extends Notifier<ChatState> {
     _ended.clear();
     _cancelledQueued.clear();
     _acceptedRequests.clear();
-    ref.read(selectingMessageIdProvider.notifier).clear();
+    ref.read(activeTextSelectionProvider.notifier).setActive(false);
     ref.read(focusMessageProvider.notifier).clear();
     state = ChatState(generation: _generation);
     await initialize();

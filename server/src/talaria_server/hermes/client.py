@@ -16,6 +16,43 @@ class HermesError(RuntimeError):
     """Upstream Hermes API error safe to show in logs/UI."""
 
 
+TEXT_ATTACHMENT_SUFFIXES = frozenset(
+    {
+        ".md",
+        ".txt",
+        ".csv",
+        ".tsv",
+        ".json",
+        ".yaml",
+        ".yml",
+        ".xml",
+        ".log",
+        ".ini",
+        ".cfg",
+        ".conf",
+        ".toml",
+        ".py",
+        ".js",
+        ".ts",
+        ".sh",
+        ".sql",
+        ".html",
+        ".css",
+    }
+)
+
+
+def _decode_text_preview(raw: bytes, *, truncated: bool) -> str | None:
+    chunk = raw[:65536]
+    errors = "replace" if truncated else "strict"
+    for encoding in ("utf-8-sig", "gb18030"):
+        try:
+            return chunk.decode(encoding, errors=errors)
+        except UnicodeDecodeError:
+            continue
+    return None
+
+
 def _extract_error(body: bytes, status: int) -> str:
     try:
         data = body.decode("utf-8", errors="replace")
@@ -85,6 +122,11 @@ class HermesClient:
                 included_ids.append(int(item["id"]))
         return blocks, included_ids
 
+    def _hermes_attachment_path(self, path: Path) -> Path:
+        if self.settings.host_attachments_dir:
+            return self.settings.host_attachments_dir / path.name
+        return path
+
     def _build_input(
         self,
         text: str,
@@ -109,37 +151,44 @@ class HermesClient:
         total = 0
         for item in attachments or []:
             name = item["filename"]
-            mime = item["mime_type"].partition(";")[0].lower()
+            mime = item["mime_type"].partition(";")[0].strip().lower() or "application/octet-stream"
             path = Path(item["path"])
-            total += path.stat().st_size
+            size = path.stat().st_size
+            total += size
             if total > self.settings.max_attachment_bytes:
-                raise HermesError("附件已保存，单轮文件过大，请分开发送")
-            if mime.startswith("text/") or path.suffix.lower() in {".md", ".txt"}:
+                limit_mb = self.settings.max_attachment_bytes / (1024 * 1024)
+                label = f"{limit_mb:g} MB" if self.settings.max_attachment_bytes >= 1024 * 1024 else f"{self.settings.max_attachment_bytes} B"
+                raise HermesError(f"附件已保存，单轮文件过大（上限 {label}），请分开发送")
+            hermes_path = self._hermes_attachment_path(path)
+            if mime in {"image/png", "image/jpeg", "image/gif", "image/webp"}:
+                data = path.read_bytes()
+                valid = {
+                    "image/png": data.startswith(b"\x89PNG\r\n\x1a\n"),
+                    "image/jpeg": data.startswith(b"\xff\xd8\xff"),
+                    "image/gif": data.startswith((b"GIF87a", b"GIF89a")),
+                    "image/webp": data.startswith(b"RIFF") and data[8:12] == b"WEBP",
+                }
+                if valid[mime]:
+                    encoded = base64.b64encode(data).decode("ascii")
+                    images.append({"type": "input_image", "image_url": f"data:{mime};base64,{encoded}"})
+                    continue
+            if mime.startswith("text/") or path.suffix.lower() in TEXT_ATTACHMENT_SUFFIXES:
                 with path.open("rb") as f:
                     raw = f.read(65537)
-                try:
-                    data = raw[:65536].decode(
-                        "utf-8-sig", errors="strict" if len(raw) <= 65536 else "replace"
-                    )
-                except UnicodeDecodeError as exc:
-                    raise HermesError(f"{name} 已保存，请使用 UTF-8 文本") from exc
-                if len(raw) > 65536:
-                    data += "\n（内容已截断至 64 KiB）"
-                parts.append(f"--- 附件 {name} 开始 ---\n{data}\n--- 附件结束 ---")
-                continue
-            if mime not in {"image/png", "image/jpeg", "image/gif", "image/webp"}:
-                raise HermesError(f"{name} 已保存，助手尚不能读取此格式")
-            data = path.read_bytes()
-            valid = {
-                "image/png": data.startswith(b"\x89PNG\r\n\x1a\n"),
-                "image/jpeg": data.startswith(b"\xff\xd8\xff"),
-                "image/gif": data.startswith((b"GIF87a", b"GIF89a")),
-                "image/webp": data.startswith(b"RIFF") and data[8:12] == b"WEBP",
-            }
-            if not valid[mime]:
-                raise HermesError(f"{name} 图片格式不匹配")
-            encoded = base64.b64encode(data).decode("ascii")
-            images.append({"type": "input_image", "image_url": f"data:{mime};base64,{encoded}"})
+                truncated = len(raw) > 65536
+                decoded = _decode_text_preview(raw, truncated=truncated)
+                if decoded is not None:
+                    if truncated:
+                        decoded += f"\n（内联预览已截断至 64 KiB；完整文件位于 {hermes_path}，如需完整内容请直接读取该路径）"
+                    parts.append(f"--- 附件 {name} (路径: {hermes_path}) 开始 ---\n{decoded}\n--- 附件结束 ---")
+                    continue
+            parts.append(
+                f"--- 附件文件 {name} ---\n"
+                f"类型: {mime}\n"
+                f"大小: {size} bytes\n"
+                f"本地路径: {hermes_path}\n"
+                "请自行判断是否可使用工具读取该文件；如果无法读取，请直接回复用户说明无法读取。"
+            )
         prompt = "\n\n".join(parts)
         if not images:
             return prompt

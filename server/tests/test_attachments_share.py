@@ -32,6 +32,33 @@ async def test_attachment_upload_download_auth_and_size_limit(app, client, auth_
 
 
 @pytest.mark.asyncio
+async def test_attachment_defaults_to_5mb_and_guesses_mime_for_octet_stream(
+    app, client, auth_headers
+):
+    from talaria_server.config import Settings
+
+    assert Settings().max_attachment_bytes == 5 * 1024 * 1024
+
+    r = await client.post(
+        "/api/v1/attachments",
+        headers=auth_headers,
+        files={"file": ("alipay.csv", "时间,金额\n2026-12-28,12.5\n".encode("gb18030"), "application/octet-stream")},
+    )
+    assert r.status_code == 201
+    meta = r.json()
+    assert meta["mime_type"] == "text/csv"
+    assert meta["kind"] == "file"
+
+    xlsx = await client.post(
+        "/api/v1/attachments",
+        headers=auth_headers,
+        files={"file": ("wechat.xlsx", b"PK\x03\x04fake-xlsx", "application/octet-stream")},
+    )
+    assert xlsx.status_code == 201
+    assert xlsx.json()["kind"] == "file"
+
+
+@pytest.mark.asyncio
 async def test_share_to_chat_saves_message_and_runs_background_turn(app, client, auth_headers):
     fake = FakeHermes(events=happy_events())
     app.state.services.hermes = fake

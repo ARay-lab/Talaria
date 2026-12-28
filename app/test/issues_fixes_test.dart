@@ -203,7 +203,7 @@ void main() {
     expect(find.text('空间收件箱'), findsOneWidget);
   });
 
-  testWidgets('#33, #34 & #37: user bubble renders markdown, long press shows action menu with 选择内容, left swipe quotes',
+  testWidgets('#54, #34 & #37: user bubble renders markdown, native SelectionArea enabled by default, footer copy/quote buttons & left swipe work without popup',
       (tester) async {
     SharedPreferences.setMockInitialValues({'talaria.assistant_name_override': '哈维'});
     final prefs = await SharedPreferences.getInstance();
@@ -218,6 +218,7 @@ void main() {
       role: 'user',
       contentMd: '**加粗文本** 与 `inline_code`',
       sourceType: 'user',
+      createdAt: '2026-12-28T07:20:00Z',
     );
 
     await tester.pumpWidget(
@@ -241,27 +242,27 @@ void main() {
     expect(find.textContaining('**加粗文本**', findRichText: true), findsNothing);
     expect(find.textContaining('加粗文本', findRichText: true), findsOneWidget);
 
-    // #33: Long-press shows action menu with 选择内容 / 复制消息内容 / 引用并回复 (no SelectionArea active before choosing).
-    expect(find.byType(SelectionArea), findsNothing);
+    // #54: Native SelectionArea is enabled by default; footer copy/quote icons work directly.
+    expect(find.byType(SelectionArea), findsOneWidget);
+    expect(find.byTooltip('复制消息内容'), findsOneWidget);
+    expect(find.byTooltip('引用并回复'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('引用并回复'));
+    await tester.pumpAndSettle();
+    expect(container.read(pendingQuoteProvider)?.messageId, 55);
+    container.read(pendingQuoteProvider.notifier).clear();
+
+    // Long-press directly enters native text selection (no custom bottom sheet).
     await tester.longPress(find.textContaining('加粗文本', findRichText: true).first);
     await tester.pumpAndSettle();
-    expect(find.text('选择内容'), findsOneWidget);
-    expect(find.text('复制消息内容'), findsOneWidget);
-    expect(find.text('引用并回复'), findsOneWidget);
+    expect(find.text('选择内容'), findsNothing);
+    expect(container.read(activeTextSelectionProvider), isTrue);
 
-    // Tapping 选择内容 enables SelectionArea and activates selection mode (floating pill lives in ChatPage, #46).
-    await tester.tap(find.text('选择内容'));
+    // Dismiss selection cleanly by tapping the text, then left-swipe still quotes (#34).
+    await tester.tap(find.textContaining('加粗文本', findRichText: true).first);
     await tester.pumpAndSettle();
-    expect(find.byType(SelectionArea), findsOneWidget);
-    expect(container.read(selectingMessageIdProvider), 55);
-    expect(find.text('完成'), findsNothing);
+    expect(container.read(activeTextSelectionProvider), isFalse);
 
-    // Exit selection mode.
-    container.read(selectingMessageIdProvider.notifier).clear();
-    await tester.pumpAndSettle();
-    expect(find.byType(SelectionArea), findsNothing);
-
-    // #34: Swiping leftward on the bubble triggers quote.
     await tester.drag(find.byType(MessageBubble), const Offset(-100, 0));
     await tester.pumpAndSettle();
     final quote = container.read(pendingQuoteProvider);
@@ -606,11 +607,11 @@ void main() {
     expect(container.read(chatControllerProvider).queuedMessages, isEmpty);
 
     // P3-7: resetAndLoad clears selection and focus state and bumps generation.
-    container.read(selectingMessageIdProvider.notifier).select(100);
+    container.read(activeTextSelectionProvider.notifier).setActive(true);
     container.read(focusMessageProvider.notifier).focus(100);
     final prevGen = container.read(chatControllerProvider).generation;
     await chat.resetAndLoad();
-    expect(container.read(selectingMessageIdProvider), isNull);
+    expect(container.read(activeTextSelectionProvider), isFalse);
     expect(container.read(focusMessageProvider), isNull);
     expect(container.read(chatControllerProvider).generation, greaterThan(prevGen));
   });
@@ -1626,7 +1627,7 @@ void main() {
     expect(avatar.elevated, isFalse);
   });
 
-  testWidgets('#46 selection mode shows draggable floating pill instead of bubble header',
+  testWidgets('#54 & #55: AI bubble has footer copy/quote icons, native SelectionArea, and composer unfocuses on tap/keyboard hide',
       (tester) async {
     SharedPreferences.setMockInitialValues({
       'talaria.server_url': 'http://fake.test',
@@ -1648,8 +1649,9 @@ void main() {
           id: 101,
           segmentId: 1,
           role: 'assistant',
-          contentMd: '这是一段用于测试选择模式浮窗的长回复内容。',
+          contentMd: '这是一段用于测试气泡底部按钮与键盘失焦的回复内容。',
           sourceType: 'agent',
+          createdAt: '2026-12-28T07:20:00Z',
         ),
       ],
     );
@@ -1668,52 +1670,38 @@ void main() {
     );
     await tester.pumpAndSettle();
 
+    // #54: AI bubble has native SelectionArea & footer copy/quote icons, with no floating selection pill.
     expect(find.byKey(const ValueKey('floating-selection-pill')), findsNothing);
+    expect(find.byType(SelectionArea), findsOneWidget);
+    expect(find.byTooltip('复制消息内容'), findsOneWidget);
+    expect(find.byTooltip('引用并回复'), findsOneWidget);
 
-    container.read(selectingMessageIdProvider.notifier).select(101);
+    // #55: Focus composer, then tapping empty chat area unfocuses it.
+    final composerField = find.byType(TextField);
+    await tester.tap(composerField);
     await tester.pumpAndSettle();
+    expect(FocusManager.instance.primaryFocus?.hasFocus, isTrue);
 
-    final pillFinder = find.byKey(const ValueKey('floating-selection-pill'));
-    expect(pillFinder, findsOneWidget);
-    expect(find.text('选择模式 · 拖动选取文字'), findsNothing);
-
-    final before = tester.getTopLeft(pillFinder);
-    await tester.drag(pillFinder, const Offset(-60, -80));
+    await tester.tapAt(const Offset(195, 420));
     await tester.pumpAndSettle();
-    final after = tester.getTopLeft(pillFinder);
-    expect(after.dx, lessThan(before.dx - 20));
-    expect(after.dy, lessThan(before.dy - 20));
+    final fieldWidget = tester.widget<TextField>(composerField);
+    expect(fieldWidget.focusNode?.hasFocus, isFalse);
 
-    await tester.tap(find.text('完成'));
+    // #55: Keyboard dismissal (viewInsets.bottom > 0 -> 0) automatically unfocuses the composer.
+    await tester.tap(composerField);
     await tester.pumpAndSettle();
-    expect(container.read(selectingMessageIdProvider), isNull);
-    expect(pillFinder, findsNothing);
+    expect(fieldWidget.focusNode?.hasFocus, isTrue);
 
-    // #46 regression: 2.0x text scale must stay inside viewport bounds initially and after drag.
-    await tester.pumpWidget(
-      UncontrolledProviderScope(
-        container: container,
-        child: MaterialApp(
-          theme: TalariaTheme.light(),
-          builder: (context, child) => MediaQuery(
-            data: MediaQuery.of(context).copyWith(textScaler: const TextScaler.linear(2.0)),
-            child: child!,
-          ),
-          home: const Scaffold(body: ChatPage()),
-        ),
-      ),
-    );
-    container.read(selectingMessageIdProvider.notifier).select(101);
-    await tester.pumpAndSettle();
+    tester.view.viewInsets = const FakeViewPadding(bottom: 600);
+    tester.binding.handleMetricsChanged();
+    await tester.pump();
+    expect(fieldWidget.focusNode?.hasFocus, isTrue);
 
-    final rect2x = tester.getRect(pillFinder);
-    expect(rect2x.left, greaterThanOrEqualTo(0.0));
-    expect(rect2x.right, lessThanOrEqualTo(390.0));
-
-    await tester.drag(pillFinder, const Offset(300, 300));
-    await tester.pumpAndSettle();
-    final clampedRect = tester.getRect(pillFinder);
-    expect(clampedRect.right, lessThanOrEqualTo(390.0));
+    tester.view.viewInsets = FakeViewPadding.zero;
+    tester.binding.handleMetricsChanged();
+    await tester.pump();
+    expect(fieldWidget.focusNode?.hasFocus, isFalse);
+    addTearDown(() => tester.view.resetViewInsets());
   });
 }
 
