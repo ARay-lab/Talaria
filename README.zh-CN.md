@@ -113,7 +113,9 @@ uvicorn talaria_server.main:app --app-dir server/src --host 0.0.0.0 --port 8765
 
 #### 方式 B：使用 Docker 运行
 
-请将宿主机上 **Hermes 运行用户可读** 的目录挂载到容器 `/data`，并通过 `TALARIA_HOST_ATTACHMENTS_DIR` 传入对应的宿主机附件目录，确保宿主机直装的 Hermes 能够直接读取 `.xlsx`、`.pdf` 及超过内联上限的长文本附件：
+请将宿主机上 **Hermes 运行用户可读** 的目录挂载到容器 `/data`，并通过 `TALARIA_HOST_ATTACHMENTS_DIR` 传入对应的宿主机附件目录，确保宿主机直装的 Hermes 能够直接读取 `.xlsx`、`.pdf` 及超过内联上限的长文本附件。
+
+**全新部署：**
 
 ```bash
 docker build -t talaria-server ./server
@@ -131,7 +133,54 @@ docker run -d --name talaria-server \
   talaria-server
 ```
 
-> **注意**：请确保宿主机上运行 Hermes 的用户对 `${TALARIA_DATA_DIR}` 及其 `attachments` 子目录拥有读取权限（如容器默认以 root 写入且 umask 较严，可按需追加 `--user "$(id -u):$(id -g)"`）。若宿主机运行 Hermes，请勿使用未映射宿主机路径的 Docker 命名卷，否则 Hermes 无法打开容器内的 `/data/attachments/...`。
+**已有 `talaria-data` 命名卷升级迁移：**
+
+> **重要提示**：SQLite 数据库（`talaria.db`）与 `attachments/` 均存放在 `/data` 下。**切勿**在未迁移 `/data` 的情况下直接把旧容器改挂到新建空宿主机目录，否则 Talaria 会自动初始化空数据库，导致旧聊天记录、Feed 与附件全部不可见。在完成升级验证前，请始终保留原 `talaria-data` 命名卷。
+
+```bash
+# 1. 停止旧容器，避免复制期间写入并确保 SQLite WAL 状态一致
+docker stop talaria-server
+
+# 2. 备份并完整迁移 /data（含 talaria.db*、attachments/ 等全部文件）
+TALARIA_DATA_DIR="${HOME}/talaria-data"
+TALARIA_BACKUP_DIR="${HOME}/talaria-backups"
+mkdir -p "${TALARIA_DATA_DIR}" "${TALARIA_BACKUP_DIR}"
+
+docker run --rm \
+  -v talaria-data:/src:ro \
+  -v "${TALARIA_BACKUP_DIR}:/backup" \
+  alpine sh -c 'tar czf "/backup/talaria-data-$(date +%Y%m%d-%H%M%S).tar.gz" -C /src .'
+
+docker run --rm \
+  -v talaria-data:/src:ro \
+  -v "${TALARIA_DATA_DIR}:/dst" \
+  alpine sh -c 'cp -a /src/. /dst/'
+mkdir -p "${TALARIA_DATA_DIR}/attachments"
+
+# 3. 确认宿主机 Hermes 运行用户对迁移目录有读取权限
+#    （若旧容器内文件属主为 root，请加 sudo 执行 chown）
+chown -R "$(id -u):$(id -g)" "${TALARIA_DATA_DIR}"
+chmod -R u+rwX,go+rX "${TALARIA_DATA_DIR}/attachments"
+
+# 4. 重建镜像并切换挂载到已迁移的宿主机目录
+docker build -t talaria-server ./server
+docker rm talaria-server
+docker run -d --name talaria-server \
+  -p 8765:8765 \
+  -v "${TALARIA_DATA_DIR}:/data" \
+  -e TALARIA_TOKEN="replace-with-a-long-random-token" \
+  -e TALARIA_HOST_ATTACHMENTS_DIR="${TALARIA_DATA_DIR}/attachments" \
+  -e HERMES_BASE_URL="http://host.docker.internal:8642" \
+  -e HERMES_API_KEY="replace-with-Hermes-API_SERVER_KEY" \
+  talaria-server
+```
+
+验证以下三项全部通过后，再决定是否删除旧命名卷（`docker volume rm talaria-data`）：
+1. 旧聊天历史与 Feed 记录正常显示（`GET /api/v1/messages` 或在客户端查看）。
+2. 已有附件可正常下载（`GET /api/v1/attachments/<旧附件ID>`）。
+3. 宿主机 Hermes 可从 `${TALARIA_DATA_DIR}/attachments/` 映射路径直接读取旧附件，以及新上传的 `.xlsx` 和超过 64 KiB 的文本附件。
+
+> **注意**：请确保宿主机上运行 Hermes 的用户对 `${TALARIA_DATA_DIR}` 及其 `attachments` 子目录持续拥有读取权限（如容器默认以 root 写入且 umask 较严，可按需追加 `--user "$(id -u):$(id -g)"`）。若宿主机运行 Hermes，请勿使用未映射宿主机路径的 Docker 命名卷，否则 Hermes 无法打开容器内的 `/data/attachments/...`。
 
 更多接口说明、systemd 部署及可选指令桥接配置，见 [`server/README.md`](./server/README.md)。
 

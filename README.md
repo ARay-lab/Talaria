@@ -110,7 +110,9 @@ uvicorn talaria_server.main:app --app-dir server/src --host 0.0.0.0 --port 8765
 
 #### Option B: Run with Docker
 
-Mount a host directory that is readable by the user running Hermes on the host, and pass its host-side attachments directory via `TALARIA_HOST_ATTACHMENTS_DIR` so host-installed Hermes can directly open binary attachments (`.xlsx`, `.pdf`, etc.) and long text files:
+Mount a host directory that is readable by the user running Hermes on the host, and pass its host-side attachments directory via `TALARIA_HOST_ATTACHMENTS_DIR` so host-installed Hermes can directly open binary attachments (`.xlsx`, `.pdf`, etc.) and long text files.
+
+**Fresh install:**
 
 ```bash
 docker build -t talaria-server ./server
@@ -128,7 +130,54 @@ docker run -d --name talaria-server \
   talaria-server
 ```
 
-> **Note:** Ensure `${TALARIA_DATA_DIR}` and `${TALARIA_DATA_DIR}/attachments` are readable by the host user running Hermes (pass `--user "$(id -u):$(id -g)"` if your Docker daemon writes root-owned files with a restrictive umask). Avoid an unmapped Docker named volume when Hermes runs on the host, otherwise Hermes cannot open `/data/attachments/...`.
+**Upgrading an existing `talaria-data` named-volume deployment:**
+
+> **Important:** Both SQLite (`talaria.db`) and `attachments/` live under `/data`. Do **not** recreate an existing container against an empty host directory without migrating `/data` first, or Talaria will initialize a brand-new empty database and hide existing chat history, Feed items, and attachments. Keep the original `talaria-data` volume untouched until all post-upgrade checks pass.
+
+```bash
+# 1. Stop the old container so SQLite flushes cleanly with no concurrent writes
+docker stop talaria-server
+
+# 2. Back up and migrate the complete /data directory (talaria.db*, attachments/, etc.)
+TALARIA_DATA_DIR="${HOME}/talaria-data"
+TALARIA_BACKUP_DIR="${HOME}/talaria-backups"
+mkdir -p "${TALARIA_DATA_DIR}" "${TALARIA_BACKUP_DIR}"
+
+docker run --rm \
+  -v talaria-data:/src:ro \
+  -v "${TALARIA_BACKUP_DIR}:/backup" \
+  alpine sh -c 'tar czf "/backup/talaria-data-$(date +%Y%m%d-%H%M%S).tar.gz" -C /src .'
+
+docker run --rm \
+  -v talaria-data:/src:ro \
+  -v "${TALARIA_DATA_DIR}:/dst" \
+  alpine sh -c 'cp -a /src/. /dst/'
+mkdir -p "${TALARIA_DATA_DIR}/attachments"
+
+# 3. Ensure host-side read permissions for the user running Hermes
+#    (run with sudo if files from the container are root-owned)
+chown -R "$(id -u):$(id -g)" "${TALARIA_DATA_DIR}"
+chmod -R u+rwX,go+rX "${TALARIA_DATA_DIR}/attachments"
+
+# 4. Rebuild and recreate the container against the migrated host directory
+docker build -t talaria-server ./server
+docker rm talaria-server
+docker run -d --name talaria-server \
+  -p 8765:8765 \
+  -v "${TALARIA_DATA_DIR}:/data" \
+  -e TALARIA_TOKEN="replace-with-a-long-random-token" \
+  -e TALARIA_HOST_ATTACHMENTS_DIR="${TALARIA_DATA_DIR}/attachments" \
+  -e HERMES_BASE_URL="http://host.docker.internal:8642" \
+  -e HERMES_API_KEY="replace-with-Hermes-API_SERVER_KEY" \
+  talaria-server
+```
+
+Before removing the old `talaria-data` volume (`docker volume rm talaria-data`), verify:
+1. Existing chat history and Feed items still appear (`GET /api/v1/messages` or in the app).
+2. Existing attachments still download (`GET /api/v1/attachments/<id>`).
+3. Host-installed Hermes can directly open an existing attachment under `${TALARIA_DATA_DIR}/attachments/` as well as a newly uploaded `.xlsx` or >64 KiB text file.
+
+> **Note:** Ensure `${TALARIA_DATA_DIR}` and `${TALARIA_DATA_DIR}/attachments` remain readable by the host user running Hermes (pass `--user "$(id -u):$(id -g)"` if your Docker daemon writes root-owned files with a restrictive umask). Avoid an unmapped Docker named volume when Hermes runs on the host, otherwise Hermes cannot open `/data/attachments/...`.
 
 See [`server/README.md`](./server/README.md) for API details, systemd setup, and optional slash-command bridge configuration.
 
