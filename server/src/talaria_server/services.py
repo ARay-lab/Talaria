@@ -197,14 +197,13 @@ class Services:
         else:
             type_ = f"{cleaned_mime}; {cleaned_params}" if cleaned_params else cleaned_mime
         kind = "image" if type_.partition(";")[0].strip().lower().startswith("image/") else "file"
+        dir_existed = self.settings.attachments_dir.exists()
         self.settings.attachments_dir.mkdir(parents=True, exist_ok=True)
-        if os.name == "posix":
-            dir_mode = self.settings.attachments_dir.stat().st_mode
-            if dir_mode & 0o007:
-                os.chmod(self.settings.attachments_dir, (dir_mode & 0o7770) | 0o750)
+        if not dir_existed and os.name == "posix":
+            os.chmod(self.settings.attachments_dir, 0o750)
         path = self.settings.attachments_dir / f"{attachment_id}{suffix}"
         if os.name == "posix":
-            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o640)
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o640)
             with os.fdopen(fd, "wb") as f:
                 f.write(data)
             os.chmod(path, 0o640)

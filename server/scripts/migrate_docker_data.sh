@@ -15,6 +15,7 @@ umask 077
 #   HERMES_USER             Optional Hermes username for POSIX ACL fallback (requires setfacl)
 #   TALARIA_CONTAINER_USER  Optional --user uid:gid for the recreated container
 #   TALARIA_PORT            Host port mapping (default: 8765)
+#   READY_TIMEOUT_SECONDS   Seconds to wait for new container /health readiness (default: 15)
 #   TALARIA_TOKEN           Required unless --migrate-only is passed
 #   HERMES_BASE_URL         Default: http://host.docker.internal:8642
 #   HERMES_API_KEY          Required unless --migrate-only is passed
@@ -24,7 +25,7 @@ for arg in "$@"; do
   case "$arg" in
     --migrate-only) MIGRATE_ONLY=1 ;;
     -h|--help)
-      sed -n '4,22p' "$0"
+      sed -n '4,23p' "$0"
       exit 0
       ;;
     *)
@@ -43,30 +44,43 @@ HERMES_GROUP="${HERMES_GROUP:-}"
 HERMES_USER="${HERMES_USER:-}"
 TALARIA_CONTAINER_USER="${TALARIA_CONTAINER_USER:-}"
 TALARIA_PORT="${TALARIA_PORT:-8765}"
+READY_TIMEOUT_SECONDS="${READY_TIMEOUT_SECONDS:-15}"
 HERMES_BASE_URL="${HERMES_BASE_URL:-http://host.docker.internal:8642}"
 TALARIA_TOKEN="${TALARIA_TOKEN:-}"
 HERMES_API_KEY="${HERMES_API_KEY:-}"
 
-STAGING_DIR=""
+STAGING_ROOT=""
+PROMOTED_IN_THIS_RUN=0
 WAS_RUNNING=0
 CONTAINER_EXISTS=0
+CONTAINER_STOPPED=0
 CONTAINER_RENAMED=0
 BACKUP_CONTAINER=""
 TARGET_PREEXISTED=0
+MIGRATION_SUCCEEDED=0
 
-cleanup_on_error() {
+cleanup_on_exit() {
   local exit_code=$?
-  trap - EXIT ERR
-  if [ -n "$STAGING_DIR" ] && [ -e "$STAGING_DIR" ]; then
-    rm -rf "$STAGING_DIR" || true
+  trap - EXIT
+  if [ "$MIGRATION_SUCCEEDED" -eq 1 ]; then
+    exit 0
+  fi
+  if [ -n "$STAGING_ROOT" ] && [ -e "$STAGING_ROOT" ]; then
+    rm -rf "$STAGING_ROOT" || true
+  fi
+  if [ "$PROMOTED_IN_THIS_RUN" -eq 1 ] && [ -e "$TALARIA_DATA_DIR" ]; then
+    rm -rf "$TALARIA_DATA_DIR" || true
+    if [ "$TARGET_PREEXISTED" -eq 1 ]; then
+      mkdir -m 0750 "$TALARIA_DATA_DIR" || true
+    fi
   fi
   if [ "$CONTAINER_RENAMED" -eq 1 ] && [ -n "$BACKUP_CONTAINER" ]; then
-    echo "Rolling back container rename: $BACKUP_CONTAINER -> $CONTAINER_NAME" >&2
+    echo "Rolling back container switch: $BACKUP_CONTAINER -> $CONTAINER_NAME" >&2
     docker rm -f "$CONTAINER_NAME" >/dev/null 2>&1 || true
     docker rename "$BACKUP_CONTAINER" "$CONTAINER_NAME" >/dev/null 2>&1 || true
     CONTAINER_RENAMED=0
   fi
-  if [ "$WAS_RUNNING" -eq 1 ] && [ "$CONTAINER_EXISTS" -eq 1 ]; then
+  if [ "$WAS_RUNNING" -eq 1 ] && [ "$CONTAINER_STOPPED" -eq 1 ] && [ "$CONTAINER_EXISTS" -eq 1 ]; then
     echo "Restarting original container $CONTAINER_NAME after failed migration..." >&2
     docker start "$CONTAINER_NAME" >/dev/null 2>&1 || true
   fi
@@ -74,7 +88,7 @@ cleanup_on_error() {
   exit "$exit_code"
 }
 
-trap cleanup_on_error ERR
+trap cleanup_on_exit EXIT
 
 # 1. Pre-flight checks (before stopping old container or touching any data).
 if [ "$MIGRATE_ONLY" -eq 0 ]; then
@@ -82,6 +96,11 @@ if [ "$MIGRATE_ONLY" -eq 0 ]; then
     echo "ERROR: TALARIA_TOKEN and HERMES_API_KEY must be set (or pass --migrate-only)." >&2
     exit 1
   fi
+fi
+
+if [ -n "$HERMES_USER" ] && ! command -v setfacl >/dev/null 2>&1; then
+  echo "ERROR: HERMES_USER is set but setfacl is not available; use HERMES_GROUP or install acl tools." >&2
+  exit 1
 fi
 
 if ! docker volume inspect "$SOURCE_VOLUME" >/dev/null 2>&1; then
@@ -123,6 +142,7 @@ fi
 if [ "$WAS_RUNNING" -eq 1 ]; then
   echo "Stopping existing container $CONTAINER_NAME..."
   docker stop "$CONTAINER_NAME" >/dev/null
+  CONTAINER_STOPPED=1
 fi
 
 # 3. Create restricted backup directory (0700) and private archive (0600).
@@ -139,81 +159,84 @@ docker run --rm \
   alpine sh -c "umask 077 && tar czf '/backup/${BACKUP_BASENAME}' -C /src . && chmod 0600 '/backup/${BACKUP_BASENAME}'"
 chmod 0600 "$BACKUP_ARCHIVE"
 
-# Verify backup archive contains talaria.db and is readable.
-if ! tar tzf "$BACKUP_ARCHIVE" | grep -Eq '^(\./)?talaria\.db$'; then
+# Consume full archive listing to EOF (never close pipe early / no SIGPIPE under pipefail).
+if ! tar tzf "$BACKUP_ARCHIVE" | awk '/^(\.\/)?talaria\.db$/ {found=1} END {exit !found}'; then
   echo "ERROR: Backup archive verification failed (talaria.db missing in $BACKUP_ARCHIVE)." >&2
   exit 1
 fi
 
-# 4. Copy complete /data into an isolated staging directory (0700).
-STAGING_DIR="${TALARIA_DATA_DIR}.staging.$$"
-mkdir -m 0700 "$STAGING_DIR"
+# 4. Copy complete /data inside a private 0700 outer quarantine directory.
+#    cp -a /src/. /dst/ may copy the source volume's 0755 mode onto STAGING_DATA,
+#    so STAGING_ROOT stays 0700 throughout copy, verification, and permission tightening.
+STAGING_ROOT="${TALARIA_DATA_DIR}.staging.$$"
+STAGING_DATA="${STAGING_ROOT}/data"
+mkdir -m 0700 "$STAGING_ROOT"
+chmod 0700 "$STAGING_ROOT"
+mkdir -m 0700 "$STAGING_DATA"
 
-echo "Copying complete /data from '$SOURCE_VOLUME' to staging directory..."
+echo "Copying complete /data from '$SOURCE_VOLUME' into private staging quarantine..."
 docker run --rm \
   -v "${SOURCE_VOLUME}:/src:ro" \
-  -v "${STAGING_DIR}:/dst" \
+  -v "${STAGING_DATA}:/dst" \
   alpine sh -c 'cp -a /src/. /dst/'
-mkdir -p -m 0750 "${STAGING_DIR}/attachments"
+mkdir -p -m 0750 "${STAGING_DATA}/attachments"
 
 # 5. Integrity verification: compare full SHA-256 manifest + SQLite PRAGMA integrity_check.
 echo "Verifying migrated file manifest (SHA-256) and SQLite integrity..."
 SRC_MANIFEST="$(docker run --rm -v "${SOURCE_VOLUME}:/src:ro" alpine sh -c 'cd /src && find . -type f | LC_ALL=C sort | while IFS= read -r f; do sha256sum "$f"; done')"
-DST_MANIFEST="$(docker run --rm -v "${STAGING_DIR}:/dst:ro" alpine sh -c 'cd /dst && find . -type f | LC_ALL=C sort | while IFS= read -r f; do sha256sum "$f"; done')"
+DST_MANIFEST="$(docker run --rm -v "${STAGING_DATA}:/dst:ro" alpine sh -c 'cd /dst && find . -type f | LC_ALL=C sort | while IFS= read -r f; do sha256sum "$f"; done')"
 
 if [ -z "$SRC_MANIFEST" ] || [ "$SRC_MANIFEST" != "$DST_MANIFEST" ]; then
   echo "ERROR: File manifest mismatch between source volume and staging directory." >&2
   exit 1
 fi
 
-DB_CHECK="$(docker run --rm -v "${STAGING_DIR}:/dst" "$IMAGE_NAME" python -c 'import sqlite3; c=sqlite3.connect("/dst/talaria.db"); print(c.execute("PRAGMA integrity_check").fetchone()[0]); c.close()')"
+DB_CHECK="$(docker run --rm -v "${STAGING_DATA}:/dst" "$IMAGE_NAME" python -c 'import sqlite3; c=sqlite3.connect("/dst/talaria.db"); print(c.execute("PRAGMA integrity_check").fetchone()[0]); c.close()')"
 if [ "$DB_CHECK" != "ok" ]; then
   echo "ERROR: SQLite integrity check failed: $DB_CHECK" >&2
   exit 1
 fi
 
-# 6. Apply ownership & least-privilege permissions before promotion.
+# 6. Apply ownership & least-privilege permissions inside the 0700 quarantine before promotion.
 #    - Data dir: 0750 (owner rwx, Hermes group rx for traversal, others ---)
 #    - SQLite files: 0600 (owner rw only; Hermes & unrelated users cannot read chat DB)
 #    - Attachments dir: 2750 (setgid so future uploads inherit group; others ---)
 #    - Attachment files: 0640 (owner rw, Hermes group r, others ---)
 if [ -n "$TALARIA_CONTAINER_USER" ] && [ "$(id -u)" -eq 0 ]; then
-  chown -R "$TALARIA_CONTAINER_USER" "$STAGING_DIR"
+  chown -R "$TALARIA_CONTAINER_USER" "$STAGING_DATA"
 fi
 
 if [ -n "$HERMES_GROUP" ]; then
-  chgrp "$HERMES_GROUP" "$STAGING_DIR"
-  chgrp -R "$HERMES_GROUP" "${STAGING_DIR}/attachments"
+  chgrp "$HERMES_GROUP" "$STAGING_DATA"
+  chgrp -R "$HERMES_GROUP" "${STAGING_DATA}/attachments"
 fi
 
-chmod 0750 "$STAGING_DIR"
-for db_file in "${STAGING_DIR}/talaria.db" "${STAGING_DIR}/talaria.db-wal" "${STAGING_DIR}/talaria.db-shm"; do
+chmod 0750 "$STAGING_DATA"
+for db_file in "${STAGING_DATA}/talaria.db" "${STAGING_DATA}/talaria.db-wal" "${STAGING_DATA}/talaria.db-shm"; do
   if [ -e "$db_file" ]; then
     chmod 0600 "$db_file"
   fi
 done
-find "${STAGING_DIR}/attachments" -type d -exec chmod 2750 {} +
-find "${STAGING_DIR}/attachments" -type f -exec chmod 0640 {} +
+find "${STAGING_DATA}/attachments" -type d -exec chmod 2750 {} +
+find "${STAGING_DATA}/attachments" -type f -exec chmod 0640 {} +
 
 if [ -n "$HERMES_USER" ]; then
-  if ! command -v setfacl >/dev/null 2>&1; then
-    echo "ERROR: HERMES_USER is set but setfacl is not available; use HERMES_GROUP or install acl tools." >&2
-    exit 1
-  fi
-  setfacl -m "u:${HERMES_USER}:x" "$STAGING_DIR"
-  setfacl -R -m "u:${HERMES_USER}:rX" "${STAGING_DIR}/attachments"
-  setfacl -d -m "u:${HERMES_USER}:rX" "${STAGING_DIR}/attachments"
+  setfacl -m "u:${HERMES_USER}:x" "$STAGING_DATA"
+  setfacl -R -m "u:${HERMES_USER}:rX" "${STAGING_DATA}/attachments"
+  setfacl -d -m "u:${HERMES_USER}:rX" "${STAGING_DATA}/attachments"
 fi
 
-# 7. Atomically promote staged directory into TALARIA_DATA_DIR.
+# 7. Atomically promote tightened STAGING_DATA into TALARIA_DATA_DIR and remove quarantine root.
 if [ "$TARGET_PREEXISTED" -eq 1 ]; then
   rmdir "$TALARIA_DATA_DIR"
 fi
-mv "$STAGING_DIR" "$TALARIA_DATA_DIR"
-STAGING_DIR=""
+mv "$STAGING_DATA" "$TALARIA_DATA_DIR"
+PROMOTED_IN_THIS_RUN=1
+rmdir "$STAGING_ROOT"
+STAGING_ROOT=""
 
 if [ "$MIGRATE_ONLY" -eq 1 ]; then
-  trap - ERR
+  MIGRATION_SUCCEEDED=1
   echo "Migration complete (--migrate-only): $TALARIA_DATA_DIR"
   echo "Backup archive: $BACKUP_ARCHIVE"
   exit 0
@@ -244,7 +267,31 @@ DOCKER_ARGS+=("$IMAGE_NAME")
 echo "Starting recreated container $CONTAINER_NAME..."
 docker "${DOCKER_ARGS[@]}" >/dev/null
 
-trap - ERR
+# 9. Confirm the new container stays running and passes /health readiness before completing switch.
+echo "Waiting for $CONTAINER_NAME readiness probe (/health, timeout ${READY_TIMEOUT_SECONDS}s)..."
+DEADLINE=$(( $(date +%s) + READY_TIMEOUT_SECONDS ))
+READY=0
+while :; do
+  if [ "$(docker inspect -f '{{.State.Running}}' "$CONTAINER_NAME" 2>/dev/null || echo false)" != "true" ]; then
+    echo "ERROR: Recreated container $CONTAINER_NAME exited unexpectedly during startup." >&2
+    exit 1
+  fi
+  if docker exec "$CONTAINER_NAME" python -c 'import urllib.request; r = urllib.request.urlopen("http://127.0.0.1:8765/health", timeout=2); assert r.status == 200' >/dev/null 2>&1; then
+    READY=1
+    break
+  fi
+  if [ "$(date +%s)" -ge "$DEADLINE" ]; then
+    break
+  fi
+  sleep 1
+done
+
+if [ "$READY" -ne 1 ]; then
+  echo "ERROR: Recreated container $CONTAINER_NAME did not pass /health readiness within ${READY_TIMEOUT_SECONDS}s." >&2
+  exit 1
+fi
+
+MIGRATION_SUCCEEDED=1
 echo "Migration succeeded."
 echo "  Data dir:       $TALARIA_DATA_DIR"
 echo "  Backup archive: $BACKUP_ARCHIVE (mode 0600)"
