@@ -47,6 +47,41 @@ object BackgroundPolicy {
     fun shouldNotify(mode: String, foreground: Boolean, interactive: Boolean, locked: Boolean): Boolean =
         mode != "off" && (mode == "always" || !foreground || !interactive || locked)
 
+    /**
+     * Detects half-open / silently dropped WebSocket connections where no
+     * inbound frame (including pong) has arrived within [staleThresholdMs].
+     */
+    fun isConnectionStale(
+        lastInboundElapsedMs: Long,
+        nowElapsedMs: Long,
+        staleThresholdMs: Long = 65_000L,
+    ): Boolean {
+        if (lastInboundElapsedMs <= 0L) return false
+        return nowElapsedMs - lastInboundElapsedMs >= staleThresholdMs
+    }
+
+    /**
+     * Strips lightweight Markdown syntax so notification previews read cleanly
+     * without raw brackets, asterisks, or heading markers.
+     */
+    fun formatNotificationPreview(raw: String, maxChars: Int = 220): String {
+        val cleaned = raw
+            .replace(Regex("!\\[([^\\]]*)\\]\\([^)]*\\)"), "[$1]")
+            .replace(Regex("\\[([^\\]]+)\\]\\([^)]*\\)"), "$1")
+            .replace(Regex("(?m)^\\s{0,3}#{1,6}\\s+"), "")
+            .replace(Regex("(?m)^\\s*>\\s?"), "")
+            .replace(Regex("```[a-zA-Z0-9_-]*\\s*"), "")
+            .replace("```", "")
+            .replace(Regex("(\\*\\*|__|~~|`)(.*?)\\1"), "$2")
+            .replace(Regex("\\*([^\\*\\n]+)\\*"), "$1")
+            .replace(Regex("(?<![\\p{L}\\p{N}_])_([^_\\n]+)_(?![\\p{L}\\p{N}_])"), "$1")
+            .replace(Regex("[ \\t]+"), " ")
+            .replace(Regex("\\n{3,}"), "\n\n")
+            .trim()
+        if (cleaned.length <= maxChars) return cleaned
+        return cleaned.take(maxChars - 1).trimEnd() + "…"
+    }
+
     // A missing snapshot is not evidence that the server has no events.
     // Reconnects keep their own cursor even if the UI snapshot is newer.
     fun connectionCursor(

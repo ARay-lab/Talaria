@@ -41,6 +41,7 @@ class Turn:
     text: str = ""
     commentary: str = ""
     tools: list = field(default_factory=list)
+    proactive_ids: list[int] = field(default_factory=list)
     terminal: dict | None = None
 
     def push(self, kind, **data):
@@ -213,6 +214,21 @@ class ChatService:
     async def _consume(self, turn, msg, segment, attachments):
         tool_trace = turn.tools
         running_by_call = {}
+        proactive_messages = await self.repo.list_unconsumed_proactive_messages(
+            segment["id"],
+            before_message_id=msg["id"],
+            limit=5,
+        )
+        if hasattr(self.services.hermes, "select_proactive_context"):
+            _, included_proactive_ids = self.services.hermes.select_proactive_context(
+                proactive_messages
+            )
+            included_set = set(included_proactive_ids)
+            sent_proactive = [m for m in proactive_messages if int(m["id"]) in included_set]
+        else:
+            sent_proactive = proactive_messages
+            included_proactive_ids = [int(m["id"]) for m in sent_proactive]
+        turn.proactive_ids = included_proactive_ids
         async for event in self.services.hermes.stream_turn(
             msg["content_md"],
             segment_external_id=segment["external_id"],
@@ -220,6 +236,7 @@ class ChatService:
             message_id=str(turn.id),
             quote=msg["quote_ref"],
             attachments=attachments,
+            proactive_context=sent_proactive,
         ):
             if event.response_id and event.response_id != turn.response_id:
                 turn.response_id = event.response_id
@@ -362,6 +379,9 @@ class ChatService:
             logger.info("turn=%s status=%s elapsed=%.2f", turn.id, turn.state, time.monotonic() - start)
 
     async def _finish(self, turn, segment_id, state, value, *, queued_cancel=False):
+        if turn.stop.is_set() and state != "cancelled":
+            state = "cancelled"
+            value = ""
         turn.state = state
         for item in turn.tools:
             if item["status"] == "running":
@@ -390,6 +410,8 @@ class ChatService:
             await conn.execute(
                 "UPDATE turns SET status=?, result_id=? WHERE turn_id=?", (state, message["id"], turn.id)
             )
+            if state == "completed" and turn.proactive_ids:
+                await self.repo.mark_messages_context_consumed(turn.proactive_ids)
             message["reply_to_turn_id"] = turn.id
             data = dict(
                 turn_id=turn.id,

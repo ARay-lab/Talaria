@@ -156,6 +156,7 @@ class Repository:
     @staticmethod
     def _decode_message(row: Any) -> dict[str, Any]:
         data = dict(row)
+        data.pop("context_consumed_at", None)
         data["tool_trace"] = _loads(data.pop("tool_trace_json", "[]"), [])
         data["quote_ref"] = _loads(data.pop("quote_ref_json", None), None)
         data["attachments"] = [
@@ -235,6 +236,40 @@ class Repository:
                 (limit,),
             )
         return [self._decode_message(r) for r in rows]
+
+    async def list_unconsumed_proactive_messages(
+        self,
+        segment_id: int,
+        *,
+        before_message_id: int,
+        limit: int = 5,
+    ) -> list[dict[str, Any]]:
+        limit = max(1, min(limit, 20))
+        rows = await self.db.fetchall(
+            "SELECT * FROM ("
+            "SELECT m.*, s.external_id AS segment_external_id, NULL AS reply_to_turn_id "
+            "FROM messages m "
+            "JOIN context_segments s ON s.id = m.segment_id "
+            "WHERE m.segment_id = ? AND m.source_type = 'proactive' "
+            "AND m.context_consumed_at IS NULL AND m.id < ? "
+            "ORDER BY m.id DESC LIMIT ?"
+            ") ORDER BY id ASC",
+            (segment_id, before_message_id, limit),
+        )
+        return [self._decode_message(r) for r in rows]
+
+    async def mark_messages_context_consumed(self, message_ids: list[int]) -> None:
+        ids = [int(mid) for mid in dict.fromkeys(message_ids)]
+        if not ids:
+            return
+        now = utc_now()
+        placeholders = ",".join("?" for _ in ids)
+        async with self.db.transaction() as conn:
+            await conn.execute(
+                f"UPDATE messages SET context_consumed_at = ? "
+                f"WHERE id IN ({placeholders}) AND context_consumed_at IS NULL",
+                (now, *ids),
+            )
 
     # -------------------------------------------------------------- attachments
     async def add_attachment(

@@ -38,10 +38,12 @@ class MainActivity : FlutterActivity() {
     override fun onResume() {
         super.onResume()
         ServicePrefs.setAppForeground(true)
+        NotificationHelper.clearChatHistory()
     }
 
     override fun onPause() {
         ServicePrefs.setAppForeground(false)
+        BackgroundConnectionService.probe(this)
         super.onPause()
     }
 

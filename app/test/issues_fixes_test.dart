@@ -9,6 +9,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:talaria/app.dart';
 import 'package:talaria/core/api_client.dart';
+import 'package:talaria/core/brand.dart';
 import 'package:talaria/core/config.dart';
 import 'package:talaria/core/db/app_database.dart';
 import 'package:talaria/core/models.dart';
@@ -18,6 +19,7 @@ import 'package:talaria/core/ui_primitives.dart';
 import 'package:talaria/features/chat/chat_page.dart';
 import 'package:talaria/features/chat/markdown_view.dart';
 import 'package:talaria/features/chat/message_bubble.dart';
+import 'package:talaria/features/home_shell.dart';
 import 'package:talaria/features/settings/settings_page.dart';
 
 // 1x1 transparent PNG
@@ -247,14 +249,15 @@ void main() {
     expect(find.text('复制消息内容'), findsOneWidget);
     expect(find.text('引用并回复'), findsOneWidget);
 
-    // Tapping 选择内容 enables SelectionArea and shows 完成 banner.
+    // Tapping 选择内容 enables SelectionArea and activates selection mode (floating pill lives in ChatPage, #46).
     await tester.tap(find.text('选择内容'));
     await tester.pumpAndSettle();
     expect(find.byType(SelectionArea), findsOneWidget);
-    expect(find.text('完成'), findsOneWidget);
+    expect(container.read(selectingMessageIdProvider), 55);
+    expect(find.text('完成'), findsNothing);
 
     // Exit selection mode.
-    await tester.tap(find.text('完成'));
+    container.read(selectingMessageIdProvider.notifier).clear();
     await tester.pumpAndSettle();
     expect(find.byType(SelectionArea), findsNothing);
 
@@ -1588,6 +1591,129 @@ void main() {
     await tester.drag(listFinder, const Offset(0, 320));
     await tester.pumpAndSettle();
     expect(controller.offset, lessThan(settledBottom - 200));
+  });
+
+  testWidgets('#43 top header AssistantAvatar disables elevation shadow to keep fade clean',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({
+      'talaria.server_url': 'http://fake.test',
+      'talaria.token': 'tok',
+      'talaria.assistant_name': '哈维',
+    });
+    final prefs = await SharedPreferences.getInstance();
+    final api = _IssueTestApi();
+    final container = ProviderContainer(
+      overrides: [
+        sharedPreferencesProvider.overrideWithValue(prefs),
+        apiProvider.overrideWithValue(api),
+        profileProvider.overrideWith((ref) async => const ProfileInfo(assistantName: '哈维')),
+      ],
+    );
+    addTearDown(container.dispose);
+
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          theme: TalariaTheme.light(),
+          home: const HomeShell(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final avatar = tester.widget<AssistantAvatar>(find.byType(AssistantAvatar).first);
+    expect(avatar.elevated, isFalse);
+  });
+
+  testWidgets('#46 selection mode shows draggable floating pill instead of bubble header',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({
+      'talaria.server_url': 'http://fake.test',
+      'talaria.token': 'tok',
+    });
+    final prefs = await SharedPreferences.getInstance();
+    final container = ProviderContainer(
+      overrides: [
+        sharedPreferencesProvider.overrideWithValue(prefs),
+        profileProvider.overrideWith((ref) async => const ProfileInfo(assistantName: '哈维')),
+      ],
+    );
+    addTearDown(container.dispose);
+
+    final chat = container.read(chatControllerProvider.notifier);
+    chat.state = chat.state.copyWith(
+      messages: const [
+        Message(
+          id: 101,
+          segmentId: 1,
+          role: 'assistant',
+          contentMd: '这是一段用于测试选择模式浮窗的长回复内容。',
+          sourceType: 'agent',
+        ),
+      ],
+    );
+
+    await tester.binding.setSurfaceSize(const Size(390, 800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          theme: TalariaTheme.light(),
+          home: const Scaffold(body: ChatPage()),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const ValueKey('floating-selection-pill')), findsNothing);
+
+    container.read(selectingMessageIdProvider.notifier).select(101);
+    await tester.pumpAndSettle();
+
+    final pillFinder = find.byKey(const ValueKey('floating-selection-pill'));
+    expect(pillFinder, findsOneWidget);
+    expect(find.text('选择模式 · 拖动选取文字'), findsNothing);
+
+    final before = tester.getTopLeft(pillFinder);
+    await tester.drag(pillFinder, const Offset(-60, -80));
+    await tester.pumpAndSettle();
+    final after = tester.getTopLeft(pillFinder);
+    expect(after.dx, lessThan(before.dx - 20));
+    expect(after.dy, lessThan(before.dy - 20));
+
+    await tester.tap(find.text('完成'));
+    await tester.pumpAndSettle();
+    expect(container.read(selectingMessageIdProvider), isNull);
+    expect(pillFinder, findsNothing);
+
+    // #46 regression: 2.0x text scale must stay inside viewport bounds initially and after drag.
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          theme: TalariaTheme.light(),
+          builder: (context, child) => MediaQuery(
+            data: MediaQuery.of(context).copyWith(textScaler: const TextScaler.linear(2.0)),
+            child: child!,
+          ),
+          home: const Scaffold(body: ChatPage()),
+        ),
+      ),
+    );
+    container.read(selectingMessageIdProvider.notifier).select(101);
+    await tester.pumpAndSettle();
+
+    final rect2x = tester.getRect(pillFinder);
+    expect(rect2x.left, greaterThanOrEqualTo(0.0));
+    expect(rect2x.right, lessThanOrEqualTo(390.0));
+
+    await tester.drag(pillFinder, const Offset(300, 300));
+    await tester.pumpAndSettle();
+    final clampedRect = tester.getRect(pillFinder);
+    expect(clampedRect.right, lessThanOrEqualTo(390.0));
   });
 }
 

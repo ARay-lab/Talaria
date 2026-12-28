@@ -786,11 +786,165 @@ class _ChatPageState extends ConsumerState<ChatPage> with WidgetsBindingObserver
                   ),
                 ),
               ),
+              if (ref.watch(selectingMessageIdProvider) != null)
+                Positioned.fill(
+                  child: _FloatingSelectionOverlay(
+                    onDone: () => ref.read(selectingMessageIdProvider.notifier).clear(),
+                  ),
+                ),
             ],
           ),
         ),
         Composer(onOpenSettings: widget.onOpenSettings),
       ],
+    );
+  }
+}
+
+class _FloatingSelectionOverlay extends StatefulWidget {
+  const _FloatingSelectionOverlay({required this.onDone});
+
+  final VoidCallback onDone;
+
+  @override
+  State<_FloatingSelectionOverlay> createState() => _FloatingSelectionOverlayState();
+}
+
+class _FloatingSelectionOverlayState extends State<_FloatingSelectionOverlay> {
+  static const double _margin = 14;
+  static const Size _fallbackSize = Size(176, 46);
+
+  final GlobalKey _pillKey = GlobalKey();
+  Offset? _position;
+  Size _pillSize = _fallbackSize;
+
+  Size _measuredPillSize() {
+    final box = _pillKey.currentContext?.findRenderObject() as RenderBox?;
+    if (box != null && box.hasSize) {
+      return box.size;
+    }
+    return _pillSize;
+  }
+
+  Offset _clamp(Offset offset, Size bounds, Size pillSize) {
+    final maxX = (bounds.width - pillSize.width - _margin).clamp(_margin, double.infinity);
+    final maxY = (bounds.height - pillSize.height - _margin).clamp(_margin, double.infinity);
+    return Offset(
+      offset.dx.clamp(_margin, maxX),
+      offset.dy.clamp(_margin, maxY),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.talaria;
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final bounds = Size(constraints.maxWidth, constraints.maxHeight);
+        final maxPillWidth = (bounds.width - _margin * 2).clamp(120.0, double.infinity);
+        final defaultTop = (bounds.height * 0.56 - _pillSize.height / 2)
+            .clamp(_margin, (bounds.height - _pillSize.height - _margin).clamp(_margin, double.infinity));
+
+        final pill = GestureDetector(
+          onPanStart: (_) {
+            final measured = _measuredPillSize();
+            _pillSize = measured;
+            _position ??= _clamp(
+              Offset(bounds.width - measured.width - _margin, defaultTop),
+              bounds,
+              measured,
+            );
+          },
+          onPanUpdate: (details) {
+            final measured = _measuredPillSize();
+            setState(() {
+              _pillSize = measured;
+              final base = _position ??
+                  _clamp(
+                    Offset(bounds.width - measured.width - _margin, defaultTop),
+                    bounds,
+                    measured,
+                  );
+              _position = _clamp(base + details.delta, bounds, measured);
+            });
+          },
+          child: ConstrainedBox(
+            constraints: BoxConstraints(maxWidth: maxPillWidth),
+            child: Container(
+              key: _pillKey,
+              constraints: const BoxConstraints(minHeight: 46),
+              padding: const EdgeInsets.fromLTRB(12, 4, 6, 4),
+              decoration: BoxDecoration(
+                color: p.elevated,
+                borderRadius: BorderRadius.circular(999),
+                border: Border.all(color: p.hairline),
+                boxShadow: p.pillShadow,
+              ),
+              child: Row(
+                key: const ValueKey('floating-selection-pill'),
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(Icons.drag_indicator_rounded, size: 16, color: p.textSubtle),
+                  const SizedBox(width: 4),
+                  Flexible(
+                    child: Text(
+                      '拖动选字',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                            color: p.textMuted,
+                            fontWeight: FontWeight.w600,
+                          ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Semantics(
+                    button: true,
+                    label: '完成选择',
+                    child: Material(
+                      color: p.accent,
+                      borderRadius: BorderRadius.circular(999),
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(999),
+                        onTap: widget.onDone,
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+                          child: Text(
+                            '完成',
+                            maxLines: 1,
+                            style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                                  color: Colors.white,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+
+        final pos = _position == null ? null : _clamp(_position!, bounds, _pillSize);
+        return Stack(
+          children: [
+            if (pos == null)
+              Positioned(
+                right: _margin,
+                top: defaultTop,
+                child: pill,
+              )
+            else
+              Positioned(
+                left: pos.dx,
+                top: pos.dy,
+                child: pill,
+              ),
+          ],
+        );
+      },
     );
   }
 }

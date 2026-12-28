@@ -185,7 +185,6 @@ class MessageBubble extends ConsumerWidget {
         grouped: grouped,
         highlighted: highlighted,
         selectable: isSelecting,
-        onExitSelect: () => ref.read(selectingMessageIdProvider.notifier).clear(),
         onLongPress: () => _showMessageActions(context, ref),
         onQuote: () => _quoteMessage(ref),
         onCopyAll: () => _copyMessage(context),
@@ -240,10 +239,6 @@ class MessageBubble extends ConsumerWidget {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  if (isSelecting)
-                    _SelectionBanner(
-                      onDone: () => ref.read(selectingMessageIdProvider.notifier).clear(),
-                    ),
                   if (isError)
                     Padding(
                       padding: const EdgeInsets.only(bottom: 6),
@@ -314,64 +309,6 @@ class MessageBubble extends ConsumerWidget {
             ),
           ],
         ),
-      ),
-    );
-  }
-}
-
-class _SelectionBanner extends StatelessWidget {
-  const _SelectionBanner({required this.onDone, this.onUserBubble = false});
-
-  final VoidCallback onDone;
-  final bool onUserBubble;
-
-  @override
-  Widget build(BuildContext context) {
-    final p = context.talaria;
-    final fg = onUserBubble ? p.userBubbleText : p.accent;
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 8),
-      child: Row(
-        children: [
-          Icon(Icons.text_fields_rounded, size: 14, color: fg),
-          const SizedBox(width: 6),
-          Expanded(
-            child: Text(
-              '选择模式 · 拖动选取文字',
-              style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                    color: fg,
-                    fontWeight: FontWeight.w600,
-                  ),
-            ),
-          ),
-          Semantics(
-            button: true,
-            label: '完成选择',
-            child: SizedBox(
-              height: 48,
-              child: Material(
-                color: Colors.transparent,
-                borderRadius: BorderRadius.circular(999),
-                child: InkWell(
-                  borderRadius: BorderRadius.circular(999),
-                  onTap: onDone,
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 14),
-                    child: Center(
-                      child: Text(
-                        '完成',
-                        style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                              color: fg,
-                              fontWeight: FontWeight.w700,
-                            ),
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ),
-        ],
       ),
     );
   }
@@ -551,7 +488,6 @@ class _UserBubble extends StatelessWidget {
     required this.grouped,
     required this.highlighted,
     required this.selectable,
-    required this.onExitSelect,
     required this.onLongPress,
     required this.onQuote,
     required this.onCopyAll,
@@ -561,7 +497,6 @@ class _UserBubble extends StatelessWidget {
   final bool grouped;
   final bool highlighted;
   final bool selectable;
-  final VoidCallback onExitSelect;
   final VoidCallback onLongPress;
   final VoidCallback onQuote;
   final VoidCallback onCopyAll;
@@ -615,8 +550,6 @@ class _UserBubble extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  if (selectable)
-                    _SelectionBanner(onDone: onExitSelect, onUserBubble: true),
                   if (imageAttachments.isNotEmpty)
                     AttachmentList(
                       attachments: imageAttachments,

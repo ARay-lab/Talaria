@@ -60,13 +60,42 @@ class HermesClient:
     def http(self) -> httpx.AsyncClient:
         return self._client
 
+    @staticmethod
+    def select_proactive_context(
+        proactive_context: list[dict[str, Any]] | None,
+        *,
+        per_item_limit: int = 4000,
+        total_limit: int = 8000,
+    ) -> tuple[list[str], list[int]]:
+        blocks: list[str] = []
+        included_ids: list[int] = []
+        remaining = total_limit
+        for item in proactive_context or []:
+            content = str(item.get("content_md") or "").strip()
+            if not content or remaining <= 0:
+                continue
+            cap = min(per_item_limit, remaining)
+            if len(content) > cap:
+                content = content[:cap] + "…（内容已截断）"
+            remaining -= len(content)
+            ts = str(item.get("created_at") or "").strip()
+            header = f"[系统主动推送，非用户发言 | {ts}]" if ts else "[系统主动推送，非用户发言]"
+            blocks.append(f"{header}\n{content}")
+            if item.get("id") is not None:
+                included_ids.append(int(item["id"]))
+        return blocks, included_ids
+
     def _build_input(
         self,
         text: str,
         quote: dict[str, Any] | None,
         attachments: list[dict] | None,
+        proactive_context: list[dict[str, Any]] | None = None,
     ) -> str | list[dict]:
         parts: list[str] = []
+        proactive_blocks, _ = self.select_proactive_context(proactive_context)
+        if proactive_blocks:
+            parts.append("\n\n".join(proactive_blocks))
         if quote:
             q = quote.get("title") or quote.get("message_id") or quote.get("feed_item_id") or ""
             q_text = quote.get("content_md") or quote.get("summary") or quote.get("text") or ""
@@ -129,11 +158,14 @@ class HermesClient:
         message_id: str | int,
         quote: dict[str, Any] | None = None,
         attachments: list[dict] | None = None,
+        proactive_context: list[dict[str, Any]] | None = None,
         session_key: str | None = None,
     ) -> AsyncIterator[HermesEvent]:
         payload = {
             "model": self.settings.hermes_model,
-            "input": await asyncio.to_thread(self._build_input, text, quote, attachments),
+            "input": await asyncio.to_thread(
+                self._build_input, text, quote, attachments, proactive_context
+            ),
             "stream": True,
             "store": True,
             "conversation": f"talaria-{segment_external_id}",

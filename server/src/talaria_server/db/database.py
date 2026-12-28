@@ -34,6 +34,10 @@ class Database:
         await conn.execute("PRAGMA foreign_keys=ON")
         await conn.execute("PRAGMA busy_timeout=5000")
         await conn.executescript(SCHEMA_SQL)
+        async with conn.execute("PRAGMA table_info(messages)") as cur:
+            columns = {row["name"] for row in await cur.fetchall()}
+        if "context_consumed_at" not in columns:
+            await conn.execute("ALTER TABLE messages ADD COLUMN context_consumed_at TEXT")
         await conn.commit()
 
     async def close(self) -> None:

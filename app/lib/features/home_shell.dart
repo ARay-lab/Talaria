@@ -878,6 +878,7 @@ class _AssistantHeroIdentity extends StatelessWidget {
                         avatarUrl: avatar,
                         size: 46,
                         thinking: chat.streaming,
+                        elevated: false,
                       ),
                       Padding(
                         padding: const EdgeInsets.only(top: 36),

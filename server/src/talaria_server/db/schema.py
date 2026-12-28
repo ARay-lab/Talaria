@@ -17,6 +17,7 @@ CREATE TABLE IF NOT EXISTS messages (
     quote_ref_json TEXT,
     attachments_json TEXT NOT NULL DEFAULT '[]',
     source_type TEXT NOT NULL DEFAULT 'user',
+    context_consumed_at TEXT,
     created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_messages_segment ON messages(segment_id, id);

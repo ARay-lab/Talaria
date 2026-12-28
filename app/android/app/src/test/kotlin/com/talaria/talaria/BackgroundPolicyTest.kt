@@ -138,4 +138,25 @@ class BackgroundPolicyTest {
         assertEquals(BackgroundPolicy.CHANNEL_PROACTIVE, BackgroundPolicy.channelFor("chat.proactive", "important"))
         assertEquals(BackgroundPolicy.CHANNEL_PROACTIVE, BackgroundPolicy.channelFor("chat.proactive", "normal"))
     }
+
+    @Test
+    fun staleConnectionDetectorIdentifiesHalfOpenSockets() {
+        assertEquals(false, BackgroundPolicy.isConnectionStale(0L, 100_000L))
+        assertEquals(false, BackgroundPolicy.isConnectionStale(10_000L, 74_999L, 65_000L))
+        assertEquals(true, BackgroundPolicy.isConnectionStale(10_000L, 75_000L, 65_000L))
+        assertEquals(true, BackgroundPolicy.isConnectionStale(10_000L, 120_000L, 65_000L))
+    }
+
+    @Test
+    fun notificationPreviewStripsMarkdownNoiseAndTruncatesCleanly() {
+        val raw = "## 今日摘要\n> 请查看 [Thysrael/Horizon](https://github.com/Thysrael/Horizon) 中的 **关键更新**、*斜体*、_下划线_ 与 `config.yaml` (keep_snake_case)"
+        assertEquals(
+            "今日摘要\n请查看 Thysrael/Horizon 中的 关键更新、斜体、下划线 与 config.yaml (keep_snake_case)",
+            BackgroundPolicy.formatNotificationPreview(raw),
+        )
+        val longText = "a".repeat(300)
+        val truncated = BackgroundPolicy.formatNotificationPreview(longText, maxChars = 20)
+        assertEquals(20, truncated.length)
+        assertEquals(true, truncated.endsWith("…"))
+    }
 }
