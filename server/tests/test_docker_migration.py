@@ -208,7 +208,7 @@ def main():
         is_probe = bool(meta.get("is_probe"))
         if FAIL_STAGE == "unhealthy" and is_probe:
             sys.exit(1)
-        if FAIL_STAGE == "live_unhealthy" and not is_probe:
+        if FAIL_STAGE in ("live_unhealthy", "live_unhealthy_no_writes") and not is_probe:
             sys.exit(1)
         if HEALTH_PORT and rest[:2] == ["python", "-c"]:
             code = rest[2].replace("8765", HEALTH_PORT)
@@ -280,12 +280,33 @@ def main():
                 "envs": envs,
                 "user": user,
             }}
-            # Simulate a client receiving HTTP 201 and persisting a confirmed upload right after
-            # the live service port is published (before live readiness probe finishes/fails).
+            # Simulate a real client POST /api/v1/attachments -> HTTP 201 right after
+            # the live service port is published (before live readiness probe fails).
             if FAIL_STAGE == "live_unhealthy" and not is_probe and "/data" in mounts:
-                att_dir = Path(mounts["/data"]) / "attachments"
+                data_root = Path(mounts["/data"])
+                att_dir = data_root / "attachments"
                 att_dir.mkdir(parents=True, exist_ok=True)
-                (att_dir / "confirmed_upload.xlsx").write_bytes(b"PK\\x03\\x04confirmed-201-upload")
+                upload_code = (
+                    "import asyncio, httpx\\n"
+                    "from pathlib import Path\\n"
+                    "from httpx import ASGITransport\\n"
+                    "from talaria_server.config import Settings\\n"
+                    "from talaria_server.main import create_app\\n"
+                    "async def do_upload():\\n"
+                    f"    s = Settings(talaria_token={{envs.get('TALARIA_TOKEN', 'tok')!r}}, database_path=Path({{str(data_root / 'talaria.db')!r}}), attachments_dir=Path({{str(att_dir)!r}}), hermes_base_url='http://hermes.test', hermes_api_key='key')\\n"
+                    "    app = create_app(s)\\n"
+                    "    async with app.router.lifespan_context(app):\\n"
+                    "        async with httpx.AsyncClient(transport=ASGITransport(app=app), base_url='http://test') as c:\\n"
+                    "            r = await c.post('/api/v1/attachments', headers={{'Authorization': f'Bearer {{s.talaria_token}}'}}, files={{'file': ('confirmed_upload.xlsx', b'PK\\x03\\x04confirmed-201-upload', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')}})\\n"
+                    "            assert r.status_code == 201, r.text\\n"
+                    "            print(r.json()['id'])\\n"
+                    "asyncio.run(do_upload())\\n"
+                )
+                up_proc = subprocess.run([PYTHON_BIN, "-c", upload_code], capture_output=True, text=True)
+                if up_proc.returncode != 0:
+                    sys.stderr.write(up_proc.stderr)
+                    sys.exit(1)
+                state["uploaded_id"] = up_proc.stdout.strip().splitlines()[-1]
             save_state(state)
             print(cid)
             sys.exit(0)
@@ -322,11 +343,11 @@ def main():
             sys.exit(proc.returncode)
 
         if rest[:2] == ["python", "-c"]:
-            if "/dst" in mounts:
+            if "/dst" in mounts and "PRAGMA integrity_check" in rest[2]:
                 state = load_state()
                 record_staging_snapshot(state, "during_db_verify", mounts["/dst"])
                 save_state(state)
-            if FAIL_STAGE == "db_corrupt":
+            if FAIL_STAGE == "db_corrupt" and "PRAGMA integrity_check" in rest[2]:
                 print("malformed database disk image")
                 sys.exit(0)
             code = rest[2]
@@ -719,12 +740,33 @@ def test_migration_rolls_back_and_cleans_staging_on_pre_switch_failures(
     assert (src_vol / "attachments" / "oldatt1.xlsx").read_bytes() == b"PK\x03\x04orig"
 
 
-def test_migration_preserves_confirmed_write_when_live_probe_fails(tmp_path: Path):
+@pytest.mark.asyncio
+async def test_migration_keeps_live_service_and_confirmed_upload_downloadable_when_live_probe_fails(
+    tmp_path: Path,
+):
     bin_dir, state_file = _create_mock_docker(tmp_path)
 
     src_vol = tmp_path / "src-volume"
     src_vol.mkdir()
-    _seed_sqlite(src_vol / "talaria.db", "old-volume-message")
+    src_att = src_vol / "attachments"
+    src_att.mkdir()
+
+    # Seed real Talaria schema and an existing chat message in the old volume.
+    seed_settings = Settings(
+        talaria_token="tok",
+        database_path=src_vol / "talaria.db",
+        attachments_dir=src_att,
+        hermes_base_url="http://hermes.test",
+        hermes_api_key="key",
+    )
+    seed_app = create_app(seed_settings)
+    async with seed_app.router.lifespan_context(seed_app):
+        await seed_app.state.services.repo.add_message(
+            (await seed_app.state.services.repo.get_or_create_active_segment())["id"],
+            role="user",
+            content_md="旧卷里的历史消息",
+            source_type="user",
+        )
 
     state = json.loads(state_file.read_text(encoding="utf-8"))
     state["volumes"]["talaria-data"] = str(src_vol)
@@ -744,20 +786,76 @@ def test_migration_preserves_confirmed_write_when_live_probe_fails(tmp_path: Pat
         },
     )
     assert proc.returncode != 0
-    # New container was stopped & removed, and old container was rolled back and restarted.
+    assert "skipping rollback to stale volume" in proc.stderr.lower()
+
+    # Because a real HTTP 201 upload was committed to target_dir, the active live container
+    # MUST stay serving target_dir (NOT roll back to the stale old volume which would 404).
+    after_state = json.loads(state_file.read_text(encoding="utf-8"))
+    uploaded_id = after_state["uploaded_id"]
+    active = after_state["containers"]["talaria-server"]
+    assert active["running"] is True
+    assert active["id"] != "cid-old"
+    active_data_dir = Path(active["mounts"]["/data"])
+    assert active_data_dir == target_dir
+
+    # Verify downloading with the confirmed attachment ID against the active container's data dir returns 200 (not 404).
+    verify_settings = Settings(
+        talaria_token="tok",
+        database_path=active_data_dir / "talaria.db",
+        attachments_dir=active_data_dir / "attachments",
+        hermes_base_url="http://hermes.test",
+        hermes_api_key="key",
+    )
+    verify_app = create_app(verify_settings)
+    async with verify_app.router.lifespan_context(verify_app):
+        async with httpx.AsyncClient(
+            transport=ASGITransport(app=verify_app), base_url="http://test"
+        ) as client:
+            headers = {"Authorization": "Bearer tok"}
+            dl = await client.get(f"/api/v1/attachments/{uploaded_id}", headers=headers)
+            assert dl.status_code == 200
+            assert dl.content == b"PK\x03\x04confirmed-201-upload"
+
+            msgs = (await client.get("/api/v1/messages", headers=headers)).json()["messages"]
+            assert any("旧卷里的历史消息" in m["content_md"] for m in msgs)
+
+
+def test_migration_rolls_back_cleanly_when_live_probe_fails_without_writes(tmp_path: Path):
+    bin_dir, state_file = _create_mock_docker(tmp_path)
+
+    src_vol = tmp_path / "src-volume"
+    src_vol.mkdir()
+    _seed_sqlite(src_vol / "talaria.db", "old-volume-message")
+
+    state = json.loads(state_file.read_text(encoding="utf-8"))
+    state["volumes"]["talaria-data"] = str(src_vol)
+    state["containers"]["talaria-server"] = {"id": "cid-old", "running": True, "mounts": {"/data": str(src_vol)}}
+    state_file.write_text(json.dumps(state), encoding="utf-8")
+
+    target_dir = tmp_path / "srv-talaria" / "data"
+    proc = _run_migration(
+        bin_dir=bin_dir,
+        extra_env={
+            "MOCK_DOCKER_FAIL": "live_unhealthy_no_writes",
+            "READY_TIMEOUT_SECONDS": "1",
+            "TALARIA_DATA_DIR": str(target_dir),
+            "TALARIA_BACKUP_DIR": str(tmp_path / "srv-talaria" / "backups"),
+            "TALARIA_TOKEN": "tok",
+            "HERMES_API_KEY": "key",
+        },
+    )
+    assert proc.returncode != 0
+    # Zero writes occurred -> safe to stop/remove new container, remove promoted dir, and restore old container.
     after_state = json.loads(state_file.read_text(encoding="utf-8"))
     assert list(after_state["containers"].keys()) == ["talaria-server"]
     assert after_state["containers"]["talaria-server"]["id"] == "cid-old"
     assert after_state["containers"]["talaria-server"]["running"] is True
-    # Confirmed upload accepted while live port was published MUST be preserved for recovery!
-    confirmed_file = target_dir / "attachments" / "confirmed_upload.xlsx"
-    assert confirmed_file.is_file()
-    assert confirmed_file.read_bytes() == b"PK\x03\x04confirmed-201-upload"
+    assert not target_dir.exists()
 
 
-@pytest.mark.parametrize("fail_stage,expect_preserved", [("probe_crash", False), ("live_unhealthy", True)])
+@pytest.mark.parametrize("fail_stage", ["probe_crash", "live_unhealthy_no_writes"])
 def test_migration_cleans_up_new_container_when_no_old_container_exists(
-    tmp_path: Path, fail_stage: str, expect_preserved: bool
+    tmp_path: Path, fail_stage: str
 ):
     bin_dir, state_file = _create_mock_docker(tmp_path)
 
@@ -786,10 +884,7 @@ def test_migration_cleans_up_new_container_when_no_old_container_exists(
     # Newly created container MUST be stopped and removed even without any pre-existing container.
     after_state = json.loads(state_file.read_text(encoding="utf-8"))
     assert after_state["containers"] == {}
-    if expect_preserved:
-        assert (target_dir / "attachments" / "confirmed_upload.xlsx").is_file()
-    else:
-        assert not target_dir.exists()
+    assert not target_dir.exists()
 
 
 def test_migration_aborts_when_source_volume_missing_db(tmp_path: Path):

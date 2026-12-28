@@ -54,6 +54,7 @@ PROMOTED_IN_THIS_RUN=0
 PROBE_CONTAINER_ID=""
 NEW_CONTAINER_ID=""
 LIVE_PORT_PUBLISHED=0
+PRE_LIVE_SIGNATURE=""
 WAS_RUNNING=0
 CONTAINER_EXISTS=0
 CONTAINER_STOPPED=0
@@ -73,6 +74,51 @@ try:
 finally:
     conn.close()
 '
+
+# Snapshot SQLite table counts/max rowids and attachment filenames/sizes to detect whether the
+# live container accepted any confirmed writes after publishing the service port.
+DATA_SIGNATURE_PY='import json, pathlib, sqlite3
+root = pathlib.Path("/dst")
+att_dir = root / "attachments"
+files = []
+if att_dir.is_dir():
+    for p in sorted(att_dir.rglob("*")):
+        if p.is_file():
+            files.append([str(p.relative_to(att_dir)), p.stat().st_size])
+tables = {}
+db_path = root / "talaria.db"
+if db_path.is_file():
+    conn = sqlite3.connect(str(db_path), timeout=5)
+    try:
+        names = [
+            row[0]
+            for row in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type = ? AND name NOT LIKE ? ORDER BY name",
+                ("table", "sqlite_%"),
+            ).fetchall()
+        ]
+        for name in names:
+            qname = "\"" + name.replace("\"", "\"\"") + "\""
+            try:
+                cnt, max_id = conn.execute(f"SELECT COUNT(*), COALESCE(MAX(rowid), 0) FROM {qname}").fetchone()
+            except sqlite3.OperationalError:
+                cnt = conn.execute(f"SELECT COUNT(*) FROM {qname}").fetchone()[0]
+                max_id = 0
+            tables[name] = [cnt, max_id]
+    finally:
+        conn.close()
+print(json.dumps({"files": files, "tables": tables}, sort_keys=True))
+'
+
+compute_data_signature() {
+  local dir="$1"
+  local sig_args=(run --rm -v "${dir}:/dst")
+  if [ -n "$TALARIA_CONTAINER_USER" ]; then
+    sig_args+=(--user "$TALARIA_CONTAINER_USER")
+  fi
+  sig_args+=("$IMAGE_NAME" python -c "$DATA_SIGNATURE_PY")
+  docker "${sig_args[@]}"
+}
 
 wait_for_container_ready() {
   local target_ref="$1"
@@ -101,32 +147,45 @@ cleanup_on_exit() {
     exit 0
   fi
 
-  # Always stop and remove any probe or newly created container first (even if no old container existed).
+  # Always stop and remove any isolated portless probe container first.
   if [ -n "$PROBE_CONTAINER_ID" ]; then
     docker rm -f "$PROBE_CONTAINER_ID" >/dev/null 2>&1 || true
     PROBE_CONTAINER_ID=""
-  fi
-  if [ -n "$NEW_CONTAINER_ID" ]; then
-    echo "Stopping and removing newly created container $NEW_CONTAINER_ID..." >&2
-    docker rm -f "$NEW_CONTAINER_ID" >/dev/null 2>&1 || true
-    NEW_CONTAINER_ID=""
   fi
 
   if [ -n "$STAGING_ROOT" ] && [ -e "$STAGING_ROOT" ]; then
     rm -rf "$STAGING_ROOT" || true
   fi
 
-  # Preserve promoted data if the live service port was already published (clients may have
-  # received confirmed HTTP 201 writes). Only remove promoted data if failure occurred before
-  # publishing any service port (e.g. during isolated portless pre-probe).
-  if [ "$PROMOTED_IN_THIS_RUN" -eq 1 ] && [ -e "$TALARIA_DATA_DIR" ]; then
-    if [ "$LIVE_PORT_PUBLISHED" -eq 1 ]; then
-      echo "Preserving migrated data directory $TALARIA_DATA_DIR for recovery (live port was already published)." >&2
-    else
-      rm -rf "$TALARIA_DATA_DIR" || true
-      if [ "$TARGET_PREEXISTED" -eq 1 ]; then
-        mkdir -m 0750 "$TALARIA_DATA_DIR" || true
+  # If the live service port was already published, check whether any writes were committed
+  # to TALARIA_DATA_DIR before deciding whether it is safe to roll back to the old volume.
+  if [ "$LIVE_PORT_PUBLISHED" -eq 1 ] && [ -e "$TALARIA_DATA_DIR" ]; then
+    local post_live_signature
+    post_live_signature="$(compute_data_signature "$TALARIA_DATA_DIR" 2>/dev/null || echo "__signature_error__")"
+    if [ -z "$PRE_LIVE_SIGNATURE" ] || [ "$post_live_signature" != "$PRE_LIVE_SIGNATURE" ]; then
+      if [ -n "$NEW_CONTAINER_ID" ] && [ "$(docker inspect -f '{{.State.Running}}' "$NEW_CONTAINER_ID" 2>/dev/null || echo false)" = "true" ]; then
+        echo "WARNING: Readiness check failed AFTER confirmed writes were committed to $TALARIA_DATA_DIR." >&2
+        echo "Keeping live container $CONTAINER_NAME ($NEW_CONTAINER_ID) running on $TALARIA_DATA_DIR so confirmed data stays available; skipping rollback to stale volume '$SOURCE_VOLUME'." >&2
+      else
+        echo "WARNING: Live container exited AFTER confirmed writes were committed to $TALARIA_DATA_DIR." >&2
+        echo "Preserving $TALARIA_DATA_DIR and skipping rollback to stale volume '$SOURCE_VOLUME' so confirmed writes are not hidden." >&2
       fi
+      echo "Migration exited with errors (exit $exit_code). Original volume '$SOURCE_VOLUME' was not modified." >&2
+      exit "$exit_code"
+    fi
+  fi
+
+  # Safe to clean up newly created container (zero confirmed writes occurred on TALARIA_DATA_DIR).
+  if [ -n "$NEW_CONTAINER_ID" ]; then
+    echo "Stopping and removing newly created container $NEW_CONTAINER_ID..." >&2
+    docker rm -f "$NEW_CONTAINER_ID" >/dev/null 2>&1 || true
+    NEW_CONTAINER_ID=""
+  fi
+
+  if [ "$PROMOTED_IN_THIS_RUN" -eq 1 ] && [ -e "$TALARIA_DATA_DIR" ]; then
+    rm -rf "$TALARIA_DATA_DIR" || true
+    if [ "$TARGET_PREEXISTED" -eq 1 ]; then
+      mkdir -m 0750 "$TALARIA_DATA_DIR" || true
     fi
   fi
 
@@ -327,7 +386,9 @@ docker stop "$PROBE_CONTAINER_ID" >/dev/null
 docker rm "$PROBE_CONTAINER_ID" >/dev/null
 PROBE_CONTAINER_ID=""
 
-# 9. Switch live container while keeping original container (renamed) and original volume for rollback.
+# 9. Record pre-live data baseline, then switch live container while keeping original container & volume.
+PRE_LIVE_SIGNATURE="$(compute_data_signature "$TALARIA_DATA_DIR")"
+
 if [ "$CONTAINER_EXISTS" -eq 1 ]; then
   BACKUP_CONTAINER="${CONTAINER_NAME}-pre-migration-${TS}"
   echo "Preserving previous container as $BACKUP_CONTAINER..."
