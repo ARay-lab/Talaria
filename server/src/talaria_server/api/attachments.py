@@ -14,7 +14,9 @@ async def upload_attachment(request: Request, file: UploadFile = File(...)):
     limit = services.settings.max_attachment_bytes
     data = await file.read(limit + 1)
     if len(data) > limit:
-        raise HTTPException(status_code=413, detail="Attachment exceeds size limit")
+        limit_mb = limit / (1024 * 1024)
+        label = f"{limit_mb:g} MB" if limit >= 1024 * 1024 else f"{limit} B"
+        raise HTTPException(status_code=413, detail=f"附件超过大小限制（最大 {label}）")
     if not data:
         raise HTTPException(status_code=422, detail="Attachment is empty")
     return await services.save_attachment(

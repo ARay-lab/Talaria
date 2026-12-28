@@ -27,6 +27,22 @@ String _detail(http.Response response) {
       : 'HTTP ${response.statusCode}: ${response.body}';
 }
 
+MediaType _resolveUploadMediaType(String filename, String? mimeType) {
+  final raw = mimeType?.trim();
+  if (raw != null && raw.isNotEmpty) {
+    try {
+      final parsed = MediaType.parse(raw);
+      if (parsed.mimeType.toLowerCase() != 'application/octet-stream' ||
+          parsed.parameters.isNotEmpty) {
+        return parsed;
+      }
+    } on FormatException {
+      // Fall back to filename-based inference below.
+    }
+  }
+  return _mediaTypeFor(filename) ?? MediaType('application', 'octet-stream');
+}
+
 MediaType? _mediaTypeFor(String filename) {
   final lower = filename.toLowerCase();
   if (lower.endsWith('.png')) return MediaType('image', 'png');
@@ -36,7 +52,22 @@ MediaType? _mediaTypeFor(String filename) {
   if (lower.endsWith('.webp')) return MediaType('image', 'webp');
   if (lower.endsWith('.gif')) return MediaType('image', 'gif');
   if (lower.endsWith('.pdf')) return MediaType('application', 'pdf');
-  if (lower.endsWith('.txt') || lower.endsWith('.md')) {
+  if (lower.endsWith('.csv')) return MediaType('text', 'csv');
+  if (lower.endsWith('.tsv')) return MediaType('text', 'tab-separated-values');
+  if (lower.endsWith('.json')) return MediaType('application', 'json');
+  if (lower.endsWith('.xml')) return MediaType('application', 'xml');
+  if (lower.endsWith('.yaml') || lower.endsWith('.yml')) {
+    return MediaType('text', 'yaml');
+  }
+  if (lower.endsWith('.xlsx')) {
+    return MediaType('application', 'vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+  }
+  if (lower.endsWith('.xls')) return MediaType('application', 'vnd.ms-excel');
+  if (lower.endsWith('.docx')) {
+    return MediaType('application', 'vnd.openxmlformats-officedocument.wordprocessingml.document');
+  }
+  if (lower.endsWith('.zip')) return MediaType('application', 'zip');
+  if (lower.endsWith('.txt') || lower.endsWith('.md') || lower.endsWith('.log')) {
     return MediaType('text', 'plain');
   }
   return MediaType('application', 'octet-stream');
@@ -322,7 +353,7 @@ class TalariaApi {
       'file',
       Uint8List.fromList(bytes),
       filename: filename,
-      contentType: _mediaTypeFor(filename),
+      contentType: _resolveUploadMediaType(filename, mimeType),
     ));
     final streamed = await _client.send(request);
     final response = await http.Response.fromStream(streamed);

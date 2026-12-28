@@ -123,8 +123,18 @@ class _HomeShellState extends ConsumerState<HomeShell> {
     await _openShareSheet(content);
   }
 
+  void _dismissKeyboard() {
+    FocusManager.instance.primaryFocus?.unfocus();
+  }
+
+  void _openDrawer() {
+    _dismissKeyboard();
+    _scaffoldKey.currentState?.openDrawer();
+  }
+
   Future<void> _openShareSheet(SharedContent content) async {
     if (_openingShare || !mounted) return;
+    _dismissKeyboard();
     _openingShare = true;
     String? result;
     try {
@@ -202,12 +212,14 @@ class _HomeShellState extends ConsumerState<HomeShell> {
 
   Future<void> _openSettings() async {
     if (!mounted) return;
+    _dismissKeyboard();
     await Navigator.of(context).push(
       MaterialPageRoute<void>(builder: (_) => const SettingsPage()),
     );
   }
 
   void _openInbox() {
+    _dismissKeyboard();
     final api = ref.read(apiProvider);
     Navigator.pop(context);
     if (api == null) return;
@@ -292,6 +304,7 @@ class _HomeShellState extends ConsumerState<HomeShell> {
   }
 
   void _openAssistantStatusSheet(AppConfig config, ChatState chat, ProfileInfo? profile) {
+    _dismissKeyboard();
     final p = context.talaria;
     final name = config.assistantNameOverride.trim().isNotEmpty
         ? config.assistantNameOverride.trim()
@@ -376,6 +389,7 @@ class _HomeShellState extends ConsumerState<HomeShell> {
   }
 
   void _openSearch() {
+    _dismissKeyboard();
     final config = ref.read(configProvider);
     final profile = ref.read(profileProvider).value;
     final assistantName = config.assistantNameOverride.trim().isNotEmpty
@@ -445,13 +459,16 @@ class _HomeShellState extends ConsumerState<HomeShell> {
 
     final unread = feed.unreadCount;
     final hasCompact = ref.watch(commandsProvider).value?.any((c) => c.name == 'compact') ?? false;
-    final isSelectingMessage = ref.watch(selectingMessageIdProvider) != null;
+    final hasActiveSelection = ref.watch(activeTextSelectionProvider);
 
     return Scaffold(
       key: _scaffoldKey,
       backgroundColor: p.canvas,
-      drawerEnableOpenDragGesture: true,
+      drawerEnableOpenDragGesture: !hasActiveSelection,
       drawerEdgeDragWidth: 64,
+      onDrawerChanged: (opened) {
+        if (opened) _dismissKeyboard();
+      },
       drawer: _buildDrawer(context, config, chat, unread),
       body: Column(
         children: [
@@ -462,7 +479,7 @@ class _HomeShellState extends ConsumerState<HomeShell> {
             profile: profile,
             unreadCount: unread,
             hasCompact: hasCompact,
-            onOpenDrawer: () => _scaffoldKey.currentState?.openDrawer(),
+            onOpenDrawer: _openDrawer,
             onTapAssistant: () => _openAssistantStatusSheet(config, chat, profile),
             onChatMenu: _onChatMenu,
             onRefreshFeed: () => ref.read(feedControllerProvider.notifier).refresh(),
@@ -470,7 +487,7 @@ class _HomeShellState extends ConsumerState<HomeShell> {
           Expanded(
             child: RawGestureDetector(
               behavior: HitTestBehavior.translucent,
-              gestures: isSelectingMessage
+              gestures: hasActiveSelection
                   ? const <Type, GestureRecognizerFactory>{}
                   : <Type, GestureRecognizerFactory>{
                       _RightOnlyHorizontalDragGestureRecognizer:
@@ -489,7 +506,7 @@ class _HomeShellState extends ConsumerState<HomeShell> {
                               _drawerSwipeDx += details.delta.dx;
                               if (!_drawerOpenedInSwipe && _drawerSwipeDx >= 48.0) {
                                 _drawerOpenedInSwipe = true;
-                                _scaffoldKey.currentState?.openDrawer();
+                                _openDrawer();
                               }
                             }
                             ..onEnd = (details) {
@@ -498,7 +515,7 @@ class _HomeShellState extends ConsumerState<HomeShell> {
                                   _drawerSwipeDx > 16.0 &&
                                   velocity > 260.0) {
                                 _drawerOpenedInSwipe = true;
-                                _scaffoldKey.currentState?.openDrawer();
+                                _openDrawer();
                               }
                               _drawerSwipeDx = 0.0;
                               _drawerOpenedInSwipe = false;
@@ -513,9 +530,15 @@ class _HomeShellState extends ConsumerState<HomeShell> {
               child: IndexedStack(
                 index: _index,
                 children: [
-                  ChatPage(onOpenSettings: () => unawaited(_openSettings())),
+                  ChatPage(
+                    onOpenSettings: () => unawaited(_openSettings()),
+                    onOpenDrawer: _openDrawer,
+                  ),
                   feed_page.FeedPage(
-                    onOpenChat: () => setState(() => _index = 0),
+                    onOpenChat: () {
+                      _dismissKeyboard();
+                      setState(() => _index = 0);
+                    },
                     onOpenSettings: () => unawaited(_openSettings()),
                   ),
                 ],
@@ -531,6 +554,7 @@ class _HomeShellState extends ConsumerState<HomeShell> {
     final p = context.talaria;
     final textTheme = Theme.of(context).textTheme;
     void go(int index) {
+      _dismissKeyboard();
       Navigator.of(context).pop();
       setState(() => _index = index);
     }

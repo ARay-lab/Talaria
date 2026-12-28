@@ -26,6 +26,7 @@ class Settings:
     port: int = 8765
     database_path: Path = field(default_factory=lambda: Path("data/talaria.db"))
     attachments_dir: Path = field(default_factory=lambda: Path("data/attachments"))
+    host_attachments_dir: Path | None = None
     hermes_base_url: str = "http://127.0.0.1:8642"
     hermes_api_key: str | None = None
     hermes_model: str = "hermes-agent"
@@ -35,19 +36,21 @@ class Settings:
     commands_file: Path | None = None
     assistant_name: str = "Hermes"
     assistant_avatar_url: str | None = None
-    max_attachment_bytes: int = 25 * 1024 * 1024
+    max_attachment_bytes: int = 5 * 1024 * 1024
     log_level: str = "INFO"
 
     @classmethod
     def from_env(cls) -> "Settings":
         commands_file = os.getenv("TALARIA_COMMANDS_FILE")
         bridge = os.getenv("HERMES_COMMAND_BRIDGE_URL")
+        host_attachments = (os.getenv("TALARIA_HOST_ATTACHMENTS_DIR") or "").strip()
         return cls(
             talaria_token=os.getenv("TALARIA_TOKEN", "talaria-dev-token"),
             host=os.getenv("TALARIA_HOST", "0.0.0.0"),
             port=int(os.getenv("TALARIA_PORT", "8765")),
             database_path=_path_env("TALARIA_DB_PATH", Path("data/talaria.db")),
             attachments_dir=_path_env("TALARIA_ATTACHMENTS_DIR", Path("data/attachments")),
+            host_attachments_dir=Path(host_attachments).expanduser() if host_attachments else None,
             hermes_base_url=os.getenv("HERMES_BASE_URL", "http://127.0.0.1:8642").rstrip("/"),
             hermes_api_key=os.getenv("HERMES_API_KEY") or os.getenv("API_SERVER_KEY"),
             hermes_model=os.getenv("HERMES_MODEL", "hermes-agent"),
@@ -57,6 +60,6 @@ class Settings:
             commands_file=Path(commands_file).expanduser() if commands_file else None,
             assistant_name=os.getenv("TALARIA_ASSISTANT_NAME", "Hermes"),
             assistant_avatar_url=os.getenv("TALARIA_ASSISTANT_AVATAR_URL"),
-            max_attachment_bytes=int(os.getenv("TALARIA_MAX_ATTACHMENT_BYTES", str(25 * 1024 * 1024))),
+            max_attachment_bytes=int(os.getenv("TALARIA_MAX_ATTACHMENT_BYTES", str(5 * 1024 * 1024))),
             log_level=os.getenv("TALARIA_LOG_LEVEL", "INFO"),
         )

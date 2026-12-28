@@ -53,9 +53,22 @@ Upgrade the server first. Tables are added on startup. Keep the existing data di
 Wait for the queue to drain before rollback. Native clients detect `turn_protocol: 1`
 in the history response and retain legacy chat support on older servers.
 
-Images (PNG, JPEG, WebP or GIF) are passed as inline `input_image` parts. UTF-8 text is
-limited to 64 KiB per file. The upload limit also applies to the combined size per turn.
-Other formats are stored for download. The selected model must support vision for images.
+Images (PNG, JPEG, WebP or GIF) are passed as inline `input_image` parts. Common text files
+(UTF-8 or GB18030, e.g. `.txt`, `.md`, `.csv`, `.json`, `.yaml`, `.log`) inline up to 64 KiB
+with their path when their encoding is unambiguous (explicit `charset`, UTF-8 BOM, or unique
+strict decode); ambiguous text files and all other formats (such as `.xlsx`, `.pdf`, or larger
+files) are passed to Hermes as file metadata + accessible path (configurable via
+`TALARIA_HOST_ATTACHMENTS_DIR`) so Hermes decides how to read them. When running Talaria Server in Docker alongside a host-installed Hermes, bind-mount a dedicated
+host directory (outside `0700` home directories) to `/data`, grant traversal on the data dir
+and read access on `attachments/` only to the Hermes user (via a dedicated shared group with
+`2750` `setgid` or POSIX ACLs, never world-readable), and set `TALARIA_HOST_ATTACHMENTS_DIR`
+to that host attachments directory. Talaria Server writes `talaria.db` as `0600` and uploaded
+attachments as `0640`. When upgrading an existing Docker `talaria-data` named-volume
+deployment, use `server/scripts/migrate_docker_data.sh` so source validation, non-empty target
+protection, `0700`/`0600` backups, staged copy + SHA-256/SQLite integrity checks, least-privilege
+permissions, and rollback safety are enforced before switching mounts. Default upload and
+per-turn limit is 5 MB (`TALARIA_MAX_ATTACHMENT_BYTES`). The selected model must support vision
+for images.
 
 ### Slash commands
 
@@ -106,7 +119,7 @@ All REST and WS endpoints require Bearer auth. WSS accepts `Authorization` heade
 | `GET /api/v1/spaces/inbox` | Shared inbox entries and attachment metadata |
 | `GET /api/v1/commands`, `POST /api/v1/commands/exec` | Dynamic commands / lossless pass-through |
 | `POST /api/v1/interactions` | OpenUI card action / form submission |
-| `POST /api/v1/attachments`, `GET /api/v1/attachments/{id}` | Upload / authenticated download (default 25 MB limit) |
+| `POST /api/v1/attachments`, `GET /api/v1/attachments/{id}` | Upload / authenticated download (default 5 MB limit) |
 | `POST /api/v1/share` | Share to `chat` (background Hermes turn), `feed` or `space` |
 | `GET/POST /api/v1/feed`, `PATCH /api/v1/feed/{id}`, `POST /api/v1/feed/{id}/read` | Feed stream and read/star/archive state |
 | `GET/PATCH /api/v1/profile` | Assistant name/avatar, theme and server health |

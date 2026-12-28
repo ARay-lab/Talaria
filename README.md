@@ -110,16 +110,69 @@ uvicorn talaria_server.main:app --app-dir server/src --host 0.0.0.0 --port 8765
 
 #### Option B: Run with Docker
 
+Mount a dedicated host directory outside `0700` home directories (for example `/srv/talaria/data`), grant traversal on the data directory and read access on `attachments/` **only** to the Hermes host account (via a dedicated shared group or POSIX ACL, never world-readable), and pass the host-side attachments path via `TALARIA_HOST_ATTACHMENTS_DIR`. Talaria Server writes `talaria.db` as `0600` and new attachments as `0640`, so combined with `2750` (`setgid`) on `attachments/` (or a default POSIX ACL), Hermes can read both existing and newly uploaded attachments while unrelated host users have no access.
+
+**Fresh install:**
+
 ```bash
 docker build -t talaria-server ./server
+
+# Create a dedicated shared group for Talaria + the host Hermes user
+sudo groupadd -f talaria-hermes
+sudo usermod -aG talaria-hermes "${HERMES_USER}"   # replace with the host user running Hermes
+# If the container runs as your local UID, also add yourself or use a dedicated talaria UID.
+TALARIA_UID="$(id -u)"
+HERMES_GID="$(getent group talaria-hermes | cut -d: -f3)"
+
+TALARIA_DATA_DIR="/srv/talaria/data"
+sudo install -d -m 0755 /srv/talaria
+sudo install -d -o "${TALARIA_UID}" -g "${HERMES_GID}" -m 0750 "${TALARIA_DATA_DIR}"
+sudo install -d -o "${TALARIA_UID}" -g "${HERMES_GID}" -m 2750 "${TALARIA_DATA_DIR}/attachments"
+
 docker run -d --name talaria-server \
+  --user "${TALARIA_UID}:${HERMES_GID}" \
   -p 8765:8765 \
-  -v talaria-data:/data \
+  -v "${TALARIA_DATA_DIR}:/data" \
   -e TALARIA_TOKEN="replace-with-a-long-random-token" \
+  -e TALARIA_HOST_ATTACHMENTS_DIR="${TALARIA_DATA_DIR}/attachments" \
   -e HERMES_BASE_URL="http://host.docker.internal:8642" \
   -e HERMES_API_KEY="replace-with-Hermes-API_SERVER_KEY" \
   talaria-server
 ```
+
+*(Prefer POSIX ACLs over a shared group? Keep `0750` / `0640` with no world bits and grant only the Hermes account: `sudo setfacl -m "u:${HERMES_USER}:x" "${TALARIA_DATA_DIR}" && sudo setfacl -R -m "u:${HERMES_USER}:rX" "${TALARIA_DATA_DIR}/attachments" && sudo setfacl -d -m "u:${HERMES_USER}:rX" "${TALARIA_DATA_DIR}/attachments"`.)*
+
+**Upgrading an existing `talaria-data` named-volume deployment:**
+
+> **Important:** Both SQLite (`talaria.db`) and `attachments/` live under `/data`. Never point an existing deployment at an empty host directory without migrating `/data`, and never overwrite a non-empty target directory. Use the bundled migration script [`server/scripts/migrate_docker_data.sh`](./server/scripts/migrate_docker_data.sh), which runs with `set -euo pipefail` + `umask 077`, verifies the source volume & `talaria.db` exist, refuses non-empty target directories, creates a private `0700`/`0600` backup archive, copies into an isolated staging directory, verifies full SHA-256 file parity + SQLite `PRAGMA integrity_check`, sets least-privilege permissions (`data` `0750`, `talaria.db*` `0600`, `attachments/` `2750`, attachment files `0640`), and rolls back automatically if any step fails while keeping the original container (renamed) and `talaria-data` volume intact.
+
+```bash
+docker build -t talaria-server ./server
+
+# Dedicated group (or pass HERMES_USER=<user> to apply POSIX ACLs instead)
+sudo groupadd -f talaria-hermes
+sudo usermod -aG talaria-hermes "${HERMES_USER}"
+TALARIA_UID="$(id -u)"
+HERMES_GID="$(getent group talaria-hermes | cut -d: -f3)"
+
+sudo \
+  SOURCE_VOLUME="talaria-data" \
+  CONTAINER_NAME="talaria-server" \
+  IMAGE_NAME="talaria-server" \
+  TALARIA_DATA_DIR="/srv/talaria/data" \
+  TALARIA_BACKUP_DIR="/srv/talaria/backups" \
+  HERMES_GROUP="talaria-hermes" \
+  TALARIA_CONTAINER_USER="${TALARIA_UID}:${HERMES_GID}" \
+  TALARIA_TOKEN="replace-with-a-long-random-token" \
+  HERMES_BASE_URL="http://host.docker.internal:8642" \
+  HERMES_API_KEY="replace-with-Hermes-API_SERVER_KEY" \
+  ./server/scripts/migrate_docker_data.sh
+```
+
+Before removing the renamed rollback container or original `talaria-data` volume (`docker volume rm talaria-data`), verify:
+1. Existing chat history and Feed items still appear (`GET /api/v1/messages` or in the app).
+2. Existing attachments still download (`GET /api/v1/attachments/<id>`).
+3. Running as `${HERMES_USER}`, Hermes can read both migrated old attachments and newly uploaded `.xlsx` / >64 KiB text files under `/srv/talaria/data/attachments/`, while an unrelated host user gets `Permission denied` on both attachments and `/srv/talaria/backups/`.
 
 See [`server/README.md`](./server/README.md) for API details, systemd setup, and optional slash-command bridge configuration.
 

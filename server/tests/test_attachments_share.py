@@ -32,6 +32,57 @@ async def test_attachment_upload_download_auth_and_size_limit(app, client, auth_
 
 
 @pytest.mark.asyncio
+async def test_attachment_defaults_to_5mb_and_guesses_mime_for_octet_stream(
+    app, client, auth_headers
+):
+    from talaria_server.config import Settings
+
+    assert Settings().max_attachment_bytes == 5 * 1024 * 1024
+
+    r = await client.post(
+        "/api/v1/attachments",
+        headers=auth_headers,
+        files={"file": ("alipay.csv", "时间,金额\n2026-12-28,12.5\n".encode("gb18030"), "application/octet-stream")},
+    )
+    assert r.status_code == 201
+    meta = r.json()
+    assert meta["mime_type"] == "text/csv"
+    assert meta["kind"] == "file"
+
+    xlsx = await client.post(
+        "/api/v1/attachments",
+        headers=auth_headers,
+        files={"file": ("wechat.xlsx", b"PK\x03\x04fake-xlsx", "application/octet-stream")},
+    )
+    assert xlsx.status_code == 201
+    assert xlsx.json()["kind"] == "file"
+
+    gz = await client.post(
+        "/api/v1/attachments",
+        headers=auth_headers,
+        files={"file": ("report.csv.gz", b"\x1f\x8b\x08\x00fake-gzip", "application/octet-stream")},
+    )
+    assert gz.status_code == 201
+    assert gz.json()["mime_type"] == "application/gzip"
+    assert gz.json()["kind"] == "file"
+
+    gbk_bytes = "时间,金额\n2026-12-28,12.5\n".encode("gb18030")
+    gbk = await client.post(
+        "/api/v1/attachments",
+        headers=auth_headers,
+        files={"file": ("bill.csv", gbk_bytes, "text/csv; charset=gb18030")},
+    )
+    assert gbk.status_code == 201
+    gbk_meta = gbk.json()
+    assert gbk_meta["mime_type"] == "text/csv; charset=gb18030"
+    dl = await client.get(gbk_meta["url"], headers=auth_headers)
+    assert dl.status_code == 200
+    assert dl.content == gbk_bytes
+    assert "charset=gb18030" in dl.headers.get("content-type", "").lower()
+    assert "charset=utf-8" not in dl.headers.get("content-type", "").lower()
+
+
+@pytest.mark.asyncio
 async def test_share_to_chat_saves_message_and_runs_background_turn(app, client, auth_headers):
     fake = FakeHermes(events=happy_events())
     app.state.services.hermes = fake
@@ -124,3 +175,143 @@ async def test_profile_get_and_patch(app, client, auth_headers):
     assert r.json()["assistant"]["name"] == "飞鞋"
     r = await client.get("/api/v1/profile", headers=auth_headers)
     assert r.json()["assistant"]["avatar_url"] == "https://example.com/a.png"
+
+
+@pytest.mark.asyncio
+async def test_docker_data_migration_preserves_history_downloads_and_hermes_host_read(
+    tmp_path, auth_headers
+):
+    import json
+    import re
+    import shutil
+    from pathlib import Path
+
+    import httpx
+    from httpx import ASGITransport
+
+    from talaria_server.config import Settings
+    from talaria_server.hermes.client import HermesClient
+    from talaria_server.main import create_app
+
+    old_volume = tmp_path / "talaria-data-volume"
+    old_volume.mkdir()
+    container_data = tmp_path / "container-data-mount"
+    container_data.symlink_to(old_volume)
+
+    legacy_xlsx = b"PK\x03\x04legacy-bill-bytes-2026"
+
+    # Phase 1: existing named-volume container stores a message and an attachment under /data.
+    old_settings = Settings(
+        talaria_token="test-token",
+        database_path=container_data / "talaria.db",
+        attachments_dir=container_data / "attachments",
+        hermes_base_url="http://hermes.test",
+        hermes_api_key="hermes-key",
+        hermes_model="hermes-agent",
+        hermes_session_key="talaria-test",
+    )
+    old_app = create_app(old_settings)
+    async with old_app.router.lifespan_context(old_app):
+        old_app.state.services.hermes = FakeHermes(events=happy_events())
+        async with httpx.AsyncClient(
+            transport=ASGITransport(app=old_app), base_url="http://test"
+        ) as old_client:
+            up = await old_client.post(
+                "/api/v1/attachments",
+                headers=auth_headers,
+                files={
+                    "file": (
+                        "legacy_bill.xlsx",
+                        legacy_xlsx,
+                        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    )
+                },
+            )
+            assert up.status_code == 201
+            old_att_id = up.json()["id"]
+
+            shared = await old_client.post(
+                "/api/v1/share",
+                headers=auth_headers,
+                json={
+                    "target": "chat",
+                    "text": "旧账单记录",
+                    "attachment_ids": [old_att_id],
+                },
+            )
+            assert shared.status_code == 202
+            assert [e async for e in old_app.state.services.chat.stream(shared.json()["turn_id"])]
+
+    # Phase 2: migrate complete /data contents to a host directory, preserving the original volume.
+    host_data = tmp_path / "host-talaria-data"
+    shutil.copytree(old_volume, host_data)
+    container_data.unlink()
+    container_data.symlink_to(host_data)
+
+    # Phase 3: recreated container mounts migrated host directory and configures TALARIA_HOST_ATTACHMENTS_DIR.
+    opened_by_hermes: list[tuple[Path, bytes]] = []
+
+    def hermes_handler(request: httpx.Request) -> httpx.Response:
+        prompt = json.loads(request.content)["input"]
+        match = re.search(rf"本地路径:\s*(.+{re.escape(old_att_id)}\.xlsx)", prompt)
+        assert match is not None, prompt
+        host_path = Path(match.group(1).strip())
+        assert str(host_path).startswith(str(host_data / "attachments"))
+        opened_by_hermes.append((host_path, host_path.read_bytes()))
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/event-stream"},
+            content=(
+                'data: {"type":"response.output_text.delta","delta":"已读取旧附件"}\n\n'
+                'data: {"type":"response.completed","response":{"id":"resp-migrated"}}\n\n'
+            ).encode(),
+        )
+
+    new_settings = Settings(
+        talaria_token="test-token",
+        database_path=container_data / "talaria.db",
+        attachments_dir=container_data / "attachments",
+        host_attachments_dir=host_data / "attachments",
+        hermes_base_url="http://hermes.test",
+        hermes_api_key="hermes-key",
+        hermes_model="hermes-agent",
+        hermes_session_key="talaria-test",
+    )
+    new_app = create_app(new_settings)
+    async with new_app.router.lifespan_context(new_app):
+        new_app.state.services.hermes = HermesClient(
+            new_settings, transport=httpx.MockTransport(hermes_handler)
+        )
+        async with httpx.AsyncClient(
+            transport=ASGITransport(app=new_app), base_url="http://test"
+        ) as new_client:
+            # 1) Old chat history is still visible.
+            history = await new_client.get("/api/v1/messages", headers=auth_headers)
+            assert history.status_code == 200
+            messages = history.json()["messages"]
+            assert any("旧账单记录" in m["content_md"] for m in messages)
+
+            # 2) Old attachment still downloads with identical bytes.
+            dl = await new_client.get(f"/api/v1/attachments/{old_att_id}", headers=auth_headers)
+            assert dl.status_code == 200
+            assert dl.content == legacy_xlsx
+
+            # 3) Host-installed Hermes opens the migrated old attachment via TALARIA_HOST_ATTACHMENTS_DIR.
+            turn = await new_client.post(
+                "/api/v1/share",
+                headers=auth_headers,
+                json={
+                    "target": "chat",
+                    "text": "请复核旧账单",
+                    "attachment_ids": [old_att_id],
+                },
+            )
+            assert turn.status_code == 202
+            assert [e async for e in new_app.state.services.chat.stream(turn.json()["turn_id"])]
+
+        await new_app.state.services.hermes.close()
+
+    assert len(opened_by_hermes) == 1
+    assert opened_by_hermes[0][1] == legacy_xlsx
+    # Original named-volume data remains intact until the operator explicitly removes it.
+    assert (old_volume / "talaria.db").is_file()

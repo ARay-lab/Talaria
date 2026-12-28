@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import uuid
 from contextlib import suppress
 from pathlib import Path
@@ -177,13 +178,37 @@ class Services:
         safe_name = Path(filename or "file").name or "file"
         attachment_id = uuid.uuid4().hex
         suffix = Path(safe_name).suffix[:20]
-        type_ = (
-            mime_type or __import__("mimetypes").guess_type(safe_name)[0] or "application/octet-stream"
-        )
-        kind = "image" if type_.startswith("image/") else "file"
+        base_mime, _, mime_params = (mime_type or "").partition(";")
+        cleaned_mime = base_mime.strip().lower()
+        cleaned_params = mime_params.strip()
+        if not cleaned_mime or cleaned_mime == "application/octet-stream":
+            guessed_type, guessed_encoding = __import__("mimetypes").guess_type(safe_name)
+            if guessed_encoding:
+                encoding_mime_map = {
+                    "gzip": "application/gzip",
+                    "bzip2": "application/x-bzip2",
+                    "xz": "application/x-xz",
+                    "compress": "application/x-compress",
+                    "br": "application/x-brotli",
+                }
+                type_ = encoding_mime_map.get(guessed_encoding.lower(), "application/octet-stream")
+            else:
+                type_ = guessed_type or "application/octet-stream"
+        else:
+            type_ = f"{cleaned_mime}; {cleaned_params}" if cleaned_params else cleaned_mime
+        kind = "image" if type_.partition(";")[0].strip().lower().startswith("image/") else "file"
+        dir_existed = self.settings.attachments_dir.exists()
         self.settings.attachments_dir.mkdir(parents=True, exist_ok=True)
+        if not dir_existed and os.name == "posix":
+            os.chmod(self.settings.attachments_dir, 0o750)
         path = self.settings.attachments_dir / f"{attachment_id}{suffix}"
-        path.write_bytes(data)
+        if os.name == "posix":
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o640)
+            with os.fdopen(fd, "wb") as f:
+                f.write(data)
+            os.chmod(path, 0o640)
+        else:
+            path.write_bytes(data)
         meta = await self.repo.add_attachment(
             attachment_id, safe_name, type_, len(data), str(path), kind
         )

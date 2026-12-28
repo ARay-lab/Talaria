@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
@@ -13,9 +14,10 @@ import 'composer.dart';
 import 'message_bubble.dart';
 
 class ChatPage extends ConsumerStatefulWidget {
-  const ChatPage({super.key, this.onOpenSettings});
+  const ChatPage({super.key, this.onOpenSettings, this.onOpenDrawer});
 
   final VoidCallback? onOpenSettings;
+  final VoidCallback? onOpenDrawer;
 
   @override
   ConsumerState<ChatPage> createState() => _ChatPageState();
@@ -24,6 +26,8 @@ class ChatPage extends ConsumerStatefulWidget {
 class _ChatPageState extends ConsumerState<ChatPage> with WidgetsBindingObserver {
   final ScrollController _scrollController = ScrollController();
   final Map<int, GlobalKey> _messageKeys = {};
+  double _drawerSwipeDx = 0.0;
+  bool _drawerOpenedInSwipe = false;
   bool _showScrollToBottom = false;
   bool _autoFollow = true;
   bool _userDragging = false;
@@ -584,31 +588,89 @@ class _ChatPageState extends ConsumerState<ChatPage> with WidgetsBindingObserver
             ),
           ),
         Expanded(
-          child: Stack(
-            children: [
+          child: SelectionArea(
+            onSelectionChanged: (selected) => ref
+                .read(activeTextSelectionProvider.notifier)
+                .setActive(selected != null && selected.plainText.isNotEmpty),
+            contextMenuBuilder: (context, state) =>
+                AdaptiveTextSelectionToolbar.selectableRegion(
+              selectableRegionState: state,
+            ),
+            child: RawGestureDetector(
+              behavior: HitTestBehavior.translucent,
+              gestures: widget.onOpenDrawer == null ||
+                      ref.watch(activeTextSelectionProvider)
+                  ? const <Type, GestureRecognizerFactory>{}
+                  : <Type, GestureRecognizerFactory>{
+                      _ChatRightSwipeDrawerRecognizer:
+                          GestureRecognizerFactoryWithHandlers<
+                              _ChatRightSwipeDrawerRecognizer>(
+                        () => _ChatRightSwipeDrawerRecognizer(debugOwner: this),
+                        (_ChatRightSwipeDrawerRecognizer instance) {
+                          instance
+                            ..dragStartBehavior = DragStartBehavior.down
+                            ..onlyAcceptDragOnThreshold = true
+                            ..onStart = (_) {
+                              _drawerSwipeDx = 0.0;
+                              _drawerOpenedInSwipe = false;
+                            }
+                            ..onUpdate = (details) {
+                              _drawerSwipeDx += details.delta.dx;
+                              if (!_drawerOpenedInSwipe && _drawerSwipeDx >= 48.0) {
+                                _drawerOpenedInSwipe = true;
+                                widget.onOpenDrawer?.call();
+                              }
+                            }
+                            ..onEnd = (details) {
+                              final velocity = details.primaryVelocity ?? 0.0;
+                              if (!_drawerOpenedInSwipe &&
+                                  _drawerSwipeDx > 16.0 &&
+                                  velocity > 260.0) {
+                                _drawerOpenedInSwipe = true;
+                                widget.onOpenDrawer?.call();
+                              }
+                              _drawerSwipeDx = 0.0;
+                              _drawerOpenedInSwipe = false;
+                            }
+                            ..onCancel = () {
+                              _drawerSwipeDx = 0.0;
+                              _drawerOpenedInSwipe = false;
+                            };
+                        },
+                      ),
+                    },
+              child: GestureDetector(
+                behavior: HitTestBehavior.translucent,
+                onTap: () => FocusManager.instance.primaryFocus?.unfocus(),
+                child: Stack(
+                  children: [
               Positioned.fill(
                 child: state.loading && state.messages.isEmpty
-                    ? Center(
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            const TalariaWingMark(size: 36, animated: true),
-                            const SizedBox(height: 12),
-                            Text(
-                              '同步时间线…',
-                              style: Theme.of(context).textTheme.bodySmall?.copyWith(color: p.textSubtle),
-                            ),
-                          ],
+                    ? SelectionContainer.disabled(
+                        child: Center(
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const TalariaWingMark(size: 36, animated: true),
+                              const SizedBox(height: 12),
+                              Text(
+                                '同步时间线…',
+                                style: Theme.of(context).textTheme.bodySmall?.copyWith(color: p.textSubtle),
+                              ),
+                            ],
+                          ),
                         ),
                       )
                     : state.isEmpty
-                        ? _EmptyChat(
-                            assistantName: assistantName,
-                            configured: config.isConfigured,
-                            onOpenSettings: widget.onOpenSettings,
-                            onPickPrompt: (prompt) {
-                              ref.read(draftProvider.notifier).set(prompt);
-                            },
+                        ? SelectionContainer.disabled(
+                            child: _EmptyChat(
+                              assistantName: assistantName,
+                              configured: config.isConfigured,
+                              onOpenSettings: widget.onOpenSettings,
+                              onPickPrompt: (prompt) {
+                                ref.read(draftProvider.notifier).set(prompt);
+                              },
+                            ),
                           )
                         : Builder(
                             builder: (context) {
@@ -624,6 +686,7 @@ class _ChatPageState extends ConsumerState<ChatPage> with WidgetsBindingObserver
                                   onNotification: _onScrollMetricsNotification,
                                   child: ListView.builder(
                                   controller: _scrollController,
+                                  keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
                                   padding: const EdgeInsets.fromLTRB(16, 22, 16, 62),
                                   itemCount: state.messages.length + (state.streaming ? 1 : 0),
                                   itemBuilder: (context, index) {
@@ -656,16 +719,18 @@ class _ChatPageState extends ConsumerState<ChatPage> with WidgetsBindingObserver
                                       mainAxisSize: MainAxisSize.min,
                                       children: [
                                         if (label.isNotEmpty)
-                                          Padding(
-                                            padding: const EdgeInsets.fromLTRB(0, 10, 0, 10),
-                                            child: Text(
-                                              label,
-                                              textAlign: TextAlign.center,
-                                              style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                                                    color: p.textSubtle,
-                                                    fontSize: 11.5,
-                                                    fontFeatures: const [FontFeature.tabularFigures()],
-                                                  ),
+                                          SelectionContainer.disabled(
+                                            child: Padding(
+                                              padding: const EdgeInsets.fromLTRB(0, 10, 0, 10),
+                                              child: Text(
+                                                label,
+                                                textAlign: TextAlign.center,
+                                                style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                                                      color: p.textSubtle,
+                                                      fontSize: 11.5,
+                                                      fontFeatures: const [FontFeature.tabularFigures()],
+                                                    ),
+                                              ),
                                             ),
                                           ),
                                         MessageBubble(
@@ -786,13 +851,10 @@ class _ChatPageState extends ConsumerState<ChatPage> with WidgetsBindingObserver
                   ),
                 ),
               ),
-              if (ref.watch(selectingMessageIdProvider) != null)
-                Positioned.fill(
-                  child: _FloatingSelectionOverlay(
-                    onDone: () => ref.read(selectingMessageIdProvider.notifier).clear(),
-                  ),
+                  ],
                 ),
-            ],
+              ),
+            ),
           ),
         ),
         Composer(onOpenSettings: widget.onOpenSettings),
@@ -801,151 +863,20 @@ class _ChatPageState extends ConsumerState<ChatPage> with WidgetsBindingObserver
   }
 }
 
-class _FloatingSelectionOverlay extends StatefulWidget {
-  const _FloatingSelectionOverlay({required this.onDone});
-
-  final VoidCallback onDone;
+class _ChatRightSwipeDrawerRecognizer extends HorizontalDragGestureRecognizer {
+  _ChatRightSwipeDrawerRecognizer({super.debugOwner});
 
   @override
-  State<_FloatingSelectionOverlay> createState() => _FloatingSelectionOverlayState();
-}
-
-class _FloatingSelectionOverlayState extends State<_FloatingSelectionOverlay> {
-  static const double _margin = 14;
-  static const Size _fallbackSize = Size(176, 46);
-
-  final GlobalKey _pillKey = GlobalKey();
-  Offset? _position;
-  Size _pillSize = _fallbackSize;
-
-  Size _measuredPillSize() {
-    final box = _pillKey.currentContext?.findRenderObject() as RenderBox?;
-    if (box != null && box.hasSize) {
-      return box.size;
+  bool hasSufficientGlobalDistanceToAccept(
+    PointerDeviceKind pointerDeviceKind,
+    double? deviceTouchSlop,
+  ) {
+    final slop = computeHitSlop(pointerDeviceKind, gestureSettings);
+    if (globalDistanceMoved < -slop * 0.5) {
+      resolve(GestureDisposition.rejected);
+      return false;
     }
-    return _pillSize;
-  }
-
-  Offset _clamp(Offset offset, Size bounds, Size pillSize) {
-    final maxX = (bounds.width - pillSize.width - _margin).clamp(_margin, double.infinity);
-    final maxY = (bounds.height - pillSize.height - _margin).clamp(_margin, double.infinity);
-    return Offset(
-      offset.dx.clamp(_margin, maxX),
-      offset.dy.clamp(_margin, maxY),
-    );
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final p = context.talaria;
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final bounds = Size(constraints.maxWidth, constraints.maxHeight);
-        final maxPillWidth = (bounds.width - _margin * 2).clamp(120.0, double.infinity);
-        final defaultTop = (bounds.height * 0.56 - _pillSize.height / 2)
-            .clamp(_margin, (bounds.height - _pillSize.height - _margin).clamp(_margin, double.infinity));
-
-        final pill = GestureDetector(
-          onPanStart: (_) {
-            final measured = _measuredPillSize();
-            _pillSize = measured;
-            _position ??= _clamp(
-              Offset(bounds.width - measured.width - _margin, defaultTop),
-              bounds,
-              measured,
-            );
-          },
-          onPanUpdate: (details) {
-            final measured = _measuredPillSize();
-            setState(() {
-              _pillSize = measured;
-              final base = _position ??
-                  _clamp(
-                    Offset(bounds.width - measured.width - _margin, defaultTop),
-                    bounds,
-                    measured,
-                  );
-              _position = _clamp(base + details.delta, bounds, measured);
-            });
-          },
-          child: ConstrainedBox(
-            constraints: BoxConstraints(maxWidth: maxPillWidth),
-            child: Container(
-              key: _pillKey,
-              constraints: const BoxConstraints(minHeight: 46),
-              padding: const EdgeInsets.fromLTRB(12, 4, 6, 4),
-              decoration: BoxDecoration(
-                color: p.elevated,
-                borderRadius: BorderRadius.circular(999),
-                border: Border.all(color: p.hairline),
-                boxShadow: p.pillShadow,
-              ),
-              child: Row(
-                key: const ValueKey('floating-selection-pill'),
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(Icons.drag_indicator_rounded, size: 16, color: p.textSubtle),
-                  const SizedBox(width: 4),
-                  Flexible(
-                    child: Text(
-                      '拖动选字',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                            color: p.textMuted,
-                            fontWeight: FontWeight.w600,
-                          ),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  Semantics(
-                    button: true,
-                    label: '完成选择',
-                    child: Material(
-                      color: p.accent,
-                      borderRadius: BorderRadius.circular(999),
-                      child: InkWell(
-                        borderRadius: BorderRadius.circular(999),
-                        onTap: widget.onDone,
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
-                          child: Text(
-                            '完成',
-                            maxLines: 1,
-                            style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                                  color: Colors.white,
-                                  fontWeight: FontWeight.w700,
-                                ),
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        );
-
-        final pos = _position == null ? null : _clamp(_position!, bounds, _pillSize);
-        return Stack(
-          children: [
-            if (pos == null)
-              Positioned(
-                right: _margin,
-                top: defaultTop,
-                child: pill,
-              )
-            else
-              Positioned(
-                left: pos.dx,
-                top: pos.dy,
-                child: pill,
-              ),
-          ],
-        );
-      },
-    );
+    return globalDistanceMoved > slop;
   }
 }
 
@@ -974,6 +905,7 @@ class _EmptyChat extends StatelessWidget {
     final textTheme = Theme.of(context).textTheme;
     return Center(
       child: SingleChildScrollView(
+        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
         padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 24),
         child: Column(
           mainAxisSize: MainAxisSize.min,

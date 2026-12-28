@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, AsyncIterator
@@ -26,7 +27,17 @@ class Database:
         return self._conn
 
     async def connect(self) -> None:
+        parent_existed = self.path.parent.exists()
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        if not parent_existed and os.name == "posix":
+            os.chmod(self.path.parent, 0o750)
+        db_existed = self.path.exists()
+        if not db_existed and os.name == "posix":
+            try:
+                fd = os.open(self.path, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o600)
+                os.close(fd)
+            except FileExistsError:
+                db_existed = True
         conn = await aiosqlite.connect(self.path)
         conn.row_factory = aiosqlite.Row
         self._conn = conn
@@ -39,6 +50,12 @@ class Database:
         if "context_consumed_at" not in columns:
             await conn.execute("ALTER TABLE messages ADD COLUMN context_consumed_at TEXT")
         await conn.commit()
+        if not db_existed and os.name == "posix":
+            euid = os.geteuid()
+            for suffix in ("", "-wal", "-shm"):
+                db_file = Path(f"{self.path}{suffix}")
+                if db_file.exists() and db_file.stat().st_uid == euid:
+                    os.chmod(db_file, 0o600)
 
     async def close(self) -> None:
         if self._conn is not None:
