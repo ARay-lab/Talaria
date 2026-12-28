@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
+import re
 import uuid
 from contextlib import suppress
 from pathlib import Path
@@ -35,6 +37,7 @@ class Services:
         self.hermes = hermes
         self.commands = commands
         self.chat = ChatService(self)
+        self._hermes_sync_lock = asyncio.Lock()
 
     async def close(self) -> None:
         await self.chat.close()
@@ -285,6 +288,251 @@ class Services:
             text, notify_level=notify_level, openui_dsl=openui_dsl
         )
         return message
+
+    @staticmethod
+    def _extract_remote_text(raw_content: Any) -> str:
+        if isinstance(raw_content, str):
+            return raw_content.strip()
+        if isinstance(raw_content, list):
+            parts: list[str] = []
+            for item in raw_content:
+                if isinstance(item, str) and item.strip():
+                    parts.append(item.strip())
+                elif isinstance(item, dict):
+                    text = item.get("text")
+                    if isinstance(text, str) and text.strip():
+                        parts.append(text.strip())
+            return "\n\n".join(parts).strip()
+        return ""
+
+    @staticmethod
+    def _explicit_conversations(obj: dict[str, Any]) -> set[str]:
+        values: set[str] = set()
+        for field in ("conversation", "conversation_id"):
+            val = obj.get(field)
+            if isinstance(val, str) and val.strip():
+                values.add(val.strip())
+        return values
+
+    @classmethod
+    def _match_hermes_session_id(cls, sessions: list[dict[str, Any]], conversation_id: str) -> str | None:
+        # First pass: strict match on explicit conversation / conversation_id fields;
+        # reject any session carrying a conflicting conversation value.
+        for sess in sessions:
+            convs = cls._explicit_conversations(sess)
+            if convs:
+                if convs == {conversation_id}:
+                    sid = sess.get("session_id") or sess.get("id") or conversation_id
+                    if isinstance(sid, str) and sid.strip():
+                        return sid.strip()
+                continue
+        # Second pass: fallback to id / session_id / external_id ONLY when no explicit conversation field exists.
+        for sess in sessions:
+            if cls._explicit_conversations(sess):
+                continue
+            for field in ("session_id", "id", "external_id"):
+                val = sess.get(field)
+                if isinstance(val, str) and val.strip() == conversation_id:
+                    sid = sess.get("session_id") or sess.get("id") or val
+                    if isinstance(sid, str) and sid.strip():
+                        return sid.strip()
+        return None
+
+    @staticmethod
+    def _strip_talaria_attachments(text: str) -> str:
+        return re.sub(
+            r"(?:\n\n)?--- 附件 [^\n]+ 开始 ---\n.*?\n--- 附件结束 ---",
+            "",
+            text,
+            flags=re.DOTALL,
+        ).strip()
+
+    @classmethod
+    def _content_matches_local(cls, role: str, remote_text: str, local_text: str) -> bool:
+        r = remote_text.strip()
+        l = local_text.strip()
+        if not l:
+            return False
+        if r == l:
+            return True
+        if role == "user":
+            without_attachments = cls._strip_talaria_attachments(r)
+            if without_attachments == l:
+                return True
+            if (
+                without_attachments.startswith("[引用的上下文:")
+                or without_attachments.startswith("[系统主动推送，非用户发言")
+            ) and without_attachments.endswith(f"\n\n{l}"):
+                return True
+        return False
+
+    @staticmethod
+    def _content_fingerprint(role: str, text: str) -> str:
+        digest = hashlib.sha256(f"{role}\0{text.strip()}".encode("utf-8")).hexdigest()[:16]
+        return f"hash:{digest}"
+
+    async def sync_hermes_session(self) -> int:
+        """Pull externally added Hermes messages for the active segment into Talaria."""
+        if not (
+            hasattr(self.hermes, "list_sessions")
+            and hasattr(self.hermes, "get_session_messages")
+        ):
+            return 0
+        if self.chat.execution.locked() or self._hermes_sync_lock.locked():
+            return 0
+        async with self._hermes_sync_lock:
+            if self.chat.execution.locked():
+                return 0
+            segment = await self.repo.get_or_create_active_segment()
+            conversation_id = f"talaria-{segment['external_id']}"
+
+            try:
+                sessions = await self.hermes.list_sessions(limit=100)
+            except Exception:
+                return 0
+
+            # Always verify session ownership against the live session list; if unavailable or reassigned, skip.
+            matched_session_id = self._match_hermes_session_id(sessions, conversation_id)
+            if not matched_session_id:
+                return 0
+
+            cached = await self.repo.db.fetchone(
+                "SELECT hermes_session_id FROM hermes_sync_entries WHERE segment_id = ? LIMIT 1",
+                (segment["id"],),
+            )
+            if cached and cached["hermes_session_id"] != matched_session_id:
+                return 0
+            session_id = matched_session_id
+
+            try:
+                remote_messages = await self.hermes.get_session_messages(session_id)
+            except Exception:
+                return 0
+            if not remote_messages:
+                return 0
+
+            sync_rows = await self.repo.db.fetchall(
+                "SELECT remote_key, message_id FROM hermes_sync_entries "
+                "WHERE segment_id = ? AND hermes_session_id = ?",
+                (segment["id"], session_id),
+            )
+            existing_keys = {row["remote_key"] for row in sync_rows}
+            mapped_local_ids = {
+                int(row["message_id"]) for row in sync_rows if row["message_id"] is not None
+            }
+            # Track hash-keyed local messages so an upgrade from ID-less to ID-bearing does not duplicate.
+            id_mapped_local_ids = {
+                int(row["message_id"])
+                for row in sync_rows
+                if row["message_id"] is not None and str(row["remote_key"]).startswith("id:")
+            }
+            hash_mapped_by_fp: dict[str, list[int]] = {}
+            for row in sync_rows:
+                rk = str(row["remote_key"])
+                mid = row["message_id"]
+                if mid is not None and rk.startswith("hash:") and int(mid) not in id_mapped_local_ids:
+                    fp = ":".join(rk.split(":")[:2])
+                    hash_mapped_by_fp.setdefault(fp, []).append(int(mid))
+
+            local_rows = await self.repo.db.fetchall(
+                "SELECT id, role, content_md FROM messages "
+                "WHERE segment_id = ? AND role IN ('user', 'assistant') "
+                "AND source_type != 'cancelled_queued' ORDER BY id ASC",
+                (segment["id"],),
+            )
+            unmatched_local = [
+                {"id": int(r["id"]), "role": r["role"], "content_md": r["content_md"]}
+                for r in local_rows
+                if int(r["id"]) not in mapped_local_ids
+            ]
+
+            inserted = 0
+            now = utc_now()
+            fp_counts: dict[str, int] = {}
+            for item in remote_messages:
+                msg_convs = self._explicit_conversations(item)
+                if msg_convs and msg_convs != {conversation_id}:
+                    continue
+                role = str(item.get("role") or "").strip().lower()
+                if role not in ("user", "assistant"):
+                    continue
+                text = self._extract_remote_text(item.get("content"))
+                if not text:
+                    continue
+                fp = self._content_fingerprint(role, text)
+                fp_counts[fp] = fp_counts.get(fp, 0) + 1
+                raw_id = item.get("id") or item.get("message_id")
+                has_explicit_id = raw_id not in (None, "")
+                remote_key = f"id:{raw_id}" if has_explicit_id else f"{fp}:{fp_counts[fp]}"
+                if remote_key in existing_keys:
+                    continue
+
+                # If an ID-less message later gains an explicit ID, link it to the existing local row.
+                if has_explicit_id and hash_mapped_by_fp.get(fp):
+                    upgraded_local_id = hash_mapped_by_fp[fp].pop(0)
+                    async with self.repo.db.transaction() as conn:
+                        await conn.execute(
+                            "INSERT OR IGNORE INTO hermes_sync_entries"
+                            "(segment_id, hermes_session_id, remote_key, message_id, created_at) "
+                            "VALUES (?, ?, ?, ?, ?)",
+                            (segment["id"], session_id, remote_key, upgraded_local_id, now),
+                        )
+                    existing_keys.add(remote_key)
+                    continue
+
+                matched_idx = next(
+                    (
+                        i
+                        for i, loc in enumerate(unmatched_local)
+                        if loc["role"] == role
+                        and self._content_matches_local(role, text, loc["content_md"])
+                    ),
+                    None,
+                )
+                if matched_idx is not None:
+                    local_msg = unmatched_local.pop(matched_idx)
+                    async with self.repo.db.transaction() as conn:
+                        await conn.execute(
+                            "INSERT OR IGNORE INTO hermes_sync_entries"
+                            "(segment_id, hermes_session_id, remote_key, message_id, created_at) "
+                            "VALUES (?, ?, ?, ?, ?)",
+                            (segment["id"], session_id, remote_key, local_msg["id"], now),
+                        )
+                    existing_keys.add(remote_key)
+                    continue
+
+                # Atomically claim remote_key inside one transaction before inserting message
+                # so concurrent instances cannot duplicate the same remote turn.
+                new_msg = None
+                async with self.repo.db.transaction() as conn:
+                    cur = await conn.execute(
+                        "INSERT OR IGNORE INTO hermes_sync_entries"
+                        "(segment_id, hermes_session_id, remote_key, message_id, created_at) "
+                        "VALUES (?, ?, ?, NULL, ?)",
+                        (segment["id"], session_id, remote_key, now),
+                    )
+                    if cur.rowcount == 0:
+                        existing_keys.add(remote_key)
+                        continue
+                    new_msg = await self.repo.add_message(
+                        segment["id"],
+                        role,
+                        text,
+                        source_type="hermes",
+                    )
+                    await conn.execute(
+                        "UPDATE hermes_sync_entries SET message_id = ? "
+                        "WHERE segment_id = ? AND hermes_session_id = ? AND remote_key = ?",
+                        (new_msg["id"], segment["id"], session_id, remote_key),
+                    )
+                existing_keys.add(remote_key)
+                inserted += 1
+                await self.emit(
+                    "chat.message",
+                    {"message": new_msg, "message_id": new_msg["id"]},
+                    notify=None,
+                )
+            return inserted
 
     async def create_interaction(self, payload: dict[str, Any]) -> dict[str, Any]:
         action = {

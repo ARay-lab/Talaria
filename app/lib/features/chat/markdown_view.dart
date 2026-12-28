@@ -80,6 +80,26 @@ class MarkdownView extends StatelessWidget {
   }
 }
 
+const _inlineTags = <String>{
+  'a',
+  'strong',
+  'b',
+  'em',
+  'i',
+  'del',
+  's',
+  'code',
+  'br',
+  'img',
+  'span',
+};
+
+bool _isInlineNode(md.Node node) {
+  if (node is md.Text) return true;
+  if (node is md.Element) return _inlineTags.contains(node.tag);
+  return false;
+}
+
 List<Widget> _buildBlocks(
   BuildContext context,
   List<md.Node> nodes,
@@ -88,24 +108,44 @@ List<Widget> _buildBlocks(
   bool onUserBubble = false,
 }) {
   final widgets = <Widget>[];
+  final inlineBuffer = <md.Node>[];
   final p = context.talaria;
-  for (final node in nodes) {
-    if (node is md.Text) {
-      final text = node.text.trim();
-      if (text.isNotEmpty) {
+
+  void flushInline() {
+    if (inlineBuffer.isEmpty) return;
+    final hasContent = inlineBuffer.any(
+      (n) => n is! md.Text || n.text.trim().isNotEmpty,
+    );
+    if (hasContent) {
+      final spans = _inlineSpans(
+        context,
+        List<md.Node>.of(inlineBuffer),
+        style,
+        onUserBubble: onUserBubble,
+      );
+      if (spans.isNotEmpty) {
         widgets.add(
           Padding(
-            padding: const EdgeInsets.only(bottom: 8),
-            child: _RichParagraph(
-              spans: [TextSpan(text: node.text, style: style)],
-            ),
+            padding: EdgeInsets.only(bottom: compact ? 4 : 8),
+            child: _RichParagraph(spans: spans),
           ),
         );
       }
+    }
+    inlineBuffer.clear();
+  }
+
+  for (final node in nodes) {
+    if (_isInlineNode(node)) {
+      inlineBuffer.add(node);
       continue;
     }
     if (node is! md.Element) continue;
     final tag = node.tag;
+    if (tag == 'input') {
+      continue;
+    }
+    flushInline();
 
     if (RegExp(r'^h[1-6]$').hasMatch(tag)) {
       final level = int.tryParse(tag.substring(1)) ?? 2;
@@ -275,8 +315,6 @@ List<Widget> _buildBlocks(
           color: onUserBubble ? p.userBubbleText.withValues(alpha: 0.25) : p.hairline,
         ),
       );
-    } else if (tag == 'input') {
-      continue;
     } else {
       final nested = _buildBlocks(
         context,
@@ -304,6 +342,7 @@ List<Widget> _buildBlocks(
       }
     }
   }
+  flushInline();
   return widgets;
 }
 

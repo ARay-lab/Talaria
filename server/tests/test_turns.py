@@ -92,6 +92,419 @@ async def test_response_incomplete_does_not_mean_success():
     assert events[0].response_id == "abc"
 
 
+async def test_proactive_messages_injected_once_into_next_turn_context(
+    app, settings, client, auth_headers
+):
+    requests = []
+
+    def handler(request):
+        requests.append(json.loads(request.content))
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/event-stream"},
+            content=(
+                'data: {"type":"response.completed","response":{"id":"r_p1","status":"completed",'
+                '"output":[{"type":"message","content":[{"type":"output_text","text":"好的，已补充链接"}]}]}}\n\n'
+            ).encode(),
+        )
+
+    svc = app.state.services
+    svc.hermes = HermesClient(settings, transport=httpx.MockTransport(handler))
+
+    await svc.publish_proactive_message("GitHub 热点日报：Thysrael/Horizon")
+    await svc.publish_proactive_message("提醒：15 分钟后开会")
+
+    first = await client.post(
+        "/api/v1/turns",
+        headers=auth_headers,
+        json={"text": "这个github热点没有链接啊"},
+    )
+    assert first.status_code == 202
+    first_data = first.json()
+    assert first_data["message"]["content_md"] == "这个github热点没有链接啊"
+    await collect(app, first_data["turn_id"])
+
+    assert len(requests) == 1
+    first_input = requests[0]["input"]
+    assert "[系统主动推送，非用户发言" in first_input
+    assert "GitHub 热点日报：Thysrael/Horizon" in first_input
+    assert "提醒：15 分钟后开会" in first_input
+    assert first_input.index("GitHub 热点日报") < first_input.index("提醒：15 分钟后开会")
+    assert first_input.endswith("这个github热点没有链接啊")
+
+    # Next turn must not repeat already-consumed proactive messages.
+    second = await client.post(
+        "/api/v1/turns",
+        headers=auth_headers,
+        json={"text": "谢谢，收到了"},
+    )
+    assert second.status_code == 202
+    await collect(app, second.json()["turn_id"])
+    assert len(requests) == 2
+    assert "[系统主动推送，非用户发言" not in requests[1]["input"]
+    assert requests[1]["input"] == "谢谢，收到了"
+
+    # Stored user messages remain unmodified original text and do not leak internal column.
+    history = (await client.get("/api/v1/messages", headers=auth_headers)).json()["messages"]
+    user_msgs = [m for m in history if m["role"] == "user"]
+    assert [m["content_md"] for m in user_msgs] == ["这个github热点没有链接啊", "谢谢，收到了"]
+    assert all("context_consumed_at" not in m for m in history)
+
+
+async def test_hermes_reverse_sync_imports_only_matching_session_without_duplicates(
+    app, settings, client, auth_headers
+):
+    svc = app.state.services
+    segment = await svc.repo.get_or_create_active_segment()
+    conv_id = f"talaria-{segment['external_id']}"
+
+    remote_messages = [
+        {"id": "hm-1", "role": "user", "content": "来自 Talaria 的第一句"},
+        {"id": "hm-2", "role": "assistant", "content": "Talaria 回复第一句"},
+        {"id": "hm-tool", "role": "tool", "content": "tool output should be ignored"},
+        {"id": "hm-3", "role": "user", "content": "在 Hermes 侧继续追问"},
+        {
+            "id": "hm-4",
+            "role": "assistant",
+            "content": [{"type": "output_text", "text": "Hermes 侧给出的续聊回答"}],
+        },
+    ]
+
+    def handler(request):
+        if request.url.path == "/v1/responses":
+            return httpx.Response(
+                200,
+                headers={"content-type": "text/event-stream"},
+                content=(
+                    'data: {"type":"response.completed","response":{"id":"r_s1","status":"completed",'
+                    '"output":[{"type":"message","content":[{"type":"output_text","text":"Talaria 回复第一句"}]}]}}\n\n'
+                ).encode(),
+            )
+        if request.url.path == "/api/sessions":
+            return httpx.Response(
+                200,
+                json={
+                    "sessions": [
+                        {"id": "unrelated-sess", "conversation": "other-channel-999"},
+                        {"id": "hermes-sess-42", "conversation": conv_id},
+                    ]
+                },
+            )
+        if request.url.path == "/api/sessions/hermes-sess-42/messages":
+            return httpx.Response(200, json={"messages": remote_messages})
+        if request.url.path == "/api/sessions/unrelated-sess/messages":
+            return httpx.Response(
+                200,
+                json={"messages": [{"id": "other-1", "role": "user", "content": "绝不能串会话"}]},
+            )
+        return httpx.Response(404)
+
+    svc.hermes = HermesClient(settings, transport=httpx.MockTransport(handler))
+
+    # 1. Send one normal turn from Talaria.
+    turn_resp = await client.post(
+        "/api/v1/turns",
+        headers=auth_headers,
+        json={"text": "来自 Talaria 的第一句"},
+    )
+    assert turn_resp.status_code == 202
+    await collect(app, turn_resp.json()["turn_id"])
+
+    # 2. Refresh timeline: should import only the two new Hermes-side messages.
+    first_refresh = (await client.get("/api/v1/messages", headers=auth_headers)).json()["messages"]
+    assert [(m["role"], m["content_md"]) for m in first_refresh] == [
+        ("user", "来自 Talaria 的第一句"),
+        ("assistant", "Talaria 回复第一句"),
+        ("user", "在 Hermes 侧继续追问"),
+        ("assistant", "Hermes 侧给出的续聊回答"),
+    ]
+    assert [m["source_type"] for m in first_refresh[2:]] == ["hermes", "hermes"]
+
+    # 3. Second refresh is idempotent and never duplicates or pulls unrelated sessions.
+    second_refresh = (await client.get("/api/v1/messages", headers=auth_headers)).json()["messages"]
+    assert len(second_refresh) == 4
+    assert all("绝不能串会话" not in m["content_md"] for m in second_refresh)
+
+
+async def test_proactive_not_consumed_on_upstream_failure_or_budget_overflow(
+    app, settings, client, auth_headers
+):
+    requests = []
+    mode = {"fail": True}
+
+    def handler(request):
+        requests.append(json.loads(request.content))
+        if mode["fail"]:
+            return httpx.Response(
+                200,
+                headers={"content-type": "text/event-stream"},
+                content=(
+                    'data: {"type":"response.created","response":{"id":"r_fail"}}\n\n'
+                    'data: {"type":"response.failed","response":{"id":"r_fail","error":{"message":"upstream boom"}}}\n\n'
+                ).encode(),
+            )
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/event-stream"},
+            content=(
+                'data: {"type":"response.completed","response":{"id":"r_ok","status":"completed",'
+                '"output":[{"type":"message","content":[{"type":"output_text","text":"done"}]}]}}\n\n'
+            ).encode(),
+        )
+
+    svc = app.state.services
+    svc.hermes = HermesClient(settings, transport=httpx.MockTransport(handler))
+
+    # 1. Failed turn must NOT consume the proactive message.
+    await svc.publish_proactive_message("PUSH_MUST_SURVIVE_FAILURE")
+    r1 = await client.post("/api/v1/turns", headers=auth_headers, json={"text": "try 1"})
+    await collect(app, r1.json()["turn_id"])
+    assert "PUSH_MUST_SURVIVE_FAILURE" in requests[0]["input"]
+
+    mode["fail"] = False
+    r2 = await client.post("/api/v1/turns", headers=auth_headers, json={"text": "try 2"})
+    await collect(app, r2.json()["turn_id"])
+    assert "PUSH_MUST_SURVIVE_FAILURE" in requests[1]["input"]
+
+    # 2. Messages excluded by the 8000-char budget must remain unconsumed for the next turn.
+    await svc.publish_proactive_message("A" * 4000)
+    await svc.publish_proactive_message("B" * 4000)
+    await svc.publish_proactive_message("LATEST_OVER_BUDGET")
+
+    r3 = await client.post("/api/v1/turns", headers=auth_headers, json={"text": "turn 3"})
+    await collect(app, r3.json()["turn_id"])
+    assert "LATEST_OVER_BUDGET" not in requests[2]["input"]
+
+    r4 = await client.post("/api/v1/turns", headers=auth_headers, json={"text": "turn 4"})
+    await collect(app, r4.json()["turn_id"])
+    assert "LATEST_OVER_BUDGET" in requests[3]["input"]
+
+
+async def test_hermes_reverse_sync_strict_isolation_attachments_and_idless_window(
+    app, settings, client, auth_headers
+):
+    svc = app.state.services
+    segment = await svc.repo.get_or_create_active_segment()
+    conv_id = f"talaria-{segment['external_id']}"
+
+    state = {
+        "sessions": [
+            {"id": "bad", "conversation": "foreign", "session_key": conv_id},
+            {"id": "good", "conversation": conv_id},
+        ],
+        "good_messages": [],
+    }
+
+    def handler(request):
+        if request.url.path == "/v1/responses":
+            body = json.loads(request.content)
+            state["good_messages"].append({"id": "u-att", "role": "user", "content": body["input"]})
+            state["good_messages"].append({"id": "a-att", "role": "assistant", "content": "已读附件"})
+            return httpx.Response(
+                200,
+                headers={"content-type": "text/event-stream"},
+                content=(
+                    'data: {"type":"response.completed","response":{"id":"r_att","status":"completed",'
+                    '"output":[{"type":"message","content":[{"type":"output_text","text":"已读附件"}]}]}}\n\n'
+                ).encode(),
+            )
+        if request.url.path == "/api/sessions":
+            return httpx.Response(200, json={"sessions": state["sessions"]})
+        if request.url.path == "/api/sessions/bad/messages":
+            return httpx.Response(200, json={"messages": [{"id": "f1", "role": "user", "content": "FOREIGN"}]})
+        if request.url.path == "/api/sessions/good/messages":
+            return httpx.Response(200, json={"messages": state["good_messages"]})
+        return httpx.Response(404)
+
+    svc.hermes = HermesClient(settings, transport=httpx.MockTransport(handler))
+
+    # Upload text attachment and send a turn; echoed input with attachment wrapper must dedup.
+    att = await client.post(
+        "/api/v1/attachments",
+        files={"file": ("demo.md", b"attachment body", "text/plain")},
+        headers=auth_headers,
+    )
+    att_id = att.json()["id"]
+    turn_resp = await client.post(
+        "/api/v1/turns",
+        headers=auth_headers,
+        json={"text": "reply with file", "attachment_ids": [att_id]},
+    )
+    await collect(app, turn_resp.json()["turn_id"])
+
+    # Add ID-less messages [A, B] plus one message explicitly tagged with a foreign conversation.
+    state["good_messages"].extend(
+        [
+            {"role": "user", "content": "A"},
+            {"role": "assistant", "content": "B"},
+            {"id": "x-foreign", "role": "user", "conversation": "other-conv", "content": "SHOULD_SKIP"},
+        ]
+    )
+    msgs1 = (await client.get("/api/v1/messages", headers=auth_headers)).json()["messages"]
+    contents1 = [m["content_md"] for m in msgs1]
+    assert contents1 == ["reply with file", "已读附件", "A", "B"]
+    assert "FOREIGN" not in contents1 and "SHOULD_SKIP" not in contents1
+
+    # Slide ID-less window from [A, B] to [B, C], and upgrade B with an explicit ID:
+    # C must be imported, B must not duplicate.
+    state["good_messages"] = [
+        {"id": "u-att", "role": "user", "content": state["good_messages"][0]["content"]},
+        {"id": "a-att", "role": "assistant", "content": "已读附件"},
+        {"id": "id-B", "role": "assistant", "content": "B"},
+        {"role": "user", "content": "C"},
+    ]
+    msgs2 = (await client.get("/api/v1/messages", headers=auth_headers)).json()["messages"]
+    assert [m["content_md"] for m in msgs2] == ["reply with file", "已读附件", "A", "B", "C"]
+
+    # If the cached session's conversation is reassigned to another value, stop importing from it.
+    state["sessions"] = [{"id": "good", "conversation": "reassigned-elsewhere"}]
+    state["good_messages"].append({"id": "leak-1", "role": "user", "content": "LEAKED"})
+    msgs3 = (await client.get("/api/v1/messages", headers=auth_headers)).json()["messages"]
+    assert "LEAKED" not in [m["content_md"] for m in msgs3]
+
+
+async def test_hermes_sync_conflicting_fields_missing_cache_and_multiline_proactive_attachment(
+    app, settings, client, auth_headers
+):
+    svc = app.state.services
+    segment = await svc.repo.get_or_create_active_segment()
+    conv_id = f"talaria-{segment['external_id']}"
+
+    state = {
+        "sessions_status": 200,
+        "sessions": [
+            {"id": "contradict", "conversation": conv_id, "conversation_id": "foreign"},
+            {"id": "good", "conversation": conv_id},
+        ],
+        "good_messages": [],
+    }
+
+    def handler(request):
+        if request.url.path == "/v1/responses":
+            body = json.loads(request.content)
+            state["good_messages"].append({"id": "u-multi", "role": "user", "content": body["input"]})
+            state["good_messages"].append({"id": "a-multi", "role": "assistant", "content": "收到"})
+            return httpx.Response(
+                200,
+                headers={"content-type": "text/event-stream"},
+                content=(
+                    'data: {"type":"response.completed","response":{"id":"r_m1","status":"completed",'
+                    '"output":[{"type":"message","content":[{"type":"output_text","text":"收到"}]}]}}\n\n'
+                ).encode(),
+            )
+        if request.url.path == "/api/sessions":
+            if state["sessions_status"] != 200:
+                return httpx.Response(state["sessions_status"])
+            return httpx.Response(200, json={"sessions": state["sessions"]})
+        if request.url.path == "/api/sessions/contradict/messages":
+            return httpx.Response(200, json={"messages": [{"id": "c1", "role": "user", "content": "FOREIGN"}]})
+        if request.url.path == "/api/sessions/good/messages":
+            return httpx.Response(200, json={"messages": state["good_messages"]})
+        return httpx.Response(404)
+
+    svc.hermes = HermesClient(settings, transport=httpx.MockTransport(handler))
+
+    # Multi-paragraph proactive + quote + text attachment echoed back must dedup cleanly.
+    await svc.publish_proactive_message("P1\n\nP2")
+    att = await client.post(
+        "/api/v1/attachments",
+        files={"file": ("demo.md", b"file-body", "text/plain")},
+        headers=auth_headers,
+    )
+    turn_resp = await client.post(
+        "/api/v1/turns",
+        headers=auth_headers,
+        json={
+            "text": "final reply",
+            "quote_ref": {"title": "RefTitle", "text": "RefBody"},
+            "attachment_ids": [att.json()["id"]],
+        },
+    )
+    await collect(app, turn_resp.json()["turn_id"])
+
+    # Add a contradictory message (both conversation and conversation_id set to conflicting values).
+    state["good_messages"].append(
+        {
+            "id": "bad-msg",
+            "role": "user",
+            "conversation": conv_id,
+            "conversation_id": "foreign",
+            "content": "BAD_MSG",
+        }
+    )
+    msgs1 = (await client.get("/api/v1/messages", headers=auth_headers)).json()["messages"]
+    assert [m["content_md"] for m in msgs1] == ["P1\n\nP2", "final reply", "收到"]
+
+    # When /api/sessions returns 503 or omits the cached session, do not import unverified messages.
+    state["good_messages"].append({"id": "unverified", "role": "user", "content": "UNVERIFIED"})
+    state["sessions_status"] = 503
+    msgs2 = (await client.get("/api/v1/messages", headers=auth_headers)).json()["messages"]
+    assert "UNVERIFIED" not in [m["content_md"] for m in msgs2]
+
+    state["sessions_status"] = 200
+    state["sessions"] = [{"id": "other", "conversation": "other-conv"}]
+    msgs3 = (await client.get("/api/v1/messages", headers=auth_headers)).json()["messages"]
+    assert "UNVERIFIED" not in [m["content_md"] for m in msgs3]
+
+
+async def test_proactive_consumed_when_read_timeout_recovers_as_completed(
+    app, settings, client, auth_headers
+):
+    requests = []
+
+    class _TimeoutAfterCreatedStream(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield b'data: {"type":"response.created","response":{"id":"rid_rec"}}\n\n'
+            raise httpx.ReadTimeout("simulated stream timeout")
+
+        async def aclose(self):
+            pass
+
+    def handler(request):
+        if request.method == "POST" and request.url.path == "/v1/responses":
+            requests.append(json.loads(request.content))
+            if len(requests) == 1:
+                return httpx.Response(
+                    200,
+                    headers={"content-type": "text/event-stream"},
+                    stream=_TimeoutAfterCreatedStream(),
+                )
+            return httpx.Response(
+                200,
+                headers={"content-type": "text/event-stream"},
+                content=(
+                    'data: {"type":"response.completed","response":{"id":"rid_2","status":"completed",'
+                    '"output":[{"type":"message","content":[{"type":"output_text","text":"ok2"}]}]}}\n\n'
+                ).encode(),
+            )
+        if request.method == "GET" and request.url.path == "/v1/responses/rid_rec":
+            return httpx.Response(
+                200,
+                json={
+                    "id": "rid_rec",
+                    "status": "completed",
+                    "output": [{"type": "message", "content": [{"type": "output_text", "text": "recovered"}]}],
+                },
+            )
+        return httpx.Response(404)
+
+    svc = app.state.services
+    svc.hermes = HermesClient(settings, transport=httpx.MockTransport(handler))
+
+    await svc.publish_proactive_message("PUSH_RECOVER")
+    r1 = await client.post("/api/v1/turns", headers=auth_headers, json={"text": "first"})
+    await collect(app, r1.json()["turn_id"])
+    assert "PUSH_RECOVER" in requests[0]["input"]
+
+    # Since recovery confirmed completed, next turn must NOT repeat PUSH_RECOVER.
+    r2 = await client.post("/api/v1/turns", headers=auth_headers, json={"text": "second"})
+    await collect(app, r2.json()["turn_id"])
+    assert "PUSH_RECOVER" not in requests[1]["input"]
+
+
+
+
+
 async def test_restart_recovers_by_id_without_resubmitting(app):
     class Recover(FakeHermes):
         async def get_response(self, response_id):

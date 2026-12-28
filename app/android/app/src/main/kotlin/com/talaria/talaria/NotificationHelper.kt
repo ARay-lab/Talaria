@@ -8,12 +8,61 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.drawable.BitmapDrawable
 import android.os.Build
 import androidx.core.app.NotificationCompat
+import androidx.core.app.Person
 import androidx.core.content.ContextCompat
 
 object NotificationHelper {
     const val CONNECTION_NOTIFICATION_ID = 1001
+    private const val CHAT_NOTIFICATION_ID = 2001
+    private const val FEED_SUMMARY_NOTIFICATION_ID = 2002
+    private const val BRAND_COLOR = 0xFF4F5FD5.toInt()
+    private const val URGENT_COLOR = 0xFFD93848.toInt()
+    private const val GROUP_KEY_CHAT = "com.talaria.notifications.CHAT"
+    private const val GROUP_KEY_FEED = "com.talaria.notifications.FEED"
+    private const val MAX_CHAT_HISTORY = 6
+
+    private data class ChatEntry(
+        val sender: String,
+        val text: String,
+        val timestampMs: Long,
+    )
+
+    private val chatHistory = ArrayDeque<ChatEntry>()
+    @Volatile
+    private var cachedLargeIcon: Bitmap? = null
+
+    fun clearChatHistory() {
+        synchronized(chatHistory) {
+            chatHistory.clear()
+        }
+    }
+
+    private fun largeIcon(context: Context): Bitmap? {
+        cachedLargeIcon?.let { return it }
+        return try {
+            val drawable = context.applicationInfo.loadIcon(context.packageManager)
+            val bmp = if (drawable is BitmapDrawable && drawable.bitmap != null) {
+                drawable.bitmap
+            } else {
+                val width = drawable.intrinsicWidth.coerceAtLeast(96)
+                val height = drawable.intrinsicHeight.coerceAtLeast(96)
+                Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).also { canvasBmp ->
+                    val canvas = Canvas(canvasBmp)
+                    drawable.setBounds(0, 0, canvas.width, canvas.height)
+                    drawable.draw(canvas)
+                }
+            }
+            cachedLargeIcon = bmp
+            bmp
+        } catch (_: Exception) {
+            null
+        }
+    }
 
     fun ensureChannels(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
@@ -27,6 +76,7 @@ object NotificationHelper {
             description = "需要立刻处理的重要提醒、紧急告警"
             enableVibration(true)
             enableLights(true)
+            lightColor = URGENT_COLOR
         }
         val proactive = NotificationChannel(
             BackgroundPolicy.CHANNEL_PROACTIVE,
@@ -34,6 +84,8 @@ object NotificationHelper {
             NotificationManager.IMPORTANCE_DEFAULT,
         ).apply {
             description = "Hermes 主动发来的消息与任务完成通知"
+            enableLights(true)
+            lightColor = BRAND_COLOR
         }
         val feed = NotificationChannel(
             BackgroundPolicy.CHANNEL_FEED,
@@ -69,10 +121,13 @@ object NotificationHelper {
     fun connectionNotification(context: Context, statusText: String): Notification {
         val builder = NotificationCompat.Builder(context, BackgroundPolicy.CHANNEL_CONNECTION)
             .setSmallIcon(R.drawable.ic_notification_talaria)
-            .setContentTitle("Talaria 后台连接")
+            .setColor(BRAND_COLOR)
+            .setContentTitle("Talaria")
             .setContentText(statusText)
+            .setSubText("后台连接")
             .setOngoing(true)
             .setSilent(true)
+            .setShowWhen(false)
             .setVisibility(NotificationCompat.VISIBILITY_SECRET)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
@@ -104,26 +159,94 @@ object NotificationHelper {
         ensureChannels(context)
 
         val feed = type.startsWith("feed.")
+        val urgent = channel == BackgroundPolicy.CHANNEL_URGENT
+        val assistant = ServicePrefs.assistantName(context)
+        val displayTitle = title.ifBlank { assistant }
+        val preview = BackgroundPolicy.formatNotificationPreview(body).ifBlank { displayTitle }
+        val now = System.currentTimeMillis()
+        val icon = largeIcon(context)
+
+        // Merge non-urgent chat messages into one MessagingStyle conversation card so
+        // consecutive assistant messages update cleanly instead of spamming the shade.
+        if (!feed && !urgent) {
+            val entries = synchronized(chatHistory) {
+                chatHistory.addLast(ChatEntry(displayTitle, preview, now))
+                while (chatHistory.size > MAX_CHAT_HISTORY) {
+                    chatHistory.removeFirst()
+                }
+                chatHistory.toList()
+            }
+            val me = Person.Builder().setName("我").build()
+            val messagingStyle = NotificationCompat.MessagingStyle(me)
+            if (entries.size > 1) {
+                messagingStyle.setConversationTitle("$assistant · ${entries.size} 条新消息")
+            }
+            for (entry in entries) {
+                val sender = Person.Builder().setName(entry.sender).build()
+                messagingStyle.addMessage(entry.text, entry.timestampMs, sender)
+            }
+            val builder = NotificationCompat.Builder(context, channel)
+                .setSmallIcon(R.drawable.ic_notification_talaria)
+                .setColor(BRAND_COLOR)
+                .setContentTitle(displayTitle)
+                .setContentText(preview)
+                .setSubText("对话")
+                .setStyle(messagingStyle)
+                .setGroup(GROUP_KEY_CHAT)
+                .setNumber(entries.size)
+                .setWhen(now)
+                .setShowWhen(true)
+                .setAutoCancel(true)
+                .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+                .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+                .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            if (icon != null) builder.setLargeIcon(icon)
+            launchIntent(context, CHAT_NOTIFICATION_ID, targetId, false)?.let { builder.setContentIntent(it) }
+            manager.notify(CHAT_NOTIFICATION_ID, builder.build())
+            android.util.Log.d("TalariaBgService", "event=$eventId posted merged chat channel=$channel count=${entries.size}")
+            return
+        }
+
         val entity = if (targetId > 0) targetId else eventId
-        val notificationId = 2000 + (entity % 100000000).toInt() * 2 + (if (feed) 1 else 0)
+        val notificationId = 10_000 + (entity % 100_000_000).toInt() * 2 + (if (feed) 1 else 0)
         val builder = NotificationCompat.Builder(context, channel)
             .setSmallIcon(R.drawable.ic_notification_talaria)
-            .setContentTitle(title.ifBlank { ServicePrefs.assistantName(context) })
-            .setContentText(body)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setColor(if (urgent) URGENT_COLOR else BRAND_COLOR)
+            .setContentTitle(displayTitle)
+            .setContentText(preview)
+            .setSubText(if (urgent) "重要提醒" else "动态简报")
+            .setStyle(
+                NotificationCompat.BigTextStyle()
+                    .setBigContentTitle(displayTitle)
+                    .bigText(preview)
+                    .setSummaryText(if (urgent) assistant else "Talaria 动态")
+            )
+            .setWhen(now)
+            .setShowWhen(true)
             .setAutoCancel(true)
             .setOnlyAlertOnce(true)
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
-            .setCategory(if (channel == BackgroundPolicy.CHANNEL_URGENT) NotificationCompat.CATEGORY_ALARM else NotificationCompat.CATEGORY_MESSAGE)
-            .setPriority(
-                when (channel) {
-                    BackgroundPolicy.CHANNEL_URGENT -> NotificationCompat.PRIORITY_HIGH
-                    BackgroundPolicy.CHANNEL_PROACTIVE -> NotificationCompat.PRIORITY_DEFAULT
-                    else -> NotificationCompat.PRIORITY_LOW
-                }
-            )
+            .setCategory(if (urgent) NotificationCompat.CATEGORY_ALARM else NotificationCompat.CATEGORY_RECOMMENDATION)
+            .setPriority(if (urgent) NotificationCompat.PRIORITY_HIGH else NotificationCompat.PRIORITY_LOW)
+        if (icon != null) builder.setLargeIcon(icon)
+        if (feed) builder.setGroup(GROUP_KEY_FEED)
         launchIntent(context, notificationId, targetId, feed)?.let { builder.setContentIntent(it) }
         manager.notify(notificationId, builder.build())
+
+        if (feed) {
+            val summary = NotificationCompat.Builder(context, channel)
+                .setSmallIcon(R.drawable.ic_notification_talaria)
+                .setColor(BRAND_COLOR)
+                .setContentTitle("Talaria 动态简报")
+                .setContentText(displayTitle)
+                .setGroup(GROUP_KEY_FEED)
+                .setGroupSummary(true)
+                .setAutoCancel(true)
+                .setSilent(true)
+                .setPriority(NotificationCompat.PRIORITY_LOW)
+            launchIntent(context, FEED_SUMMARY_NOTIFICATION_ID, targetId, true)?.let { summary.setContentIntent(it) }
+            manager.notify(FEED_SUMMARY_NOTIFICATION_ID, summary.build())
+        }
         android.util.Log.d("TalariaBgService", "event=$eventId posted channel=$channel id=$notificationId")
     }
 }

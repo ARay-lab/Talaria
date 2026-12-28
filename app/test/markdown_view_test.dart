@@ -143,4 +143,55 @@ void main() {
     await tester.pump();
     expect(copied, '> 引用内容测试。\na < b && c > d');
   });
+
+  testWidgets('tight list preserves clickable links and inline formatting (#44)', (tester) async {
+    final original = UrlLauncherPlatform.instance;
+    addTearDown(() => UrlLauncherPlatform.instance = original);
+    final browser = _UnavailableBrowser();
+    UrlLauncherPlatform.instance = browser;
+
+    const url = 'https://github.com/Thysrael/Horizon';
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: MarkdownView('''
+1. [Thysrael/Horizon](https://github.com/Thysrael/Horizon)（+1,579）
+说明文字，包含 **粗体** 和 `code`
+2. [ARay-lab/Talaria](https://github.com/ARay-lab/Talaria)（+42）
+'''),
+          ),
+        ),
+      ),
+    );
+
+    final linkText = find.textContaining('Thysrael/Horizon', findRichText: true);
+    expect(linkText, findsOneWidget);
+    expect(find.textContaining('粗体', findRichText: true), findsOneWidget);
+    expect(find.textContaining('code', findRichText: true), findsOneWidget);
+
+    // Verify link span is styled with underline and has a tap recognizer.
+    final richTexts = tester.widgetList<RichText>(find.byType(RichText));
+    TextSpan? linkSpan;
+    TextSpan? boldSpan;
+    void visit(InlineSpan span) {
+      if (span is TextSpan) {
+        if (span.text == 'Thysrael/Horizon') linkSpan = span;
+        if (span.text == '粗体') boldSpan = span;
+        span.children?.forEach(visit);
+      }
+    }
+    for (final rt in richTexts) {
+      visit(rt.text);
+    }
+    expect(linkSpan, isNotNull);
+    expect(linkSpan!.style?.decoration, TextDecoration.underline);
+    expect(linkSpan!.recognizer, isNotNull);
+    expect(boldSpan?.style?.fontWeight, FontWeight.w700);
+
+    // Tap the link and confirm URL launcher is invoked.
+    await tester.tapAt(tester.getTopLeft(linkText) + const Offset(16, 8));
+    await tester.pumpAndSettle();
+    expect(browser.calls, [url]);
+  });
 }
