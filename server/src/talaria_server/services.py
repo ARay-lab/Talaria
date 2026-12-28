@@ -443,11 +443,9 @@ class Services:
             ):
                 continue
             # If any position in the overlap upgrades an ID-less entry to a brand-new explicit ID,
-            # require verifiable evidence so a same-text false overlap (e.g. [Z, A, B] -> [A(id), B, C])
-            # never permanently binds a new stable ID to an old message:
+            # require verifiable identity evidence (never window length or text alone):
             #   1) At least one strong ID anchor in the overlap (prev_id == curr_id), OR
-            #   2) Matching explicit timestamps on the upgraded entry, OR
-            #   3) Single-message in-place upgrade ([A] -> [A(id)]) with no window slide.
+            #   2) Matching explicit timestamps (or response_id/idempotency_key) on every upgraded entry.
             has_upgrade = any(
                 not prev_window[offset + i].get("explicit_id") and curr_entries[i]["explicit_id"]
                 for i in range(overlap)
@@ -458,30 +456,29 @@ class Services:
                     and prev_window[offset + i].get("explicit_id") == curr_entries[i]["explicit_id"]
                     for i in range(overlap)
                 )
-                has_timestamp_match = all(
+                has_identity_match = all(
                     (
-                        bool(prev_window[offset + i].get("created_at"))
-                        and prev_window[offset + i].get("created_at") == curr_entries[i].get("created_at")
+                        (
+                            bool(prev_window[offset + i].get("created_at"))
+                            and prev_window[offset + i].get("created_at") == curr_entries[i].get("created_at")
+                        )
+                        or (
+                            bool(prev_window[offset + i].get("response_id"))
+                            and prev_window[offset + i].get("response_id") == curr_entries[i].get("response_id")
+                        )
+                        or (
+                            bool(prev_window[offset + i].get("idempotency_key"))
+                            and prev_window[offset + i].get("idempotency_key")
+                            == curr_entries[i].get("idempotency_key")
+                        )
                     )
                     for i in range(overlap)
                     if not prev_window[offset + i].get("explicit_id") and curr_entries[i]["explicit_id"]
                 )
-                is_single_entry_inplace = (
-                    len(prev_window) == 1 and len(curr_entries) == 1 and overlap == 1
-                )
-                if not (has_strong_id_anchor or has_timestamp_match or is_single_entry_inplace):
+                if not (has_strong_id_anchor or has_identity_match):
                     continue
             return overlap
         return 0
-
-    @staticmethod
-    def _has_talaria_wrapper(text: str) -> bool:
-        t = text.strip()
-        return (
-            t.startswith("[引用的上下文:")
-            or t.startswith("[系统主动推送，非用户发言")
-            or ("--- 附件 " in t and "--- 附件结束 ---" in t)
-        )
 
     @classmethod
     def _is_stale_prefix_snapshot(
@@ -699,6 +696,8 @@ class Services:
                                     "fp": curr["fp"],
                                     "explicit_id": curr_id or prev_id,
                                     "created_at": curr["created_at"] or prev_entry.get("created_at"),
+                                    "response_id": curr["response_id"] or prev_entry.get("response_id"),
+                                    "idempotency_key": curr["idempotency_key"] or prev_entry.get("idempotency_key"),
                                     "message_id": mid,
                                 }
                             )
@@ -729,6 +728,8 @@ class Services:
                                             "fp": fp,
                                             "explicit_id": explicit_id,
                                             "created_at": curr["created_at"],
+                                            "response_id": response_id,
+                                            "idempotency_key": idempotency_key,
                                             "message_id": existing_mid,
                                         }
                                     )
@@ -737,12 +738,14 @@ class Services:
                                 remote_key = f"seq:{next_seq}:{fp}"
                                 next_seq += 1
 
-                            # Match Talaria-originated local echo only with verifiable upstream identity:
-                            # - Assistant: exact `response_id` (or `id == response_id`), OR paired with a
-                            #   verifiably matched user turn when the local turn lacks a response_id.
-                            # - User: exact `idempotency_key`, OR Talaria-injected wrapper (quote/proactive/attachment),
-                            #   OR immediately followed by the paired assistant reply whose `response_id` matches
-                            #   the local turn's `response_id` (or local turn has no response_id).
+                            # Match Talaria-originated local echo ONLY via verifiable upstream turn/message
+                            # identity (never by text markers, missing IDs, or adjacency alone):
+                            # - Assistant: exact upstream `response_id` (or `id == response_id`), OR
+                            #   paired with a user message that was matched via exact `idempotency_key`
+                            #   when the local turn has no `response_id`.
+                            # - User: exact `idempotency_key == f"{conversation_id}-{turn_id}"`, OR
+                            #   immediately paired with the assistant reply carrying the exact
+                            #   `response_id` of that local turn.
                             matched_idx = None
                             if role == "assistant":
                                 if response_id or explicit_id:
@@ -764,17 +767,12 @@ class Services:
                                             for i, loc in enumerate(unmatched_local)
                                             if loc["role"] == "assistant"
                                             and loc["turn_id"] == prev_matched_user_turn_id
-                                            and not (
-                                                response_id
-                                                and loc["response_id"]
-                                                and response_id != loc["response_id"]
-                                            )
+                                            and not loc["response_id"]
                                             and self._content_matches_local(role, text, loc["content_md"])
                                         ),
                                         None,
                                     )
                             else:
-                                # 1) Exact idempotency_key match.
                                 if idempotency_key:
                                     matched_idx = next(
                                         (
@@ -786,29 +784,24 @@ class Services:
                                         ),
                                         None,
                                     )
-                                # 2) Talaria wrapper or paired assistant response_id verification.
                                 if matched_idx is None:
-                                    has_wrapper = self._has_talaria_wrapper(text)
                                     next_rid = (
                                         (next_entry["response_id"] or next_entry["explicit_id"])
                                         if next_entry and next_entry["role"] == "assistant"
                                         else None
                                     )
-                                    matched_idx = next(
-                                        (
-                                            i
-                                            for i, loc in enumerate(unmatched_local)
-                                            if loc["role"] == "user"
-                                            and self._content_matches_local("user", text, loc["content_md"])
-                                            and (
-                                                has_wrapper
-                                                or not explicit_id
-                                                or not loc["response_id"]
-                                                or (next_rid is not None and next_rid == loc["response_id"])
-                                            )
-                                        ),
-                                        None,
-                                    )
+                                    if next_rid:
+                                        matched_idx = next(
+                                            (
+                                                i
+                                                for i, loc in enumerate(unmatched_local)
+                                                if loc["role"] == "user"
+                                                and loc["response_id"]
+                                                and next_rid == loc["response_id"]
+                                                and self._content_matches_local("user", text, loc["content_md"])
+                                            ),
+                                            None,
+                                        )
 
                             if matched_idx is not None:
                                 local_msg = unmatched_local.pop(matched_idx)
@@ -829,6 +822,8 @@ class Services:
                                         "fp": fp,
                                         "explicit_id": explicit_id,
                                         "created_at": curr["created_at"],
+                                        "response_id": response_id,
+                                        "idempotency_key": idempotency_key,
                                         "message_id": local_msg["id"],
                                     }
                                 )
@@ -849,6 +844,8 @@ class Services:
                                         "fp": fp,
                                         "explicit_id": explicit_id,
                                         "created_at": curr["created_at"],
+                                        "response_id": response_id,
+                                        "idempotency_key": idempotency_key,
                                         "message_id": known_id_map.get(remote_key),
                                     }
                                 )
@@ -872,6 +869,8 @@ class Services:
                                     "fp": fp,
                                     "explicit_id": explicit_id,
                                     "created_at": curr["created_at"],
+                                    "response_id": response_id,
+                                    "idempotency_key": idempotency_key,
                                     "message_id": new_msg["id"],
                                 }
                             )

@@ -299,7 +299,9 @@ async def test_hermes_reverse_sync_strict_isolation_attachments_and_idless_windo
         if request.url.path == "/v1/responses":
             body = json.loads(request.content)
             state["good_messages"].append({"id": "u-att", "role": "user", "content": body["input"]})
-            state["good_messages"].append({"id": "a-att", "role": "assistant", "content": "已读附件"})
+            state["good_messages"].append(
+                {"id": "a-att", "role": "assistant", "response_id": "r_att", "content": "已读附件"}
+            )
             return httpx.Response(
                 200,
                 headers={"content-type": "text/event-stream"},
@@ -380,7 +382,9 @@ async def test_hermes_sync_conflicting_fields_missing_cache_and_multiline_proact
         if request.url.path == "/v1/responses":
             body = json.loads(request.content)
             state["good_messages"].append({"id": "u-multi", "role": "user", "content": body["input"]})
-            state["good_messages"].append({"id": "a-multi", "role": "assistant", "content": "收到"})
+            state["good_messages"].append(
+                {"id": "a-multi", "role": "assistant", "response_id": "r_m1", "content": "收到"}
+            )
             return httpx.Response(
                 200,
                 headers={"content-type": "text/event-stream"},
@@ -683,6 +687,18 @@ async def test_hermes_sync_independent_same_text_assistant_and_full_window_slide
         ("hermes", "收到"),
     ]
 
+    # 1b. Independent same-text Q&A where user is ID-less and assistant has a new stable ID
+    # (no response_id) must also be imported rather than swallowed by the unmapped local turn.
+    remote["messages"] = [
+        {"role": "user", "content": "本地提问"},
+        {"id": "ext-ack-idless-u", "role": "assistant", "content": "收到"},
+    ]
+    msgs_idless = (await client.get("/api/v1/messages", headers=auth_headers)).json()["messages"]
+    assert [(m["source_type"], m["content_md"]) for m in msgs_idless[4:]] == [
+        ("hermes", "本地提问"),
+        ("hermes", "收到"),
+    ]
+
     # When the true Talaria turn pair (with verifiable upstream response_id) appears, it deduplicates cleanly.
     remote["messages"] = [
         {"id": "u-local-1", "role": "user", "content": "本地提问"},
@@ -691,7 +707,7 @@ async def test_hermes_sync_independent_same_text_assistant_and_full_window_slide
         {"id": "ext-ack-99", "role": "assistant", "content": "收到"},
     ]
     msgs2 = (await client.get("/api/v1/messages", headers=auth_headers)).json()["messages"]
-    assert len(msgs2) == 4
+    assert len(msgs2) == 6
 
     # 2. False overlap on full-window slide: ID-less [Z, A, B] -> [A(id), B, C] has NO strong ID anchor,
     # so new A(id) and B must NOT be swallowed.
@@ -707,7 +723,7 @@ async def test_hermes_sync_independent_same_text_assistant_and_full_window_slide
         {"role": "user", "content": "C"},
     ]
     msgs3 = (await client.get("/api/v1/messages", headers=auth_headers)).json()["messages"]
-    assert [m["content_md"] for m in msgs3[4:]] == ["Z", "A", "B", "A", "B", "C"]
+    assert [m["content_md"] for m in msgs3[6:]] == ["Z", "A", "B", "A", "B", "C"]
 
     # 3. True in-place upgrade WITH strong ID anchor: [a-new:A, ID-less:B, ID-less:C] -> [a-new:A, id-b:B, ID-less:C].
     remote["messages"] = [
@@ -716,10 +732,12 @@ async def test_hermes_sync_independent_same_text_assistant_and_full_window_slide
         {"role": "user", "content": "C"},
     ]
     msgs4 = (await client.get("/api/v1/messages", headers=auth_headers)).json()["messages"]
-    assert [m["content_md"] for m in msgs4[4:]] == ["Z", "A", "B", "A", "B", "C"]
+    assert [m["content_md"] for m in msgs4[6:]] == ["Z", "A", "B", "A", "B", "C"]
 
 
-async def test_hermes_sync_single_entry_window_true_upgrade(app, settings, client, auth_headers):
+async def test_hermes_sync_single_entry_replacement_vs_verified_upgrade_and_marker_text(
+    app, settings, client, auth_headers
+):
     svc = app.state.services
     segment = await svc.repo.get_or_create_active_segment()
     conv_id = f"talaria-{segment['external_id']}"
@@ -727,6 +745,15 @@ async def test_hermes_sync_single_entry_window_true_upgrade(app, settings, clien
     remote = {"messages": [{"role": "user", "content": "SOLO"}]}
 
     def handler(request):
+        if request.url.path == "/v1/responses":
+            return httpx.Response(
+                200,
+                headers={"content-type": "text/event-stream"},
+                content=(
+                    'data: {"type":"response.completed","response":{"id":"resp_marker","status":"completed",'
+                    '"output":[{"type":"message","content":[{"type":"output_text","text":"好的"}]}]}}\n\n'
+                ).encode(),
+            )
         if request.url.path == "/api/sessions":
             return httpx.Response(200, json={"sessions": [{"id": "s_solo", "conversation": conv_id}]})
         if request.url.path == "/api/sessions/s_solo/messages":
@@ -734,13 +761,49 @@ async def test_hermes_sync_single_entry_window_true_upgrade(app, settings, clien
         return httpx.Response(404)
 
     svc.hermes = HermesClient(settings, transport=httpx.MockTransport(handler))
+
+    # 1. Single-entry window [A] -> [A(id)] WITHOUT verifiable identity evidence is a new replacement,
+    # NOT an in-place upgrade.
     msgs1 = (await client.get("/api/v1/messages", headers=auth_headers)).json()["messages"]
     assert [m["content_md"] for m in msgs1] == ["SOLO"]
 
-    # Single-entry window [A] -> [A(id)] upgrades in-place without duplicating A.
-    remote["messages"] = [{"id": "solo-1", "role": "user", "content": "SOLO"}]
+    remote["messages"] = [{"id": "solo-new", "role": "user", "content": "SOLO"}]
     msgs2 = (await client.get("/api/v1/messages", headers=auth_headers)).json()["messages"]
-    assert [m["content_md"] for m in msgs2] == ["SOLO"]
+    assert [m["content_md"] for m in msgs2] == ["SOLO", "SOLO"]
+
+    # 2. Single-entry window WITH matching explicit timestamp IS a verified in-place upgrade.
+    remote["messages"] = [{"role": "user", "content": "TS_SOLO", "created_at": "2026-12-28T01:00:00Z"}]
+    await client.get("/api/v1/messages", headers=auth_headers)
+    remote["messages"] = [
+        {"id": "ts-solo-1", "role": "user", "content": "TS_SOLO", "created_at": "2026-12-28T01:00:00Z"}
+    ]
+    msgs3 = (await client.get("/api/v1/messages", headers=auth_headers)).json()["messages"]
+    assert [m["content_md"] for m in msgs3[2:]] == ["TS_SOLO"]
+
+    # 3. Independent Q&A whose text contains attachment marker syntax must NOT match an unmapped turn.
+    marker_text = "请看 --- 附件 示例 开始 ---\n内容\n--- 附件结束 ---"
+    r_turn = await client.post("/api/v1/turns", headers=auth_headers, json={"text": marker_text})
+    await collect(app, r_turn.json()["turn_id"])
+
+    remote["messages"] = [
+        {"id": "ind-u-1", "role": "user", "content": marker_text},
+        {"id": "ind-a-1", "role": "assistant", "content": "好的"},
+    ]
+    msgs4 = (await client.get("/api/v1/messages", headers=auth_headers)).json()["messages"]
+    assert [(m["source_type"], m["content_md"]) for m in msgs4[3:]] == [
+        ("user", marker_text),
+        ("agent", "好的"),
+        ("hermes", marker_text),
+        ("hermes", "好的"),
+    ]
+
+    # True echo with verifiable response_id deduplicates cleanly.
+    remote["messages"] = [
+        {"id": "echo-u-1", "role": "user", "content": marker_text},
+        {"id": "echo-a-1", "role": "assistant", "response_id": "resp_marker", "content": "好的"},
+    ]
+    msgs5 = (await client.get("/api/v1/messages", headers=auth_headers)).json()["messages"]
+    assert len(msgs5) == 7
 
 
 async def test_hermes_sync_concurrent_connections_do_not_regress_window_or_duplicate_c(
