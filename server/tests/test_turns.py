@@ -299,9 +299,7 @@ async def test_hermes_reverse_sync_strict_isolation_attachments_and_idless_windo
         if request.url.path == "/v1/responses":
             body = json.loads(request.content)
             state["good_messages"].append({"id": "u-att", "role": "user", "content": body["input"]})
-            state["good_messages"].append(
-                {"id": "a-att", "role": "assistant", "response_id": "r_att", "content": "已读附件"}
-            )
+            state["good_messages"].append({"id": "a-att", "role": "assistant", "content": "已读附件"})
             return httpx.Response(
                 200,
                 headers={"content-type": "text/event-stream"},
@@ -382,9 +380,7 @@ async def test_hermes_sync_conflicting_fields_missing_cache_and_multiline_proact
         if request.url.path == "/v1/responses":
             body = json.loads(request.content)
             state["good_messages"].append({"id": "u-multi", "role": "user", "content": body["input"]})
-            state["good_messages"].append(
-                {"id": "a-multi", "role": "assistant", "response_id": "r_m1", "content": "收到"}
-            )
+            state["good_messages"].append({"id": "a-multi", "role": "assistant", "content": "收到"})
             return httpx.Response(
                 200,
                 headers={"content-type": "text/event-stream"},

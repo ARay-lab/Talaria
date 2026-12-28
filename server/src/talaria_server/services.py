@@ -494,6 +494,146 @@ class Services:
             for i in range(len(curr_entries))
         )
 
+    def _normalize_remote_entries(
+        self, remote_messages: list[dict[str, Any]], conversation_id: str
+    ) -> list[dict[str, Any]]:
+        entries: list[dict[str, Any]] = []
+        for item in remote_messages:
+            msg_convs = self._explicit_conversations(item)
+            if msg_convs and msg_convs != {conversation_id}:
+                continue
+            role = str(item.get("role") or "").strip().lower()
+            if role not in ("user", "assistant"):
+                continue
+            text = self._extract_remote_text(item.get("content"))
+            if not text:
+                continue
+            raw_id = item.get("id") or item.get("message_id")
+            explicit_id = str(raw_id).strip() if raw_id not in (None, "") else None
+            raw_resp_id = item.get("response_id")
+            response_id = str(raw_resp_id).strip() if raw_resp_id not in (None, "") else None
+            raw_idem = item.get("idempotency_key")
+            idempotency_key = str(raw_idem).strip() if raw_idem not in (None, "") else None
+            raw_ts = item.get("created_at") or item.get("timestamp")
+            created_at = str(raw_ts).strip() if raw_ts not in (None, "") else None
+            entries.append(
+                {
+                    "role": role,
+                    "text": text,
+                    "fp": self._content_fingerprint(role, text),
+                    "explicit_id": explicit_id,
+                    "response_id": response_id,
+                    "idempotency_key": idempotency_key,
+                    "created_at": created_at,
+                }
+            )
+        return entries
+
+    async def capture_hermes_turn_baseline(self, segment: dict[str, Any]) -> dict[str, Any] | None:
+        """Capture existing remote message IDs before a Talaria turn starts."""
+        if not (
+            hasattr(self.hermes, "list_sessions")
+            and hasattr(self.hermes, "get_session_messages")
+        ):
+            return None
+        conversation_id = f"talaria-{segment['external_id']}"
+        try:
+            sessions = await self.hermes.list_sessions(limit=100)
+        except Exception:
+            return None
+        session_id = self._match_hermes_session_id(sessions, conversation_id)
+        if not session_id:
+            return {"session_id": None, "baseline_ids": set(), "baseline_len": 0}
+        try:
+            remote_messages = await self.hermes.get_session_messages(session_id)
+        except Exception:
+            return None
+        entries = self._normalize_remote_entries(remote_messages, conversation_id)
+        baseline_ids = {e["explicit_id"] for e in entries if e["explicit_id"]}
+        return {
+            "session_id": session_id,
+            "baseline_ids": baseline_ids,
+            "baseline_len": len(entries),
+        }
+
+    async def bind_completed_turn_remote_ids(
+        self,
+        segment: dict[str, Any],
+        user_msg: dict[str, Any],
+        assistant_msg: dict[str, Any],
+        *,
+        response_id: str | None,
+        baseline: dict[str, Any] | None,
+    ) -> None:
+        """Persist upstream session message IDs produced by a just-completed Talaria turn."""
+        if baseline is None or not (
+            hasattr(self.hermes, "list_sessions")
+            and hasattr(self.hermes, "get_session_messages")
+        ):
+            return
+        conversation_id = f"talaria-{segment['external_id']}"
+        try:
+            sessions = await self.hermes.list_sessions(limit=100)
+        except Exception:
+            return
+        session_id = self._match_hermes_session_id(sessions, conversation_id)
+        if not session_id:
+            return
+        if baseline.get("session_id") and baseline["session_id"] != session_id:
+            return
+        try:
+            remote_messages = await self.hermes.get_session_messages(session_id)
+        except Exception:
+            return
+        entries = self._normalize_remote_entries(remote_messages, conversation_id)
+        if not entries:
+            return
+
+        baseline_ids: set[str] = baseline.get("baseline_ids") or set()
+        baseline_len = int(baseline.get("baseline_len") or 0)
+        # Only inspect messages added after the pre-turn baseline.
+        candidates = [
+            e
+            for idx, e in enumerate(entries)
+            if (e["explicit_id"] and e["explicit_id"] not in baseline_ids)
+            or (not e["explicit_id"] and idx >= baseline_len)
+        ]
+        if len(candidates) < 2:
+            return
+
+        matched_pair: tuple[dict[str, Any], dict[str, Any]] | None = None
+        for i in range(len(candidates) - 1):
+            u, a = candidates[i], candidates[i + 1]
+            if u["role"] != "user" or a["role"] != "assistant":
+                continue
+            if not (u["explicit_id"] and a["explicit_id"]):
+                continue
+            if response_id and a["response_id"] and a["response_id"] != response_id:
+                continue
+            if self._content_matches_local("user", u["text"], user_msg["content_md"]) and (
+                self._content_matches_local("assistant", a["text"], assistant_msg["content_md"])
+            ):
+                matched_pair = (u, a)
+                break
+        if matched_pair is None:
+            return
+
+        u_entry, a_entry = matched_pair
+        now = utc_now()
+        async with self.repo.db.transaction() as conn:
+            await conn.execute(
+                "INSERT OR IGNORE INTO hermes_sync_entries"
+                "(segment_id, hermes_session_id, remote_key, message_id, created_at) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (segment["id"], session_id, f"id:{u_entry['explicit_id']}", user_msg["id"], now),
+            )
+            await conn.execute(
+                "INSERT OR IGNORE INTO hermes_sync_entries"
+                "(segment_id, hermes_session_id, remote_key, message_id, created_at) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (segment["id"], session_id, f"id:{a_entry['explicit_id']}", assistant_msg["id"], now),
+            )
+
     async def sync_hermes_session(self) -> int:
         """Pull externally added Hermes messages for the active segment into Talaria."""
         if not (

@@ -337,6 +337,7 @@ class ChatService:
             async with self.execution:
                 outcome = ("cancelled", "")
                 started = False
+                hermes_baseline = None
                 if not turn.stop.is_set():
                     started = True
                     turn.state = "running"
@@ -345,6 +346,8 @@ class ChatService:
                             "UPDATE turns SET status='running' WHERE turn_id=?", (turn.id,)
                         )
                     await self.services.emit("chat.started", {"turn_id": turn.id})
+                    if not turn.stop.is_set():
+                        hermes_baseline = await self.services.capture_hermes_turn_baseline(segment)
                     if not turn.stop.is_set():
                         turn.upstream = asyncio.create_task(
                             self._consume_or_recover(turn, msg, segment, attachments)
@@ -369,6 +372,9 @@ class ChatService:
                     segment["id"],
                     *outcome,
                     queued_cancel=(outcome[0] == "cancelled" and not started),
+                    segment=segment,
+                    user_msg=msg,
+                    hermes_baseline=hermes_baseline,
                 )
         except Exception:
             logger.exception("turn=%s persistence failed", turn.id)
@@ -378,7 +384,18 @@ class ChatService:
                 self._active.pop(turn.id, None)
             logger.info("turn=%s status=%s elapsed=%.2f", turn.id, turn.state, time.monotonic() - start)
 
-    async def _finish(self, turn, segment_id, state, value, *, queued_cancel=False):
+    async def _finish(
+        self,
+        turn,
+        segment_id,
+        state,
+        value,
+        *,
+        queued_cancel=False,
+        segment=None,
+        user_msg=None,
+        hermes_baseline=None,
+    ):
         if turn.stop.is_set() and state != "cancelled":
             state = "cancelled"
             value = ""
@@ -425,8 +442,17 @@ class ChatService:
             if state == "failed":
                 data["error"] = value
             event = await self.repo.append_event(TERMINAL[state], data, notify)
+        if state == "completed" and segment is not None and user_msg is not None:
+            await self.services.bind_completed_turn_remote_ids(
+                segment,
+                user_msg,
+                message,
+                response_id=turn.response_id,
+                baseline=hermes_baseline,
+            )
         await self.services.bus.publish(event)
         turn.push("message." + state, **{k: v for k, v in data.items() if k != "turn_id"})
+        return message
 
     async def stop_active(self, turn_id=None):
         if turn_id is None:
