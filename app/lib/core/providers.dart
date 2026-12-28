@@ -969,6 +969,8 @@ class FeedController extends Notifier<FeedState> {
   final Set<int> _hadOverlapByItem = {};
   final Set<int> _pendingDislikeIds = {};
   final Map<int, Future<void>> _feedbackQueueByItem = {};
+  // A conflict invalidates only taps already queued for this item.
+  final Map<int, int> _feedbackEpochByItem = {};
 
   static String _nextFeedbackClientId() =>
       'feed-${DateTime.now().microsecondsSinceEpoch}-${++_sessionCounter}';
@@ -1032,6 +1034,7 @@ class FeedController extends Notifier<FeedState> {
     _hadOverlapByItem.clear();
     _pendingDislikeIds.clear();
     _feedbackQueueByItem.clear();
+    _feedbackEpochByItem.clear();
     ref.read(pendingQuoteProvider.notifier).clear();
     ref.read(draftProvider.notifier).clear();
     state = FeedState(generation: _generation);
@@ -1362,6 +1365,7 @@ class FeedController extends Notifier<FeedState> {
           if (_queuedFeedbackOps > 0) _queuedFeedbackOps--;
           if (identical(_feedbackQueueByItem[itemId], tail)) {
             _feedbackQueueByItem.remove(itemId);
+            _feedbackEpochByItem.remove(itemId);
           }
           if (_totalInFlightMutations == 0 &&
               _queuedFeedbackOps == 0 &&
@@ -1376,8 +1380,9 @@ class FeedController extends Notifier<FeedState> {
     return completer.future;
   }
 
-  FeedItem? _extractConflictFeedItem(TalariaApiException e) {
+  FeedItem? _handleFeedbackConflict(int itemId, TalariaApiException e) {
     if (e.statusCode != 409) return null;
+    _feedbackEpochByItem[itemId] = (_feedbackEpochByItem[itemId] ?? 0) + 1;
     final raw = e.body?['feed_item'];
     if (raw is Map) {
       return FeedItem.fromJson(raw.cast<String, dynamic>());
@@ -1396,11 +1401,13 @@ class FeedController extends Notifier<FeedState> {
     final desiredFeedback = item.isLiked ? null : 'like';
     final clientId = _feedbackClientId;
     final clientSeq = ++_feedbackClientSeq;
+    final epoch = _feedbackEpochByItem[item.id];
     return _serializeItemFeedback<bool>(
       item.id,
       gen,
       () async {
         if (!_current(gen) || !identical(_api(), api)) return false;
+        if (epoch != _feedbackEpochByItem[item.id]) return false;
         final latest = state.items.where((f) => f.id == item.id).firstOrNull;
         if (latest == null) return false;
         if (latest.feedback == desiredFeedback) return true;
@@ -1429,8 +1436,9 @@ class FeedController extends Notifier<FeedState> {
           if (_current(gen)) state = state.copyWith(error: '操作超时，请稍后重试');
           return false;
         } on TalariaApiException catch (e) {
-          final conflictItem = _extractConflictFeedItem(e);
-          if (conflictItem != null && _current(gen)) {
+          if (!_current(gen)) return false;
+          final conflictItem = _handleFeedbackConflict(item.id, e);
+          if (conflictItem != null) {
             final alreadyMatched = conflictItem.feedback == desiredFeedback;
             _applyFieldMutation(
               conflictItem,
@@ -1469,6 +1477,7 @@ class FeedController extends Notifier<FeedState> {
     final serverKey = _connectionCacheKey(api.config.baseUrl, api.config.token);
     final clientId = _feedbackClientId;
     final clientSeq = ++_feedbackClientSeq;
+    final epoch = _feedbackEpochByItem[item.id];
     _pendingDislikeIds.add(item.id);
     return _serializeItemFeedback<bool>(
       item.id,
@@ -1476,6 +1485,7 @@ class FeedController extends Notifier<FeedState> {
       () async {
         try {
           if (!_current(gen) || !identical(_api(), api)) return false;
+          if (epoch != _feedbackEpochByItem[item.id]) return false;
           final latest = state.items.where((f) => f.id == item.id).firstOrNull;
           final expectedRev = latest?.feedbackRev ?? item.feedbackRev;
           const fields = {'feedback', 'is_read'};
@@ -1503,8 +1513,9 @@ class FeedController extends Notifier<FeedState> {
             if (_current(gen)) state = state.copyWith(error: '操作超时，请稍后重试');
             return false;
           } on TalariaApiException catch (e) {
-            final conflictItem = _extractConflictFeedItem(e);
-            if (conflictItem != null && _current(gen)) {
+            if (!_current(gen)) return false;
+            final conflictItem = _handleFeedbackConflict(item.id, e);
+            if (conflictItem != null) {
               final alreadyDisliked = conflictItem.isDisliked;
               _applyFieldMutation(
                 conflictItem,

@@ -24,6 +24,7 @@ class _FeedTestApi extends TalariaApi {
   final List<FeedItem> items;
   final List<(int, String?)> feedbackCalls = [];
   final List<int> readCalls = [];
+  final feedbackGates = <int, Completer<void>>{};
 
   @override
   Future<List<Message>> getMessages({int limit = 300}) async => const [];
@@ -61,6 +62,8 @@ class _FeedTestApi extends TalariaApi {
     int? clientSeq,
   }) async {
     feedbackCalls.add((id, feedback));
+    final gate = feedbackGates.remove(id);
+    if (gate != null) await gate.future;
     final idx = items.indexWhere((i) => i.id == id);
     final updated = feedback == null
         ? items[idx].copyWith(clearFeedback: true, feedbackRev: items[idx].feedbackRev + 1)
@@ -1144,6 +1147,146 @@ void main() {
         );
       }
     }
+  });
+
+  for (final inDetail in [false, true]) {
+    for (final startLiked in [false, true]) {
+      testWidgets('Feedback conflict discards queued taps (detail=$inDetail, liked=$startLiked)',
+          (tester) async {
+        final db = AppDatabase(NativeDatabase.memory());
+        addTearDown(db.close);
+        SharedPreferences.setMockInitialValues({
+          'talaria.server_url': 'http://rev.test',
+          'talaria.token': 'tok-rev',
+        });
+        final prefs = await SharedPreferences.getInstance();
+        final initial = startLiked ? 'like' : null;
+        final target = startLiked ? null : 'like';
+        final server = _RevBackedFeedServer()
+          ..isRead = true
+          ..feedback = initial;
+        final api = _RevBackedFeedApi(server, feedbackTimeout: const Duration(seconds: 10));
+        addTearDown(api.close);
+
+        final container = ProviderContainer(
+          overrides: [
+            sharedPreferencesProvider.overrideWithValue(prefs),
+            apiProvider.overrideWithValue(api),
+            databaseProvider.overrideWithValue(db),
+          ],
+        );
+        addTearDown(container.dispose);
+        await container.read(feedControllerProvider.notifier).refresh();
+        await container.read(feedControllerProvider.notifier).waitForIdle();
+
+        await tester.pumpWidget(
+          UncontrolledProviderScope(
+            container: container,
+            child: MaterialApp(
+              theme: TalariaTheme.light(),
+              home: Scaffold(body: feed_ui.FeedPage(onOpenChat: () {})),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        if (inDetail) {
+          await tester.tap(find.text('跨设备修订号动态'));
+          await tester.pumpAndSettle();
+        }
+
+        final gate = Completer<void>();
+        api.holdFirstFeedbackGate = gate;
+        final tooltip = startLiked ? '取消喜欢' : '喜欢';
+
+        // Tap once (in flight) and tap the same still-unchanged button a second time.
+        await tester.tap(find.byTooltip(tooltip));
+        await tester.pump();
+        expect(api.requests, [target]);
+        await tester.tap(find.byTooltip(tooltip));
+        await tester.pump();
+
+        // B changes the preference twice while A's first request is delayed.
+        server.applyOrThrow409(1, target);
+        server.applyOrThrow409(1, initial);
+        gate.complete();
+        final controller = container.read(feedControllerProvider.notifier);
+        await controller.waitForIdle();
+        await tester.pumpAndSettle();
+        expect(api.requests, [target]);
+        expect(server.emittedEvents, 2);
+        expect(container.read(feedControllerProvider).items.single.feedbackRev, 2);
+
+        await controller.refresh();
+        await controller.waitForIdle();
+        await tester.pumpAndSettle();
+        expect(container.read(feedControllerProvider).items.single.feedback, initial);
+        expect(server.mcpFeedbackSnapshot(), [
+          if (startLiked) {'id': 1, 'feedback': 'like'},
+        ]);
+        if (!inDetail) {
+          await tester.tap(find.text('喜欢'));
+          await tester.pumpAndSettle();
+          expect(find.text('跨设备修订号动态'), startLiked ? findsOneWidget : findsNothing);
+          await tester.tap(find.text('全部'));
+          await tester.pumpAndSettle();
+        }
+
+        // Only a fresh tap may use B's revision.
+        await tester.tap(find.byTooltip(tooltip));
+        await tester.pump();
+        await controller.waitForIdle();
+        await tester.pumpAndSettle();
+        expect(api.requests, [target, target]);
+        expect(server.emittedEvents, 3);
+        expect(server.feedback, target);
+      });
+    }
+  }
+
+  test('Conflict cancels queued dislike only for the affected item and permits retry', () async {
+    SharedPreferences.setMockInitialValues({
+      'talaria.server_url': 'http://fake.test',
+      'talaria.token': 'tok',
+    });
+    final prefs = await SharedPreferences.getInstance();
+    const first = FeedItem(id: 1, title: 'First');
+    const second = FeedItem(id: 2, title: 'Second');
+    final api = _FeedTestApi([first, second]);
+    addTearDown(api.close);
+    final container = ProviderContainer(overrides: [
+      sharedPreferencesProvider.overrideWithValue(prefs),
+      apiProvider.overrideWithValue(api),
+      cacheEnabledProvider.overrideWithValue(false),
+      databaseProvider.overrideWithValue(null),
+    ]);
+    addTearDown(container.dispose);
+    final controller = container.read(feedControllerProvider.notifier);
+    await controller.refresh();
+    await controller.waitForIdle();
+
+    final gate1 = api.feedbackGates[1] = Completer<void>();
+    final gate2 = api.feedbackGates[2] = Completer<void>();
+    final like1 = controller.toggleLike(first);
+    final like2 = controller.toggleLike(second);
+    final dislike1 = controller.dislike(first);
+    final dislike2 = controller.dislike(second);
+    await Future<void>.delayed(Duration.zero);
+    expect(api.feedbackCalls, unorderedEquals([(1, 'like'), (2, 'like')]));
+
+    api.items[0] = first.copyWith(feedbackRev: 2);
+    gate1.completeError(TalariaApiException('Conflict',
+        statusCode: 409, body: {'feed_item': api.items[0].toJson()}));
+    expect(await like1, isFalse);
+    expect(await dislike1, isFalse);
+    gate2.complete();
+    expect(await like2, isTrue);
+    expect(await dislike2, isTrue);
+    await controller.waitForIdle();
+    expect(api.feedbackCalls.where((call) => call.$2 == 'dislike'), [(2, 'dislike')]);
+    expect(await controller.dislike(container.read(feedControllerProvider).items.single), isTrue);
+    expect(api.feedbackCalls.last, (1, 'dislike'));
+    await controller.waitForIdle();
   });
 
   testWidgets('Switching server clears FeedPage top direction draft input', (tester) async {
@@ -2322,6 +2465,8 @@ class _RevBackedFeedApi extends TalariaApi {
       : super(const AppConfig(serverUrl: 'http://rev.test', token: 'tok-rev'));
 
   final _RevBackedFeedServer server;
+  final List<String?> requests = [];
+  Completer<void>? holdFirstFeedbackGate;
   bool hangNextFeedback = false;
 
   @override
@@ -2342,7 +2487,11 @@ class _RevBackedFeedApi extends TalariaApi {
     int? expectedFeedbackRev,
     String? clientId,
     int? clientSeq,
-  }) {
+  }) async {
+    requests.add(feedback);
+    final gate = holdFirstFeedbackGate;
+    holdFirstFeedbackGate = null;
+    if (gate != null) await gate.future;
     if (hangNextFeedback) {
       hangNextFeedback = false;
       server.stalled.add((id, feedback, expectedFeedbackRev, clientId, clientSeq));
