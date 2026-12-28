@@ -177,12 +177,25 @@ class Services:
         safe_name = Path(filename or "file").name or "file"
         attachment_id = uuid.uuid4().hex
         suffix = Path(safe_name).suffix[:20]
-        cleaned_mime = (mime_type or "").partition(";")[0].strip().lower()
+        base_mime, _, mime_params = (mime_type or "").partition(";")
+        cleaned_mime = base_mime.strip().lower()
+        cleaned_params = mime_params.strip()
         if not cleaned_mime or cleaned_mime == "application/octet-stream":
-            type_ = __import__("mimetypes").guess_type(safe_name)[0] or "application/octet-stream"
+            guessed_type, guessed_encoding = __import__("mimetypes").guess_type(safe_name)
+            if guessed_encoding:
+                encoding_mime_map = {
+                    "gzip": "application/gzip",
+                    "bzip2": "application/x-bzip2",
+                    "xz": "application/x-xz",
+                    "compress": "application/x-compress",
+                    "br": "application/x-brotli",
+                }
+                type_ = encoding_mime_map.get(guessed_encoding.lower(), "application/octet-stream")
+            else:
+                type_ = guessed_type or "application/octet-stream"
         else:
-            type_ = cleaned_mime
-        kind = "image" if type_.startswith("image/") else "file"
+            type_ = f"{cleaned_mime}; {cleaned_params}" if cleaned_params else cleaned_mime
+        kind = "image" if type_.partition(";")[0].strip().lower().startswith("image/") else "file"
         self.settings.attachments_dir.mkdir(parents=True, exist_ok=True)
         path = self.settings.attachments_dir / f"{attachment_id}{suffix}"
         path.write_bytes(data)

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:drift/native.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -1702,6 +1703,188 @@ void main() {
     await tester.pump();
     expect(fieldWidget.focusNode?.hasFocus, isFalse);
     addTearDown(() => tester.view.resetViewInsets());
+  });
+
+  testWidgets('#54 regression: long-press selection in full ChatPage persists after pointer up for both user and assistant bubbles and copies fragment',
+      (tester) async {
+    String? copiedText;
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform,
+      (call) async {
+        if (call.method == 'Clipboard.setData') {
+          copiedText = (call.arguments as Map)['text'] as String?;
+        }
+        return null;
+      },
+    );
+    addTearDown(
+      () => tester.binding.defaultBinaryMessenger
+          .setMockMethodCallHandler(SystemChannels.platform, null),
+    );
+
+    SharedPreferences.setMockInitialValues({
+      'talaria.server_url': 'http://fake.test',
+      'talaria.token': 'tok',
+    });
+    final prefs = await SharedPreferences.getInstance();
+    final container = ProviderContainer(
+      overrides: [
+        sharedPreferencesProvider.overrideWithValue(prefs),
+        profileProvider.overrideWith((ref) async => const ProfileInfo(assistantName: '哈维')),
+      ],
+    );
+    addTearDown(container.dispose);
+
+    final chat = container.read(chatControllerProvider.notifier);
+    chat.state = chat.state.copyWith(
+      messages: const [
+        Message(
+          id: 201,
+          segmentId: 1,
+          role: 'user',
+          contentMd: 'prefix middle suffix',
+          sourceType: 'user',
+          createdAt: '2026-12-28T07:20:00Z',
+        ),
+        Message(
+          id: 202,
+          segmentId: 1,
+          role: 'assistant',
+          contentMd: 'alpha middle omega',
+          sourceType: 'agent',
+          createdAt: '2026-12-28T07:21:00Z',
+        ),
+      ],
+    );
+
+    await tester.binding.setSurfaceSize(const Size(390, 800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          theme: TalariaTheme.light(),
+          home: const Scaffold(body: ChatPage()),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    Future<void> verifyLongPressSelectionPersistsAndCopies(
+      Finder textFinder,
+      String targetWord,
+    ) async {
+      copiedText = null;
+      final paragraph = tester.renderObject<RenderParagraph>(textFinder);
+      final plain = paragraph.text.toPlainText();
+      final idx = plain.indexOf(targetWord);
+      expect(idx, greaterThanOrEqualTo(0));
+      final boxes = paragraph.getBoxesForSelection(
+        TextSelection(baseOffset: idx, extentOffset: idx + targetWord.length),
+      );
+      expect(boxes, isNotEmpty);
+      final localCenter = boxes.first.toRect().center;
+      final globalCenter = paragraph.localToGlobal(localCenter);
+
+      final gesture = await tester.startGesture(globalCenter);
+      await tester.pump(const Duration(milliseconds: 610));
+      await gesture.up();
+      await tester.pumpAndSettle();
+
+      // Selection must survive pointer-up without getting unmounted by _SwipeToQuoteWrapper.
+      expect(container.read(activeTextSelectionProvider), isTrue);
+
+      final copyButton = find.text('Copy').evaluate().isNotEmpty
+          ? find.text('Copy')
+          : find.text('复制');
+      expect(copyButton, findsOneWidget);
+      await tester.tap(copyButton);
+      await tester.pumpAndSettle();
+      expect(copiedText, targetWord);
+
+      // Dismiss selection before next check.
+      await tester.tapAt(const Offset(195, 500));
+      await tester.pumpAndSettle();
+      expect(container.read(activeTextSelectionProvider), isFalse);
+    }
+
+    await verifyLongPressSelectionPersistsAndCopies(
+      find.textContaining('prefix middle suffix', findRichText: true).first,
+      'middle',
+    );
+    await verifyLongPressSelectionPersistsAndCopies(
+      find.textContaining('alpha middle omega', findRichText: true).first,
+      'middle',
+    );
+  });
+
+  testWidgets('#54 & #55 edge cases: pre-opened keyboard inset unfocuses on close and markdown code/table labels stay non-selectable',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({
+      'talaria.server_url': 'http://fake.test',
+      'talaria.token': 'tok',
+    });
+    final prefs = await SharedPreferences.getInstance();
+    final container = ProviderContainer(
+      overrides: [
+        sharedPreferencesProvider.overrideWithValue(prefs),
+        profileProvider.overrideWith((ref) async => const ProfileInfo(assistantName: '哈维')),
+      ],
+    );
+    addTearDown(container.dispose);
+
+    final chat = container.read(chatControllerProvider.notifier);
+    chat.state = chat.state.copyWith(
+      messages: const [
+        Message(
+          id: 301,
+          segmentId: 1,
+          role: 'assistant',
+          contentMd: '```\nhello_code\n```\n\n| A | B |\n| - | - |\n| 1 | 2 |',
+          sourceType: 'agent',
+          createdAt: '2026-12-28T07:20:00Z',
+        ),
+      ],
+    );
+
+    await tester.binding.setSurfaceSize(const Size(390, 800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
+    // Mount Composer while keyboard inset is already open (600).
+    tester.view.viewInsets = const FakeViewPadding(bottom: 600);
+    addTearDown(() => tester.view.resetViewInsets());
+
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          theme: TalariaTheme.light(),
+          home: const Scaffold(body: ChatPage()),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Verify Markdown code & table chrome labels are excluded from SelectionArea.
+    final codeLabel = find.text('code');
+    final tableLabel = find.text('表格');
+    expect(codeLabel, findsOneWidget);
+    expect(tableLabel, findsOneWidget);
+    expect(SelectionContainer.maybeOf(tester.element(codeLabel)), isNull);
+    expect(SelectionContainer.maybeOf(tester.element(tableLabel)), isNull);
+
+    // Focus composer while inset is already 600, then drop inset directly to 0 -> must unfocus.
+    final composerField = find.byType(TextField);
+    await tester.tap(composerField);
+    await tester.pumpAndSettle();
+    final fieldWidget = tester.widget<TextField>(composerField);
+    expect(fieldWidget.focusNode?.hasFocus, isTrue);
+
+    tester.view.viewInsets = FakeViewPadding.zero;
+    tester.binding.handleMetricsChanged();
+    await tester.pump();
+    expect(fieldWidget.focusNode?.hasFocus, isFalse);
   });
 }
 

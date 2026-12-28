@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:ui' show FlutterView;
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -27,12 +28,24 @@ class _ComposerState extends ConsumerState<Composer> with WidgetsBindingObserver
   bool _queueExpanded = false;
   String? _requestId;
   double _lastKeyboardInset = 0.0;
+  bool _keyboardInsetInitialized = false;
+  FlutterView? _view;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _focusNode.addListener(_onFocusChange);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _view = View.maybeOf(context);
+    if (!_keyboardInsetInitialized) {
+      _lastKeyboardInset = _view?.viewInsets.bottom ?? 0.0;
+      _keyboardInsetInitialized = true;
+    }
   }
 
   void _onFocusChange() {
@@ -43,8 +56,7 @@ class _ComposerState extends ConsumerState<Composer> with WidgetsBindingObserver
   void didChangeMetrics() {
     super.didChangeMetrics();
     if (!mounted) return;
-    final view = View.maybeOf(context);
-    final inset = view?.viewInsets.bottom ?? 0.0;
+    final inset = _view?.viewInsets.bottom ?? 0.0;
     if (_lastKeyboardInset > 0 && inset == 0 && _focusNode.hasFocus) {
       _focusNode.unfocus();
     }

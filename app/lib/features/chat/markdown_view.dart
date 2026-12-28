@@ -545,44 +545,46 @@ class _MarkdownTable extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(14, 4, 4, 0),
-            child: Row(
-              children: [
-                Text(
-                  '表格',
-                  style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                        color: p.textSubtle,
-                        fontWeight: FontWeight.w600,
-                      ),
-                ),
-                const Spacer(),
-                IconButton(
-                  tooltip: '全屏查看表格',
-                  visualDensity: VisualDensity.compact,
-                  icon: Icon(Icons.fullscreen_rounded, size: 19, color: p.textMuted),
-                  onPressed: () {
-                    Navigator.of(context).push(
-                      MaterialPageRoute<void>(
-                        builder: (_) => Scaffold(
-                          appBar: AppBar(title: const Text('表格')),
-                          body: SafeArea(
-                            child: SelectionArea(
-                              child: SingleChildScrollView(
-                                padding: const EdgeInsets.all(16),
+          SelectionContainer.disabled(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(14, 4, 4, 0),
+              child: Row(
+                children: [
+                  Text(
+                    '表格',
+                    style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                          color: p.textSubtle,
+                          fontWeight: FontWeight.w600,
+                        ),
+                  ),
+                  const Spacer(),
+                  IconButton(
+                    tooltip: '全屏查看表格',
+                    visualDensity: VisualDensity.compact,
+                    icon: Icon(Icons.fullscreen_rounded, size: 19, color: p.textMuted),
+                    onPressed: () {
+                      Navigator.of(context).push(
+                        MaterialPageRoute<void>(
+                          builder: (_) => Scaffold(
+                            appBar: AppBar(title: const Text('表格')),
+                            body: SafeArea(
+                              child: SelectionArea(
                                 child: SingleChildScrollView(
-                                  scrollDirection: Axis.horizontal,
-                                  child: _buildTable(context, headerRow.cells, body, columns),
+                                  padding: const EdgeInsets.all(16),
+                                  child: SingleChildScrollView(
+                                    scrollDirection: Axis.horizontal,
+                                    child: _buildTable(context, headerRow.cells, body, columns),
+                                  ),
                                 ),
                               ),
                             ),
                           ),
                         ),
-                      ),
-                    );
-                  },
-                ),
-              ],
+                      );
+                    },
+                  ),
+                ],
+              ),
             ),
           ),
           SingleChildScrollView(
@@ -692,47 +694,49 @@ class _CodeBlockViewState extends State<CodeBlockView> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(14, 4, 4, 0),
-            child: Row(
-              children: [
-                Text(
-                  widget.language.isEmpty ? 'code' : widget.language,
-                  style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                        color: p.textSubtle,
-                        fontWeight: FontWeight.w600,
-                      ),
-                ),
-                const Spacer(),
-                IconButton(
-                  tooltip: _wrap ? '取消自动换行' : '自动换行',
-                  visualDensity: VisualDensity.compact,
-                  icon: Icon(
-                    Icons.wrap_text_rounded,
-                    size: 18,
-                    color: _wrap ? p.accent : p.textSubtle,
+          SelectionContainer.disabled(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(14, 4, 4, 0),
+              child: Row(
+                children: [
+                  Text(
+                    widget.language.isEmpty ? 'code' : widget.language,
+                    style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                          color: p.textSubtle,
+                          fontWeight: FontWeight.w600,
+                        ),
                   ),
-                  onPressed: () => setState(() => _wrap = !_wrap),
-                ),
-                IconButton(
-                  tooltip: '复制代码',
-                  visualDensity: VisualDensity.compact,
-                  icon: Icon(
-                    _copied ? Icons.check_rounded : Icons.copy_rounded,
-                    size: 17,
-                    color: _copied ? p.success : p.textSubtle,
+                  const Spacer(),
+                  IconButton(
+                    tooltip: _wrap ? '取消自动换行' : '自动换行',
+                    visualDensity: VisualDensity.compact,
+                    icon: Icon(
+                      Icons.wrap_text_rounded,
+                      size: 18,
+                      color: _wrap ? p.accent : p.textSubtle,
+                    ),
+                    onPressed: () => setState(() => _wrap = !_wrap),
                   ),
-                  onPressed: () async {
-                    await Clipboard.setData(ClipboardData(text: code));
-                    if (!mounted) return;
-                    setState(() => _copied = true);
-                    _copiedTimer?.cancel();
-                    _copiedTimer = Timer(const Duration(seconds: 2), () {
-                      if (mounted) setState(() => _copied = false);
-                    });
-                  },
-                ),
-              ],
+                  IconButton(
+                    tooltip: '复制代码',
+                    visualDensity: VisualDensity.compact,
+                    icon: Icon(
+                      _copied ? Icons.check_rounded : Icons.copy_rounded,
+                      size: 17,
+                      color: _copied ? p.success : p.textSubtle,
+                    ),
+                    onPressed: () async {
+                      await Clipboard.setData(ClipboardData(text: code));
+                      if (!mounted) return;
+                      setState(() => _copied = true);
+                      _copiedTimer?.cancel();
+                      _copiedTimer = Timer(const Duration(seconds: 2), () {
+                        if (mounted) setState(() => _copied = false);
+                      });
+                    },
+                  ),
+                ],
+              ),
             ),
           ),
           Padding(

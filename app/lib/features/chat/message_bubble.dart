@@ -79,29 +79,31 @@ class MessageBubble extends ConsumerWidget {
       final content = message.contentMd.trim();
       if (content.startsWith('──')) {
         final clean = content.replaceAll('──', '').trim();
-        return Padding(
-          padding: const EdgeInsets.symmetric(vertical: 16),
-          child: Row(
-            children: [
-              Expanded(child: Divider(color: p.hairline)),
-              Container(
-                margin: const EdgeInsets.symmetric(horizontal: 12),
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-                decoration: BoxDecoration(
-                  color: p.surfaceSoft,
-                  borderRadius: BorderRadius.circular(999),
+        return SelectionContainer.disabled(
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 16),
+            child: Row(
+              children: [
+                Expanded(child: Divider(color: p.hairline)),
+                Container(
+                  margin: const EdgeInsets.symmetric(horizontal: 12),
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: p.surfaceSoft,
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                  child: Text(
+                    clean.isEmpty ? content : clean,
+                    style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                          color: p.textSubtle,
+                          letterSpacing: 0.3,
+                          fontWeight: FontWeight.w600,
+                        ),
+                  ),
                 ),
-                child: Text(
-                  clean.isEmpty ? content : clean,
-                  style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                        color: p.textSubtle,
-                        letterSpacing: 0.3,
-                        fontWeight: FontWeight.w600,
-                      ),
-                ),
-              ),
-              Expanded(child: Divider(color: p.hairline)),
-            ],
+                Expanded(child: Divider(color: p.hairline)),
+              ],
+            ),
           ),
         );
       }
@@ -354,7 +356,7 @@ class _BubbleFooterActions extends StatelessWidget {
               highlightColor: splash,
               onTap: onTap,
               child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 5),
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
                 child: Icon(icon, size: 15, color: fg),
               ),
             ),
@@ -364,7 +366,7 @@ class _BubbleFooterActions extends StatelessWidget {
     }
 
     return Padding(
-      padding: const EdgeInsets.only(top: 6),
+      padding: const EdgeInsets.only(top: 4),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -374,7 +376,7 @@ class _BubbleFooterActions extends StatelessWidget {
               tooltip: '复制消息内容',
               onTap: onCopy,
             ),
-            const SizedBox(width: 2),
+            const SizedBox(width: 4),
             actionIcon(
               icon: Icons.reply_rounded,
               tooltip: '引用并回复',
@@ -480,32 +482,46 @@ class _SwipeToQuoteWrapperState extends State<_SwipeToQuoteWrapper>
   }
 
   @override
+  void didUpdateWidget(covariant _SwipeToQuoteWrapper oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.enabled && !widget.enabled) {
+      _crossedThreshold = false;
+      if (_dragOffset != 0.0) {
+        _resetController.stop();
+        _dragOffset = 0.0;
+      }
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
-    if (!widget.enabled) return widget.child;
     final p = context.talaria;
     final progress = (-_dragOffset / _triggerThreshold).clamp(0.0, 1.0);
     return RawGestureDetector(
-        behavior: HitTestBehavior.translucent,
-        gestures: <Type, GestureRecognizerFactory>{
-          _LeftOnlyHorizontalDragGestureRecognizer:
-              GestureRecognizerFactoryWithHandlers<_LeftOnlyHorizontalDragGestureRecognizer>(
-            () => _LeftOnlyHorizontalDragGestureRecognizer(debugOwner: this),
-            (_LeftOnlyHorizontalDragGestureRecognizer instance) {
-              instance
-                ..dragStartBehavior = DragStartBehavior.down
-                ..onlyAcceptDragOnThreshold = true
-                ..onUpdate = _onDragUpdate
-                ..onEnd = _onDragEnd
-                ..onCancel = _onDragCancel;
-            },
-          ),
-        },
-        child: Stack(
-          alignment: Alignment.centerRight,
-          children: [
-            if (_dragOffset < -4)
-              Positioned(
-                right: 4,
+      behavior: HitTestBehavior.translucent,
+      gestures: widget.enabled
+          ? <Type, GestureRecognizerFactory>{
+              _LeftOnlyHorizontalDragGestureRecognizer:
+                  GestureRecognizerFactoryWithHandlers<_LeftOnlyHorizontalDragGestureRecognizer>(
+                () => _LeftOnlyHorizontalDragGestureRecognizer(debugOwner: this),
+                (_LeftOnlyHorizontalDragGestureRecognizer instance) {
+                  instance
+                    ..dragStartBehavior = DragStartBehavior.down
+                    ..onlyAcceptDragOnThreshold = true
+                    ..onUpdate = _onDragUpdate
+                    ..onEnd = _onDragEnd
+                    ..onCancel = _onDragCancel;
+                },
+              ),
+            }
+          : const <Type, GestureRecognizerFactory>{},
+      child: Stack(
+        alignment: Alignment.centerRight,
+        children: [
+          if (_dragOffset < -4)
+            Positioned(
+              right: 4,
+              child: SelectionContainer.disabled(
                 child: Opacity(
                   opacity: progress,
                   child: Transform.scale(
@@ -530,13 +546,14 @@ class _SwipeToQuoteWrapperState extends State<_SwipeToQuoteWrapper>
                   ),
                 ),
               ),
-            Transform.translate(
-              offset: Offset(_dragOffset, 0),
-              child: widget.child,
             ),
-          ],
-        ),
-      );
+          Transform.translate(
+            offset: Offset(_dragOffset, 0),
+            child: widget.child,
+          ),
+        ],
+      ),
+    );
   }
 }
 
@@ -759,48 +776,52 @@ class StreamingBubble extends StatelessWidget {
           mainAxisSize: MainAxisSize.min,
           children: [
             if (commentary.trim().isNotEmpty)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 8),
-                child: Row(
-                  children: [
-                    const TalariaWingMark(size: 16, animated: true),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        commentary.trim(),
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                              color: p.accent,
-                              fontWeight: FontWeight.w600,
-                            ),
+              SelectionContainer.disabled(
+                child: Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: Row(
+                    children: [
+                      const TalariaWingMark(size: 16, animated: true),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          commentary.trim(),
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                                color: p.accent,
+                                fontWeight: FontWeight.w600,
+                              ),
+                        ),
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
               ),
             if (hasText)
               MarkdownView(text, baseStyle: Theme.of(context).textTheme.bodyMedium)
             else if (commentary.trim().isEmpty)
-              Row(
-                children: [
-                  const TalariaWingMark(size: 18, animated: true),
-                  const SizedBox(width: 10),
-                  const _TypingDots(),
-                  const SizedBox(width: 8),
-                  Flexible(
-                    child: Text(
-                      '$assistantName 正在思考…',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: Theme.of(context).textTheme.bodySmall?.copyWith(color: p.textMuted),
+              SelectionContainer.disabled(
+                child: Row(
+                  children: [
+                    const TalariaWingMark(size: 18, animated: true),
+                    const SizedBox(width: 10),
+                    const _TypingDots(),
+                    const SizedBox(width: 8),
+                    Flexible(
+                      child: Text(
+                        '$assistantName 正在思考…',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(context).textTheme.bodySmall?.copyWith(color: p.textMuted),
+                      ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
             if (tools.isNotEmpty) ...[
               const SizedBox(height: 6),
-              _ToolList(tools),
+              SelectionContainer.disabled(child: _ToolList(tools)),
             ],
           ],
         ),

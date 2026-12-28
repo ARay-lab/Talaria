@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import codecs
 from pathlib import Path
 from typing import Any, AsyncIterator
 
@@ -41,13 +42,104 @@ TEXT_ATTACHMENT_SUFFIXES = frozenset(
     }
 )
 
+TEXT_APPLICATION_MIMES = frozenset(
+    {
+        "application/json",
+        "application/xml",
+        "application/javascript",
+        "application/x-javascript",
+        "application/yaml",
+        "application/x-yaml",
+        "application/toml",
+        "application/sql",
+        "application/x-sh",
+        "application/xhtml+xml",
+    }
+)
 
-def _decode_text_preview(raw: bytes, *, truncated: bool) -> str | None:
-    chunk = raw[:65536]
-    errors = "replace" if truncated else "strict"
-    for encoding in ("utf-8-sig", "gb18030"):
+COMPRESSED_SUFFIXES = frozenset(
+    {
+        ".gz",
+        ".gzip",
+        ".bz2",
+        ".xz",
+        ".zst",
+        ".zip",
+        ".7z",
+        ".rar",
+        ".tar",
+        ".tgz",
+        ".tbz2",
+        ".txz",
+        ".br",
+    }
+)
+
+_BINARY_MAGIC_PREFIXES = (
+    b"\x1f\x8b",  # gzip
+    b"PK\x03\x04",  # zip / xlsx / docx
+    b"PK\x05\x06",  # empty zip
+    b"BZh",  # bzip2
+    b"\xfd7zXZ\x00",  # xz
+    b"%PDF-",  # pdf
+    b"\x89PNG\r\n\x1a\n",  # png
+    b"\xff\xd8\xff",  # jpeg
+)
+
+
+def _should_inline_text(mime: str, path: Path) -> bool:
+    suffix = path.suffix.lower()
+    if suffix in COMPRESSED_SUFFIXES:
+        return False
+    if mime.startswith("text/") or mime in TEXT_APPLICATION_MIMES:
+        return True
+    if mime == "application/octet-stream" and suffix in TEXT_ATTACHMENT_SUFFIXES:
+        return True
+    return False
+
+
+def _extract_charset(mime_type: str | None) -> str | None:
+    if not mime_type or ";" not in mime_type:
+        return None
+    for param in mime_type.split(";")[1:]:
+        key, sep, value = param.partition("=")
+        if not sep or key.strip().lower() != "charset":
+            continue
+        charset = value.strip().strip('"').strip("'").strip()
+        if not charset:
+            return None
         try:
-            return chunk.decode(encoding, errors=errors)
+            normalized = codecs.lookup(charset).name
+        except LookupError:
+            return None
+        return "utf-8-sig" if normalized == "utf-8" else normalized
+    return None
+
+
+def _decode_text_preview(
+    raw: bytes,
+    *,
+    truncated: bool,
+    preferred_charset: str | None = None,
+) -> str | None:
+    chunk = raw[:65536]
+    if not chunk:
+        return ""
+    if b"\x00" in chunk or chunk.startswith(_BINARY_MAGIC_PREFIXES):
+        return None
+    encodings: list[str] = []
+    if preferred_charset:
+        encodings.append(preferred_charset)
+    for fallback in ("utf-8-sig", "gb18030"):
+        if fallback not in encodings:
+            encodings.append(fallback)
+    for encoding in encodings:
+        try:
+            decoder = codecs.getincrementaldecoder(encoding)("strict")
+        except LookupError:
+            continue
+        try:
+            return decoder.decode(chunk, final=not truncated)
         except UnicodeDecodeError:
             continue
     return None
@@ -125,7 +217,7 @@ class HermesClient:
     def _hermes_attachment_path(self, path: Path) -> Path:
         if self.settings.host_attachments_dir:
             return self.settings.host_attachments_dir / path.name
-        return path
+        return path.resolve()
 
     def _build_input(
         self,
@@ -172,11 +264,15 @@ class HermesClient:
                     encoded = base64.b64encode(data).decode("ascii")
                     images.append({"type": "input_image", "image_url": f"data:{mime};base64,{encoded}"})
                     continue
-            if mime.startswith("text/") or path.suffix.lower() in TEXT_ATTACHMENT_SUFFIXES:
+            if _should_inline_text(mime, path):
                 with path.open("rb") as f:
                     raw = f.read(65537)
                 truncated = len(raw) > 65536
-                decoded = _decode_text_preview(raw, truncated=truncated)
+                decoded = _decode_text_preview(
+                    raw,
+                    truncated=truncated,
+                    preferred_charset=_extract_charset(item.get("mime_type")),
+                )
                 if decoded is not None:
                     if truncated:
                         decoded += f"\n（内联预览已截断至 64 KiB；完整文件位于 {hermes_path}，如需完整内容请直接读取该路径）"

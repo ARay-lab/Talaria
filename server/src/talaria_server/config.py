@@ -43,7 +43,7 @@ class Settings:
     def from_env(cls) -> "Settings":
         commands_file = os.getenv("TALARIA_COMMANDS_FILE")
         bridge = os.getenv("HERMES_COMMAND_BRIDGE_URL")
-        host_attachments = os.getenv("TALARIA_HOST_ATTACHMENTS_DIR")
+        host_attachments = (os.getenv("TALARIA_HOST_ATTACHMENTS_DIR") or "").strip()
         return cls(
             talaria_token=os.getenv("TALARIA_TOKEN", "talaria-dev-token"),
             host=os.getenv("TALARIA_HOST", "0.0.0.0"),

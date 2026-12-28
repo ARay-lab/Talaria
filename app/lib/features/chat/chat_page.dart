@@ -646,27 +646,31 @@ class _ChatPageState extends ConsumerState<ChatPage> with WidgetsBindingObserver
                   children: [
               Positioned.fill(
                 child: state.loading && state.messages.isEmpty
-                    ? Center(
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            const TalariaWingMark(size: 36, animated: true),
-                            const SizedBox(height: 12),
-                            Text(
-                              '同步时间线…',
-                              style: Theme.of(context).textTheme.bodySmall?.copyWith(color: p.textSubtle),
-                            ),
-                          ],
+                    ? SelectionContainer.disabled(
+                        child: Center(
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const TalariaWingMark(size: 36, animated: true),
+                              const SizedBox(height: 12),
+                              Text(
+                                '同步时间线…',
+                                style: Theme.of(context).textTheme.bodySmall?.copyWith(color: p.textSubtle),
+                              ),
+                            ],
+                          ),
                         ),
                       )
                     : state.isEmpty
-                        ? _EmptyChat(
-                            assistantName: assistantName,
-                            configured: config.isConfigured,
-                            onOpenSettings: widget.onOpenSettings,
-                            onPickPrompt: (prompt) {
-                              ref.read(draftProvider.notifier).set(prompt);
-                            },
+                        ? SelectionContainer.disabled(
+                            child: _EmptyChat(
+                              assistantName: assistantName,
+                              configured: config.isConfigured,
+                              onOpenSettings: widget.onOpenSettings,
+                              onPickPrompt: (prompt) {
+                                ref.read(draftProvider.notifier).set(prompt);
+                              },
+                            ),
                           )
                         : Builder(
                             builder: (context) {
@@ -715,16 +719,18 @@ class _ChatPageState extends ConsumerState<ChatPage> with WidgetsBindingObserver
                                       mainAxisSize: MainAxisSize.min,
                                       children: [
                                         if (label.isNotEmpty)
-                                          Padding(
-                                            padding: const EdgeInsets.fromLTRB(0, 10, 0, 10),
-                                            child: Text(
-                                              label,
-                                              textAlign: TextAlign.center,
-                                              style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                                                    color: p.textSubtle,
-                                                    fontSize: 11.5,
-                                                    fontFeatures: const [FontFeature.tabularFigures()],
-                                                  ),
+                                          SelectionContainer.disabled(
+                                            child: Padding(
+                                              padding: const EdgeInsets.fromLTRB(0, 10, 0, 10),
+                                              child: Text(
+                                                label,
+                                                textAlign: TextAlign.center,
+                                                style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                                                      color: p.textSubtle,
+                                                      fontSize: 11.5,
+                                                      fontFeatures: const [FontFeature.tabularFigures()],
+                                                    ),
+                                              ),
                                             ),
                                           ),
                                         MessageBubble(

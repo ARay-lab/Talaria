@@ -57,6 +57,30 @@ async def test_attachment_defaults_to_5mb_and_guesses_mime_for_octet_stream(
     assert xlsx.status_code == 201
     assert xlsx.json()["kind"] == "file"
 
+    gz = await client.post(
+        "/api/v1/attachments",
+        headers=auth_headers,
+        files={"file": ("report.csv.gz", b"\x1f\x8b\x08\x00fake-gzip", "application/octet-stream")},
+    )
+    assert gz.status_code == 201
+    assert gz.json()["mime_type"] == "application/gzip"
+    assert gz.json()["kind"] == "file"
+
+    gbk_bytes = "时间,金额\n2026-12-28,12.5\n".encode("gb18030")
+    gbk = await client.post(
+        "/api/v1/attachments",
+        headers=auth_headers,
+        files={"file": ("bill.csv", gbk_bytes, "text/csv; charset=gb18030")},
+    )
+    assert gbk.status_code == 201
+    gbk_meta = gbk.json()
+    assert gbk_meta["mime_type"] == "text/csv; charset=gb18030"
+    dl = await client.get(gbk_meta["url"], headers=auth_headers)
+    assert dl.status_code == 200
+    assert dl.content == gbk_bytes
+    assert "charset=gb18030" in dl.headers.get("content-type", "").lower()
+    assert "charset=utf-8" not in dl.headers.get("content-type", "").lower()
+
 
 @pytest.mark.asyncio
 async def test_share_to_chat_saves_message_and_runs_background_turn(app, client, auth_headers):
