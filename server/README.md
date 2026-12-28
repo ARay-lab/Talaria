@@ -58,15 +58,17 @@ Images (PNG, JPEG, WebP or GIF) are passed as inline `input_image` parts. Common
 with their path when their encoding is unambiguous (explicit `charset`, UTF-8 BOM, or unique
 strict decode); ambiguous text files and all other formats (such as `.xlsx`, `.pdf`, or larger
 files) are passed to Hermes as file metadata + accessible path (configurable via
-`TALARIA_HOST_ATTACHMENTS_DIR`) so Hermes decides how to read them. When running Talaria Server in Docker alongside a host-installed Hermes, bind-mount a host
-directory readable by the Hermes user to `/data` and set `TALARIA_HOST_ATTACHMENTS_DIR` to
-that host attachments directory so Hermes receives a host-readable path rather than
-`/data/attachments/...`. When upgrading an existing Docker `talaria-data` named-volume
-deployment, stop the old container, back up and copy the entire `/data` directory (`talaria.db*`
-and `attachments/`) into the host directory before switching the mount, and keep the original
-volume until chat history, attachment downloads, and Hermes host-side file reads are verified.
-Default upload and per-turn limit is 5 MB (`TALARIA_MAX_ATTACHMENT_BYTES`). The selected model
-must support vision for images.
+`TALARIA_HOST_ATTACHMENTS_DIR`) so Hermes decides how to read them. When running Talaria Server in Docker alongside a host-installed Hermes, bind-mount a dedicated
+host directory (outside `0700` home directories) to `/data`, grant traversal on the data dir
+and read access on `attachments/` only to the Hermes user (via a dedicated shared group with
+`2750` `setgid` or POSIX ACLs, never world-readable), and set `TALARIA_HOST_ATTACHMENTS_DIR`
+to that host attachments directory. Talaria Server writes `talaria.db` as `0600` and uploaded
+attachments as `0640`. When upgrading an existing Docker `talaria-data` named-volume
+deployment, use `server/scripts/migrate_docker_data.sh` so source validation, non-empty target
+protection, `0700`/`0600` backups, staged copy + SHA-256/SQLite integrity checks, least-privilege
+permissions, and rollback safety are enforced before switching mounts. Default upload and
+per-turn limit is 5 MB (`TALARIA_MAX_ATTACHMENT_BYTES`). The selected model must support vision
+for images.
 
 ### Slash commands
 

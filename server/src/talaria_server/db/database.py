@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, AsyncIterator
@@ -39,6 +40,11 @@ class Database:
         if "context_consumed_at" not in columns:
             await conn.execute("ALTER TABLE messages ADD COLUMN context_consumed_at TEXT")
         await conn.commit()
+        if os.name == "posix":
+            for suffix in ("", "-wal", "-shm"):
+                db_file = Path(f"{self.path}{suffix}")
+                if db_file.exists():
+                    os.chmod(db_file, 0o600)
 
     async def close(self) -> None:
         if self._conn is not None:
