@@ -371,6 +371,47 @@ class Services:
         digest = hashlib.sha256(f"{role}\0{text.strip()}".encode("utf-8")).hexdigest()[:16]
         return f"hash:{digest}"
 
+    @staticmethod
+    def _window_entry_aligns(
+        prev_entry: dict[str, Any],
+        curr_entry: dict[str, Any],
+        known_id_map: dict[str, int],
+    ) -> bool:
+        if prev_entry.get("role") != curr_entry["role"]:
+            return False
+        if prev_entry.get("fp") != curr_entry["fp"]:
+            return False
+        prev_id = prev_entry.get("explicit_id")
+        curr_id = curr_entry["explicit_id"]
+        if prev_id and curr_id:
+            return prev_id == curr_id
+        if prev_id and not curr_id:
+            return False
+        if not prev_id and curr_id:
+            # Allow in-place ID upgrade only if curr_id is not already bound to a different local message.
+            existing_mid = known_id_map.get(f"id:{curr_id}")
+            if existing_mid is not None and existing_mid != prev_entry.get("message_id"):
+                return False
+            return True
+        return True
+
+    @classmethod
+    def _compute_window_overlap(
+        cls,
+        prev_window: list[dict[str, Any]],
+        curr_entries: list[dict[str, Any]],
+        known_id_map: dict[str, int],
+    ) -> int:
+        max_len = min(len(prev_window), len(curr_entries))
+        for overlap in range(max_len, 0, -1):
+            offset = len(prev_window) - overlap
+            if all(
+                cls._window_entry_aligns(prev_window[offset + i], curr_entries[i], known_id_map)
+                for i in range(overlap)
+            ):
+                return overlap
+        return 0
+
     async def sync_hermes_session(self) -> int:
         """Pull externally added Hermes messages for the active segment into Talaria."""
         if not (
@@ -411,44 +452,8 @@ class Services:
             if not remote_messages:
                 return 0
 
-            sync_rows = await self.repo.db.fetchall(
-                "SELECT remote_key, message_id FROM hermes_sync_entries "
-                "WHERE segment_id = ? AND hermes_session_id = ?",
-                (segment["id"], session_id),
-            )
-            existing_keys = {row["remote_key"] for row in sync_rows}
-            mapped_local_ids = {
-                int(row["message_id"]) for row in sync_rows if row["message_id"] is not None
-            }
-            # Track hash-keyed local messages so an upgrade from ID-less to ID-bearing does not duplicate.
-            id_mapped_local_ids = {
-                int(row["message_id"])
-                for row in sync_rows
-                if row["message_id"] is not None and str(row["remote_key"]).startswith("id:")
-            }
-            hash_mapped_by_fp: dict[str, list[int]] = {}
-            for row in sync_rows:
-                rk = str(row["remote_key"])
-                mid = row["message_id"]
-                if mid is not None and rk.startswith("hash:") and int(mid) not in id_mapped_local_ids:
-                    fp = ":".join(rk.split(":")[:2])
-                    hash_mapped_by_fp.setdefault(fp, []).append(int(mid))
-
-            local_rows = await self.repo.db.fetchall(
-                "SELECT id, role, content_md FROM messages "
-                "WHERE segment_id = ? AND role IN ('user', 'assistant') "
-                "AND source_type != 'cancelled_queued' ORDER BY id ASC",
-                (segment["id"],),
-            )
-            unmatched_local = [
-                {"id": int(r["id"]), "role": r["role"], "content_md": r["content_md"]}
-                for r in local_rows
-                if int(r["id"]) not in mapped_local_ids
-            ]
-
-            inserted = 0
-            now = utc_now()
-            fp_counts: dict[str, int] = {}
+            # Normalize valid remote entries first so window overlap alignment operates cleanly.
+            curr_entries: list[dict[str, Any]] = []
             for item in remote_messages:
                 msg_convs = self._explicit_conversations(item)
                 if msg_convs and msg_convs != {conversation_id}:
@@ -459,36 +464,168 @@ class Services:
                 text = self._extract_remote_text(item.get("content"))
                 if not text:
                     continue
-                fp = self._content_fingerprint(role, text)
-                fp_counts[fp] = fp_counts.get(fp, 0) + 1
                 raw_id = item.get("id") or item.get("message_id")
-                has_explicit_id = raw_id not in (None, "")
-                remote_key = f"id:{raw_id}" if has_explicit_id else f"{fp}:{fp_counts[fp]}"
-                if remote_key in existing_keys:
-                    continue
-
-                # If an ID-less message later gains an explicit ID, link it to the existing local row.
-                if has_explicit_id and hash_mapped_by_fp.get(fp):
-                    upgraded_local_id = hash_mapped_by_fp[fp].pop(0)
-                    async with self.repo.db.transaction() as conn:
-                        await conn.execute(
-                            "INSERT OR IGNORE INTO hermes_sync_entries"
-                            "(segment_id, hermes_session_id, remote_key, message_id, created_at) "
-                            "VALUES (?, ?, ?, ?, ?)",
-                            (segment["id"], session_id, remote_key, upgraded_local_id, now),
-                        )
-                    existing_keys.add(remote_key)
-                    continue
-
-                matched_idx = next(
-                    (
-                        i
-                        for i, loc in enumerate(unmatched_local)
-                        if loc["role"] == role
-                        and self._content_matches_local(role, text, loc["content_md"])
-                    ),
-                    None,
+                explicit_id = str(raw_id).strip() if raw_id not in (None, "") else None
+                raw_resp_id = item.get("response_id")
+                response_id = str(raw_resp_id).strip() if raw_resp_id not in (None, "") else None
+                curr_entries.append(
+                    {
+                        "role": role,
+                        "text": text,
+                        "fp": self._content_fingerprint(role, text),
+                        "explicit_id": explicit_id,
+                        "response_id": response_id,
+                    }
                 )
+            if not curr_entries:
+                return 0
+
+            sync_rows = await self.repo.db.fetchall(
+                "SELECT remote_key, message_id FROM hermes_sync_entries "
+                "WHERE segment_id = ? AND hermes_session_id = ?",
+                (segment["id"], session_id),
+            )
+            existing_keys = {row["remote_key"] for row in sync_rows}
+            known_id_map = {
+                str(row["remote_key"]): int(row["message_id"])
+                for row in sync_rows
+                if row["message_id"] is not None
+            }
+            mapped_local_ids = set(known_id_map.values())
+
+            state_row = await self.repo.db.fetchone(
+                "SELECT last_window_json, next_seq FROM hermes_sync_state "
+                "WHERE segment_id = ? AND hermes_session_id = ?",
+                (segment["id"], session_id),
+            )
+            prev_window: list[dict[str, Any]] = []
+            next_seq = 1
+            if state_row:
+                try:
+                    loaded = json.loads(state_row["last_window_json"] or "[]")
+                    if isinstance(loaded, list):
+                        prev_window = [e for e in loaded if isinstance(e, dict)]
+                except (TypeError, ValueError):
+                    prev_window = []
+                next_seq = max(1, int(state_row["next_seq"] or 1))
+
+            # Only Talaria-originated turns (user inputs and agent replies linked in `turns`)
+            # are eligible as local echo candidates. Proactive pushes and external messages
+            # are intentionally excluded so same-text Hermes messages are never swallowed.
+            local_rows = await self.repo.db.fetchall(
+                "SELECT m.id, m.role, m.content_md, "
+                "COALESCE(tu.response_id, ta.response_id) AS response_id "
+                "FROM messages m "
+                "LEFT JOIN turns tu ON tu.turn_id = m.id "
+                "LEFT JOIN turns ta ON ta.result_id = m.id "
+                "WHERE m.segment_id = ? AND ("
+                "  (m.role = 'user' AND tu.turn_id IS NOT NULL) OR "
+                "  (m.role = 'assistant' AND m.source_type = 'agent' AND ta.result_id IS NOT NULL)"
+                ") ORDER BY m.id ASC",
+                (segment["id"],),
+            )
+            unmatched_local = [
+                {
+                    "id": int(r["id"]),
+                    "role": r["role"],
+                    "content_md": r["content_md"],
+                    "response_id": str(r["response_id"]).strip() if r["response_id"] else None,
+                }
+                for r in local_rows
+                if int(r["id"]) not in mapped_local_ids
+            ]
+
+            overlap = self._compute_window_overlap(prev_window, curr_entries, known_id_map)
+            overlap_offset = len(prev_window) - overlap
+            now = utc_now()
+            inserted = 0
+            new_window: list[dict[str, Any]] = []
+
+            # 1. Process overlapped prefix (handles in-place ID upgrade without duplication).
+            for i in range(overlap):
+                prev_entry = prev_window[overlap_offset + i]
+                curr = curr_entries[i]
+                mid = prev_entry.get("message_id")
+                prev_id = prev_entry.get("explicit_id")
+                curr_id = curr["explicit_id"]
+                if not prev_id and curr_id:
+                    remote_key = f"id:{curr_id}"
+                    if remote_key not in existing_keys and mid is not None:
+                        async with self.repo.db.transaction() as conn:
+                            await conn.execute(
+                                "INSERT OR IGNORE INTO hermes_sync_entries"
+                                "(segment_id, hermes_session_id, remote_key, message_id, created_at) "
+                                "VALUES (?, ?, ?, ?, ?)",
+                                (segment["id"], session_id, remote_key, mid, now),
+                            )
+                        existing_keys.add(remote_key)
+                        known_id_map[remote_key] = int(mid)
+                new_window.append(
+                    {
+                        "role": curr["role"],
+                        "fp": curr["fp"],
+                        "explicit_id": curr_id or prev_id,
+                        "message_id": mid,
+                    }
+                )
+
+            # 2. Process new entries after the overlapped prefix.
+            for curr in curr_entries[overlap:]:
+                role = curr["role"]
+                text = curr["text"]
+                fp = curr["fp"]
+                explicit_id = curr["explicit_id"]
+                response_id = curr["response_id"]
+
+                if explicit_id:
+                    remote_key = f"id:{explicit_id}"
+                    if remote_key in existing_keys:
+                        new_window.append(
+                            {
+                                "role": role,
+                                "fp": fp,
+                                "explicit_id": explicit_id,
+                                "message_id": known_id_map.get(remote_key),
+                            }
+                        )
+                        continue
+                else:
+                    remote_key = f"seq:{next_seq}:{fp}"
+                    next_seq += 1
+
+                # Match Talaria-originated local echo:
+                # 1) Prefer exact upstream response_id match for assistant replies.
+                matched_idx = None
+                if role == "assistant" and (response_id or explicit_id):
+                    candidate_rid = response_id or explicit_id
+                    matched_idx = next(
+                        (
+                            i
+                            for i, loc in enumerate(unmatched_local)
+                            if loc["role"] == "assistant"
+                            and loc["response_id"]
+                            and loc["response_id"] == candidate_rid
+                        ),
+                        None,
+                    )
+                # 2) Fallback to content/wrapper match against Talaria turn messages only
+                #    (never matching when remote carries a conflicting explicit response_id).
+                if matched_idx is None:
+                    matched_idx = next(
+                        (
+                            i
+                            for i, loc in enumerate(unmatched_local)
+                            if loc["role"] == role
+                            and not (
+                                role == "assistant"
+                                and response_id
+                                and loc["response_id"]
+                                and response_id != loc["response_id"]
+                            )
+                            and self._content_matches_local(role, text, loc["content_md"])
+                        ),
+                        None,
+                    )
                 if matched_idx is not None:
                     local_msg = unmatched_local.pop(matched_idx)
                     async with self.repo.db.transaction() as conn:
@@ -499,6 +636,15 @@ class Services:
                             (segment["id"], session_id, remote_key, local_msg["id"], now),
                         )
                     existing_keys.add(remote_key)
+                    known_id_map[remote_key] = local_msg["id"]
+                    new_window.append(
+                        {
+                            "role": role,
+                            "fp": fp,
+                            "explicit_id": explicit_id,
+                            "message_id": local_msg["id"],
+                        }
+                    )
                     continue
 
                 # Atomically claim remote_key inside one transaction before inserting message
@@ -513,6 +659,14 @@ class Services:
                     )
                     if cur.rowcount == 0:
                         existing_keys.add(remote_key)
+                        new_window.append(
+                            {
+                                "role": role,
+                                "fp": fp,
+                                "explicit_id": explicit_id,
+                                "message_id": known_id_map.get(remote_key),
+                            }
+                        )
                         continue
                     new_msg = await self.repo.add_message(
                         segment["id"],
@@ -526,11 +680,31 @@ class Services:
                         (new_msg["id"], segment["id"], session_id, remote_key),
                     )
                 existing_keys.add(remote_key)
+                known_id_map[remote_key] = new_msg["id"]
+                new_window.append(
+                    {
+                        "role": role,
+                        "fp": fp,
+                        "explicit_id": explicit_id,
+                        "message_id": new_msg["id"],
+                    }
+                )
                 inserted += 1
                 await self.emit(
                     "chat.message",
                     {"message": new_msg, "message_id": new_msg["id"]},
                     notify=None,
+                )
+
+            async with self.repo.db.transaction() as conn:
+                await conn.execute(
+                    "INSERT INTO hermes_sync_state(segment_id, hermes_session_id, last_window_json, next_seq, updated_at) "
+                    "VALUES (?, ?, ?, ?, ?) "
+                    "ON CONFLICT(segment_id, hermes_session_id) DO UPDATE SET "
+                    "last_window_json = excluded.last_window_json, "
+                    "next_seq = MAX(hermes_sync_state.next_seq, excluded.next_seq), "
+                    "updated_at = excluded.updated_at",
+                    (segment["id"], session_id, json.dumps(new_window, ensure_ascii=False), next_seq, now),
                 )
             return inserted
 

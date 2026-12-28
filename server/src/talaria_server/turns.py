@@ -364,8 +364,6 @@ class ChatService:
                 # An accepted stop wins even if the lookup ignored cancellation.
                 if turn.stop.is_set():
                     outcome = ("cancelled", "")
-                if outcome[0] == "completed" and turn.proactive_ids:
-                    await self.repo.mark_messages_context_consumed(turn.proactive_ids)
                 await self._finish(
                     turn,
                     segment["id"],
@@ -381,6 +379,9 @@ class ChatService:
             logger.info("turn=%s status=%s elapsed=%.2f", turn.id, turn.state, time.monotonic() - start)
 
     async def _finish(self, turn, segment_id, state, value, *, queued_cancel=False):
+        if turn.stop.is_set() and state != "cancelled":
+            state = "cancelled"
+            value = ""
         turn.state = state
         for item in turn.tools:
             if item["status"] == "running":
@@ -409,6 +410,8 @@ class ChatService:
             await conn.execute(
                 "UPDATE turns SET status=?, result_id=? WHERE turn_id=?", (state, message["id"], turn.id)
             )
+            if state == "completed" and turn.proactive_ids:
+                await self.repo.mark_messages_context_consumed(turn.proactive_ids)
             message["reply_to_turn_id"] = turn.id
             data = dict(
                 turn_id=turn.id,

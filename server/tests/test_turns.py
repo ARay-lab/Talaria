@@ -345,11 +345,9 @@ async def test_hermes_reverse_sync_strict_isolation_attachments_and_idless_windo
     assert contents1 == ["reply with file", "已读附件", "A", "B"]
     assert "FOREIGN" not in contents1 and "SHOULD_SKIP" not in contents1
 
-    # Slide ID-less window from [A, B] to [B, C], and upgrade B with an explicit ID:
+    # Slide window forward to [B, C], and upgrade B with an explicit ID in-place:
     # C must be imported, B must not duplicate.
     state["good_messages"] = [
-        {"id": "u-att", "role": "user", "content": state["good_messages"][0]["content"]},
-        {"id": "a-att", "role": "assistant", "content": "已读附件"},
         {"id": "id-B", "role": "assistant", "content": "B"},
         {"role": "user", "content": "C"},
     ]
@@ -500,6 +498,146 @@ async def test_proactive_consumed_when_read_timeout_recovers_as_completed(
     r2 = await client.post("/api/v1/turns", headers=auth_headers, json={"text": "second"})
     await collect(app, r2.json()["turn_id"])
     assert "PUSH_RECOVER" not in requests[1]["input"]
+
+
+async def test_hermes_sync_proactive_same_text_sliding_repeat_and_upgrade_vs_new_id(
+    app, settings, client, auth_headers
+):
+    svc = app.state.services
+    segment = await svc.repo.get_or_create_active_segment()
+    conv_id = f"talaria-{segment['external_id']}"
+
+    remote = {"messages": []}
+
+    def handler(request):
+        if request.url.path == "/api/sessions":
+            return httpx.Response(200, json={"sessions": [{"id": "s1", "conversation": conv_id}]})
+        if request.url.path == "/api/sessions/s1/messages":
+            return httpx.Response(200, json={"messages": remote["messages"]})
+        return httpx.Response(404)
+
+    svc.hermes = HermesClient(settings, transport=httpx.MockTransport(handler))
+
+    # 1. Local proactive push "收到" must NOT swallow an independent Hermes assistant message "收到".
+    await svc.publish_proactive_message("收到")
+    remote["messages"] = [{"id": "h-ack-1", "role": "assistant", "content": "收到"}]
+    msgs1 = (await client.get("/api/v1/messages", headers=auth_headers)).json()["messages"]
+    assert [(m["source_type"], m["content_md"]) for m in msgs1] == [
+        ("proactive", "收到"),
+        ("hermes", "收到"),
+    ]
+
+    # 2. ID-less sliding window [A, B] -> [B, A] must import the new trailing A.
+    remote["messages"] = [
+        {"role": "user", "content": "A"},
+        {"role": "assistant", "content": "B"},
+    ]
+    await client.get("/api/v1/messages", headers=auth_headers)
+    remote["messages"] = [
+        {"role": "assistant", "content": "B"},
+        {"role": "user", "content": "A"},
+    ]
+    msgs2 = (await client.get("/api/v1/messages", headers=auth_headers)).json()["messages"]
+    assert [m["content_md"] for m in msgs2[2:]] == ["A", "B", "A"]
+
+    # 3. True in-place ID upgrade vs independent new ID with same text.
+    remote["messages"] = [
+        {"role": "user", "content": "X"},
+        {"role": "assistant", "content": "Y"},
+    ]
+    await client.get("/api/v1/messages", headers=auth_headers)
+
+    # Same position gains explicit ID -> true upgrade, 0 new rows.
+    remote["messages"] = [
+        {"id": "x-1", "role": "user", "content": "X"},
+        {"role": "assistant", "content": "Y"},
+    ]
+    msgs_upgraded = (await client.get("/api/v1/messages", headers=auth_headers)).json()["messages"]
+    assert [m["content_md"] for m in msgs_upgraded[5:]] == ["X", "Y"]
+
+    # Independent new ID with the same text "X" appended after Y -> MUST import as a new message.
+    remote["messages"] = [
+        {"id": "x-1", "role": "user", "content": "X"},
+        {"role": "assistant", "content": "Y"},
+        {"id": "x-2", "role": "user", "content": "X"},
+    ]
+    msgs_new_id = (await client.get("/api/v1/messages", headers=auth_headers)).json()["messages"]
+    assert [m["content_md"] for m in msgs_new_id[5:]] == ["X", "Y", "X"]
+
+
+async def test_proactive_consumption_rolls_back_on_finish_error_and_stays_pending_on_stop(
+    app, settings, client, auth_headers
+):
+    requests = []
+
+    def handler(request):
+        requests.append(json.loads(request.content))
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/event-stream"},
+            content=(
+                'data: {"type":"response.completed","response":{"id":"r_fin","status":"completed",'
+                '"output":[{"type":"message","content":[{"type":"output_text","text":"done"}]}]}}\n\n'
+            ).encode(),
+        )
+
+    svc = app.state.services
+    svc.hermes = HermesClient(settings, transport=httpx.MockTransport(handler))
+
+    # 1. If terminal transaction rolls back, proactive consumption must also roll back.
+    await svc.publish_proactive_message("PUSH_ROLLBACK")
+    original_append_event = svc.repo.append_event
+    fail_once = {"armed": True}
+
+    async def flaky_append_event(type_, payload=None, notify=None):
+        if fail_once["armed"] and type_ == "chat.message" and (payload or {}).get("status") == "completed":
+            fail_once["armed"] = False
+            raise RuntimeError("simulated finish persistence failure")
+        return await original_append_event(type_, payload, notify)
+
+    svc.repo.append_event = flaky_append_event
+    try:
+        r1 = await client.post("/api/v1/turns", headers=auth_headers, json={"text": "first"})
+        frames1 = await collect(app, r1.json()["turn_id"])
+        assert frames1[-1]["type"] == "message.failed"
+    finally:
+        svc.repo.append_event = original_append_event
+
+    # Next turn must still carry PUSH_ROLLBACK because the previous terminal tx rolled back.
+    r2 = await client.post("/api/v1/turns", headers=auth_headers, json={"text": "second"})
+    await collect(app, r2.json()["turn_id"])
+    assert "PUSH_ROLLBACK" in requests[0]["input"]
+    assert "PUSH_ROLLBACK" in requests[1]["input"]
+
+    # 2. If stop is accepted before terminal commit, turn ends cancelled and proactive stays unconsumed.
+    await svc.publish_proactive_message("PUSH_STOPPED")
+    stop_gate = asyncio.Event()
+    resume_gate = asyncio.Event()
+
+    class _PausingCompletedHermes(HermesClient):
+        async def stream_turn(self, text, **kwargs):
+            requests.append({"input": self._build_input(text, kwargs.get("quote"), kwargs.get("attachments"), kwargs.get("proactive_context"))})
+            yield HermesEvent(kind="delta", text="partial")
+            stop_gate.set()
+            await resume_gate.wait()
+            yield HermesEvent(kind="completed", text="done", response_id="r_stop")
+
+    svc.hermes = _PausingCompletedHermes(settings, transport=httpx.MockTransport(handler))
+    r3 = await client.post("/api/v1/turns", headers=auth_headers, json={"text": "third"})
+    tid3 = r3.json()["turn_id"]
+    await stop_gate.wait()
+    stopped = await svc.chat.stop_active(tid3)
+    assert stopped is True
+    resume_gate.set()
+    frames3 = await collect(app, tid3)
+    assert frames3[-1]["type"] == "message.cancelled"
+
+    # Next normal turn must still receive PUSH_STOPPED.
+    svc.hermes = HermesClient(settings, transport=httpx.MockTransport(handler))
+    r4 = await client.post("/api/v1/turns", headers=auth_headers, json={"text": "fourth"})
+    await collect(app, r4.json()["turn_id"])
+    assert "PUSH_STOPPED" in requests[-1]["input"]
+
 
 
 

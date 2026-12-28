@@ -46,6 +46,15 @@ CREATE TABLE IF NOT EXISTS hermes_sync_entries (
     PRIMARY KEY (segment_id, hermes_session_id, remote_key)
 );
 
+CREATE TABLE IF NOT EXISTS hermes_sync_state (
+    segment_id INTEGER NOT NULL REFERENCES context_segments(id),
+    hermes_session_id TEXT NOT NULL,
+    last_window_json TEXT NOT NULL DEFAULT '[]',
+    next_seq INTEGER NOT NULL DEFAULT 1,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (segment_id, hermes_session_id)
+);
+
 CREATE TABLE IF NOT EXISTS share_receipts (
     target TEXT NOT NULL,
     request_id TEXT NOT NULL,
