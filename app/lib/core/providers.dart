@@ -50,12 +50,14 @@ class PendingQuote {
     this.content = '',
     this.feedItemId,
     this.messageId,
+    this.chatGeneration,
   });
 
   final String title;
   final String content;
   final int? feedItemId;
   final int? messageId;
+  final int? chatGeneration;
 
   Map<String, dynamic> toRef() => {
         'title': title,
@@ -122,7 +124,7 @@ class ActiveTextSelectionNotifier extends Notifier<bool> {
 final activeTextSelectionProvider =
     NotifierProvider<ActiveTextSelectionNotifier, bool>(ActiveTextSelectionNotifier.new);
 
-enum FeedFilter { all, unread, starred }
+enum FeedFilter { all, unread, liked }
 
 class FeedFilterNotifier extends Notifier<FeedFilter> {
   @override
@@ -242,6 +244,8 @@ class ChatController extends Notifier<ChatState> {
     _acceptedRequests.clear();
     ref.read(activeTextSelectionProvider.notifier).setActive(false);
     ref.read(focusMessageProvider.notifier).clear();
+    ref.read(pendingQuoteProvider.notifier).clear();
+    ref.read(draftProvider.notifier).clear();
     state = ChatState(generation: _generation);
     await initialize();
   }
@@ -722,6 +726,7 @@ class ChatController extends Notifier<ChatState> {
             title: item.title,
             content: item.contentMd.isEmpty ? item.summary : item.contentMd,
             feedItemId: item.id,
+            chatGeneration: state.generation,
           ),
         );
   }
@@ -898,20 +903,34 @@ class ChatController extends Notifier<ChatState> {
 
 final chatControllerProvider = NotifierProvider<ChatController, ChatState>(ChatController.new);
 
+String _connectionCacheKey(String baseUrl, String token) {
+  final normalizedUrl = baseUrl.trim();
+  if (normalizedUrl.isEmpty) return '';
+  var hash = 0x811c9dc5;
+  for (final code in token.codeUnits) {
+    hash ^= code;
+    hash = (hash * 0x01000193) & 0xffffffff;
+  }
+  return '$normalizedUrl#${hash.toRadixString(16).padLeft(8, '0')}';
+}
+
 class FeedState {
   const FeedState({
+    this.generation = 0,
     this.items = const [],
     this.unreadCount = 0,
     this.loading = false,
     this.error,
   });
 
+  final int generation;
   final List<FeedItem> items;
   final int unreadCount;
   final bool loading;
   final String? error;
 
   FeedState copyWith({
+    int? generation,
     List<FeedItem>? items,
     int? unreadCount,
     bool? loading,
@@ -919,6 +938,7 @@ class FeedState {
     bool clearError = false,
   }) {
     return FeedState(
+      generation: generation ?? this.generation,
       items: items ?? this.items,
       unreadCount: unreadCount ?? this.unreadCount,
       loading: loading ?? this.loading,
@@ -929,16 +949,72 @@ class FeedState {
 
 class FeedController extends Notifier<FeedState> {
   bool _initialized = false;
+  int _generation = 0;
+  int _mutationStartSeq = 0;
+  int _mutationDoneSeq = 0;
+  int _refreshSeq = 0;
+  int _cacheSeq = 0;
+  int _lastSafeRefreshStartSeq = 0;
+  int _totalInFlightMutations = 0;
+  bool _refreshNeededAfterMutations = false;
+  Future<void> _pendingCache = Future<void>.value();
+  Future<void>? _activeRefresh;
+  final Map<(int, String), int> _committedFieldSeq = {};
+  final Map<int, int> _inFlightByItem = {};
+  final Set<int> _hadOverlapByItem = {};
+  final Set<int> _pendingDislikeIds = {};
 
   @override
   FeedState build() => const FeedState();
 
+  bool _current(int gen) => ref.mounted && gen == _generation;
   TalariaApi? _api() => ref.read(apiProvider);
   AppDatabase? _db() => ref.read(databaseProvider);
+  String _serverKey() {
+    final api = _api();
+    if (api != null) return _connectionCacheKey(api.config.baseUrl, api.config.token);
+    final cfg = ref.read(configProvider);
+    return _connectionCacheKey(cfg.baseUrl, cfg.token);
+  }
+
+  /// Waits for any queued Drift cache writes to finish (for deterministic tests).
+  Future<void> waitForPendingCache() => _pendingCache;
+
+  /// Waits for both any active follow-up refresh and queued Drift writes to settle.
+  Future<void> waitForIdle() async {
+    while (true) {
+      final refreshFuture = _activeRefresh;
+      if (refreshFuture != null) {
+        await refreshFuture;
+        continue;
+      }
+      final cacheFuture = _pendingCache;
+      await cacheFuture;
+      if (_activeRefresh == null && identical(_pendingCache, cacheFuture)) {
+        break;
+      }
+    }
+  }
+
+  void clearError() => state = state.copyWith(clearError: true);
 
   Future<void> resetAndLoad() async {
     _initialized = false;
-    state = const FeedState();
+    _generation++;
+    _mutationStartSeq = 0;
+    _mutationDoneSeq = 0;
+    _refreshSeq = 0;
+    _lastSafeRefreshStartSeq = 0;
+    _totalInFlightMutations = 0;
+    _refreshNeededAfterMutations = false;
+    _activeRefresh = null;
+    _committedFieldSeq.clear();
+    _inFlightByItem.clear();
+    _hadOverlapByItem.clear();
+    _pendingDislikeIds.clear();
+    ref.read(pendingQuoteProvider.notifier).clear();
+    ref.read(draftProvider.notifier).clear();
+    state = FeedState(generation: _generation);
     await initialize();
   }
 
@@ -946,85 +1022,385 @@ class FeedController extends Notifier<FeedState> {
     if (_initialized) return;
     if (!ref.read(configProvider).isConfigured) return;
     _initialized = true;
+    final gen = _generation;
+    final serverKey = _serverKey();
+    final startMutation = _mutationStartSeq;
     if (state.items.isEmpty && ref.read(cacheEnabledProvider)) {
       final db = _db();
       if (db != null) {
         try {
-          final cached = await db.readCachedFeed();
-          final unread = await db.readCachedUnreadCount();
-          if (cached.isNotEmpty) state = state.copyWith(items: cached, unreadCount: unread);
+          final snapshot = await db.readCachedFeedSnapshot(serverKey: serverKey);
+          if (_current(gen) &&
+              _mutationStartSeq == startMutation &&
+              state.items.isEmpty &&
+              snapshot.items.isNotEmpty) {
+            state = state.copyWith(
+              items: snapshot.items,
+              unreadCount: snapshot.unreadCount,
+            );
+          }
         } catch (_) {}
       }
     }
-    await refresh();
+    if (_current(gen)) await refresh();
   }
 
-  Future<void> refresh() async {
+  Future<void> refresh({bool preserveError = false}) {
+    final future = _runRefresh(preserveError: preserveError);
+    _activeRefresh = future;
+    future.whenComplete(() {
+      if (identical(_activeRefresh, future)) {
+        _activeRefresh = null;
+      }
+    });
+    return future;
+  }
+
+  Future<void> _runRefresh({required bool preserveError}) async {
     final api = _api();
     if (api == null) return;
+    final gen = _generation;
+    final serverKey = _connectionCacheKey(api.config.baseUrl, api.config.token);
+    final reqSeq = ++_refreshSeq;
+    final startStartSeq = _mutationStartSeq;
+    final startDoneSeq = _mutationDoneSeq;
+    final inFlightAtStart = _totalInFlightMutations;
     state = state.copyWith(loading: state.items.isEmpty);
     try {
       final result = await api.getFeed();
+      if (!_current(gen) || reqSeq < _refreshSeq) return;
+      if (_mutationDoneSeq != startDoneSeq || _mutationStartSeq != startStartSeq) {
+        // A write started or completed while this GET was in flight; discard stale snapshot
+        // and schedule a post-commit refresh that preserves any user-facing write error.
+        if (_totalInFlightMutations > 0) {
+          _refreshNeededAfterMutations = true;
+        } else {
+          unawaited(refresh(preserveError: true));
+        }
+        return;
+      }
+      if (inFlightAtStart == 0 && _totalInFlightMutations == 0) {
+        _lastSafeRefreshStartSeq = startStartSeq;
+      } else {
+        // GET overlapped with an in-flight write: reconcile once all writes finish so
+        // remote updates from other clients cannot be overwritten by a late write reply.
+        _refreshNeededAfterMutations = true;
+      }
+      final visible = result.items.where((f) => !f.isArchived && !f.isDisliked).toList();
+      final unread = result.unreadCount;
       state = state.copyWith(
-        items: result.items,
-        unreadCount: result.unreadCount,
+        items: visible,
+        unreadCount: unread,
         loading: false,
-        clearError: true,
+        clearError: !preserveError,
       );
-      unawaited(_cache(result));
+      _scheduleCache(FeedPage(items: visible, unreadCount: unread), gen, serverKey);
     } catch (e) {
-      state = state.copyWith(loading: false, error: '$e');
+      if (_current(gen) && reqSeq == _refreshSeq) {
+        state = state.copyWith(
+          loading: false,
+          error: preserveError && state.error != null ? state.error : '$e',
+        );
+      }
     }
   }
 
-  Future<void> _cache(FeedPage result) async {
+  void _scheduleCache(FeedPage result, int gen, String serverKey) {
+    final ticket = ++_cacheSeq;
+    _pendingCache = _pendingCache.then((_) => _cache(result, gen, serverKey, ticket));
+  }
+
+  Future<void> _cache(FeedPage result, int gen, String serverKey, int ticket) async {
+    if (!_current(gen) || ticket != _cacheSeq) return;
     if (!ref.read(cacheEnabledProvider)) return;
     final db = _db();
     if (db == null) return;
     try {
-      await db.cacheFeed(result.items, unreadCount: result.unreadCount);
+      await db.cacheFeed(
+        result.items,
+        unreadCount: result.unreadCount,
+        serverKey: serverKey,
+      );
     } catch (_) {}
   }
 
-  void _replace(FeedItem item) {
-    final items = state.items
-        .map((f) => f.id == item.id ? item : f)
-        .where((f) => !f.isArchived)
-        .toList();
-    final unread = items.where((f) => !f.isRead).length;
-    state = state.copyWith(items: items, unreadCount: unread);
+  int _beginItemMutation(int itemId) {
+    final opSeq = ++_mutationStartSeq;
+    _totalInFlightMutations++;
+    final nextCount = (_inFlightByItem[itemId] ?? 0) + 1;
+    _inFlightByItem[itemId] = nextCount;
+    if (nextCount > 1) {
+      _hadOverlapByItem.add(itemId);
+    }
+    return opSeq;
   }
 
-  Future<void> markRead(FeedItem item) async {
+  void _endItemMutation(int itemId, int gen) {
+    if (!_current(gen)) return;
+    _mutationDoneSeq++;
+    if (_totalInFlightMutations > 0) {
+      _totalInFlightMutations--;
+    }
+    final remaining = (_inFlightByItem[itemId] ?? 1) - 1;
+    if (remaining <= 0) {
+      _inFlightByItem.remove(itemId);
+      if (_hadOverlapByItem.remove(itemId)) {
+        _refreshNeededAfterMutations = true;
+      }
+    } else {
+      _inFlightByItem[itemId] = remaining;
+    }
+    if (_totalInFlightMutations == 0 && _refreshNeededAfterMutations) {
+      _refreshNeededAfterMutations = false;
+      unawaited(refresh(preserveError: true));
+    }
+  }
+
+  bool _isStaleServerTimestamp(String incomingUpdatedAt, String currentUpdatedAt) {
+    if (incomingUpdatedAt.isEmpty || currentUpdatedAt.isEmpty) return false;
+    return incomingUpdatedAt.compareTo(currentUpdatedAt) < 0;
+  }
+
+  bool _isStrictlyNewerServerTimestamp(String incomingUpdatedAt, String currentUpdatedAt) {
+    if (incomingUpdatedAt.isEmpty || currentUpdatedAt.isEmpty) return false;
+    return incomingUpdatedAt.compareTo(currentUpdatedAt) > 0;
+  }
+
+  void _applyFieldMutation(
+    FeedItem updated, {
+    required int opSeq,
+    required Set<String> ownedFields,
+    required int gen,
+    required String serverKey,
+    bool preserveExistingError = false,
+  }) {
+    if (!_current(gen)) return;
+    if (opSeq <= _lastSafeRefreshStartSeq) {
+      // A clean authoritative GET started after this mutation already synced newer state.
+      return;
+    }
+    var changed = false;
+    final nextItems = <FeedItem>[];
+    for (final current in state.items) {
+      if (current.id != updated.id) {
+        nextItems.add(current);
+        continue;
+      }
+      if (_isStaleServerTimestamp(updated.updatedAt, current.updatedAt)) {
+        // Memory already holds a strictly newer server version (e.g. updated by another client).
+        nextItems.add(current);
+        continue;
+      }
+      var merged = current;
+      if (_isStrictlyNewerServerTimestamp(updated.updatedAt, current.updatedAt)) {
+        // Incoming response is a strictly newer authoritative full-row server snapshot,
+        // so absorb all confirmed server fields atomically (e.g., an earlier read already
+        // committed before this like).
+        merged = merged.copyWith(
+          isRead: updated.isRead,
+          isStarred: updated.isStarred,
+          isArchived: updated.isArchived,
+          feedback: updated.feedback,
+          clearFeedback: updated.feedback == null,
+          updatedAt: updated.updatedAt,
+        );
+        for (final field in const ['is_read', 'is_starred', 'is_archived', 'feedback']) {
+          final prev = _committedFieldSeq[(updated.id, field)] ?? 0;
+          if (opSeq > prev) {
+            _committedFieldSeq[(updated.id, field)] = opSeq;
+          }
+        }
+        changed = true;
+      } else {
+        if (ownedFields.contains('is_read') &&
+            opSeq > (_committedFieldSeq[(updated.id, 'is_read')] ?? 0)) {
+          merged = merged.copyWith(isRead: updated.isRead);
+          _committedFieldSeq[(updated.id, 'is_read')] = opSeq;
+          changed = true;
+        }
+        if (ownedFields.contains('is_starred') &&
+            opSeq > (_committedFieldSeq[(updated.id, 'is_starred')] ?? 0)) {
+          merged = merged.copyWith(isStarred: updated.isStarred);
+          _committedFieldSeq[(updated.id, 'is_starred')] = opSeq;
+          changed = true;
+        }
+        if (ownedFields.contains('is_archived') &&
+            opSeq > (_committedFieldSeq[(updated.id, 'is_archived')] ?? 0)) {
+          merged = merged.copyWith(isArchived: updated.isArchived);
+          _committedFieldSeq[(updated.id, 'is_archived')] = opSeq;
+          changed = true;
+        }
+        if (ownedFields.contains('feedback') &&
+            opSeq > (_committedFieldSeq[(updated.id, 'feedback')] ?? 0)) {
+          merged = updated.feedback == null
+              ? merged.copyWith(clearFeedback: true)
+              : merged.copyWith(feedback: updated.feedback);
+          _committedFieldSeq[(updated.id, 'feedback')] = opSeq;
+          changed = true;
+        }
+        if (changed &&
+            updated.updatedAt.isNotEmpty &&
+            (merged.updatedAt.isEmpty || updated.updatedAt.compareTo(merged.updatedAt) >= 0)) {
+          merged = merged.copyWith(updatedAt: updated.updatedAt);
+        }
+      }
+      if (!merged.isArchived && !merged.isDisliked) {
+        nextItems.add(merged);
+      }
+    }
+    if (!changed) return;
+    final unread = nextItems.where((f) => !f.isRead).length;
+    state = state.copyWith(
+      items: nextItems,
+      unreadCount: unread,
+      clearError: !preserveExistingError && !_hadOverlapByItem.contains(updated.id),
+    );
+    _scheduleCache(FeedPage(items: nextItems, unreadCount: unread), gen, serverKey);
+  }
+
+  Future<void> submitOpenUIAction({
+    required FeedItem item,
+    required int expectedGeneration,
+    required String actionId,
+    required Map<String, dynamic> payload,
+  }) async {
+    if (expectedGeneration != _generation) return;
+    final api = _api();
+    if (api == null || !api.turns) throw StateError('请升级服务端');
+    final chatGen = ref.read(chatControllerProvider).generation;
+    final response = await api.postInteraction(
+      cardId: 'feed-${item.id}',
+      feedItemId: item.id,
+      actionId: actionId,
+      payload: payload,
+    );
+    if (!_current(expectedGeneration)) return;
+    if (!identical(ref.read(apiProvider), api)) return;
+    if (ref.read(chatControllerProvider).generation != chatGen) return;
+    ref.read(chatControllerProvider.notifier).accept(response);
+  }
+
+  Future<void> markRead(FeedItem item, {int? expectedGeneration}) async {
+    if (expectedGeneration != null && expectedGeneration != _generation) return;
     final api = _api();
     if (api == null) return;
+    final gen = _generation;
+    final serverKey = _connectionCacheKey(api.config.baseUrl, api.config.token);
+    const fields = {'is_read'};
+    final opSeq = _beginItemMutation(item.id);
     try {
       final updated = await api.markFeedRead(item.id);
-      _replace(updated);
+      if (!_current(gen)) return;
+      _applyFieldMutation(
+        updated,
+        opSeq: opSeq,
+        ownedFields: fields,
+        gen: gen,
+        serverKey: serverKey,
+        preserveExistingError: true,
+      );
     } catch (e) {
-      state = state.copyWith(error: '$e');
+      if (_current(gen)) state = state.copyWith(error: '$e');
+    } finally {
+      _endItemMutation(item.id, gen);
     }
   }
 
-  Future<void> toggleStar(FeedItem item) async {
+  Future<bool> toggleLike(FeedItem item, {int? expectedGeneration}) async {
+    if (expectedGeneration != null && expectedGeneration != _generation) return false;
+    final api = _api();
+    if (api == null) return false;
+    final gen = _generation;
+    final serverKey = _connectionCacheKey(api.config.baseUrl, api.config.token);
+    final nextFeedback = item.isLiked ? null : 'like';
+    const fields = {'feedback'};
+    final opSeq = _beginItemMutation(item.id);
+    try {
+      final updated = await api.setFeedFeedback(item.id, nextFeedback);
+      if (!_current(gen)) return false;
+      _applyFieldMutation(updated, opSeq: opSeq, ownedFields: fields, gen: gen, serverKey: serverKey);
+      return true;
+    } catch (e) {
+      if (_current(gen)) state = state.copyWith(error: '$e');
+      return false;
+    } finally {
+      _endItemMutation(item.id, gen);
+    }
+  }
+
+  Future<bool> dislike(FeedItem item, {int? expectedGeneration}) async {
+    if (expectedGeneration != null && expectedGeneration != _generation) return false;
+    if (_pendingDislikeIds.contains(item.id)) return false;
+    final api = _api();
+    if (api == null) return false;
+    final gen = _generation;
+    final serverKey = _connectionCacheKey(api.config.baseUrl, api.config.token);
+    const fields = {'feedback', 'is_read'};
+    _pendingDislikeIds.add(item.id);
+    final opSeq = _beginItemMutation(item.id);
+    try {
+      final updated = await api.setFeedFeedback(item.id, 'dislike');
+      if (!_current(gen)) return false;
+      _applyFieldMutation(
+        updated.copyWith(feedback: 'dislike', isRead: true),
+        opSeq: opSeq,
+        ownedFields: fields,
+        gen: gen,
+        serverKey: serverKey,
+      );
+      return true;
+    } catch (e) {
+      if (_current(gen)) state = state.copyWith(error: '$e');
+      return false;
+    } finally {
+      if (_current(gen)) {
+        _pendingDislikeIds.remove(item.id);
+      }
+      _endItemMutation(item.id, gen);
+    }
+  }
+
+  Future<void> toggleStar(FeedItem item, {int? expectedGeneration}) async {
+    if (expectedGeneration != null && expectedGeneration != _generation) return;
     final api = _api();
     if (api == null) return;
+    final gen = _generation;
+    final serverKey = _connectionCacheKey(api.config.baseUrl, api.config.token);
+    const fields = {'is_starred'};
+    final opSeq = _beginItemMutation(item.id);
     try {
       final updated = await api.patchFeed(item.id, {'is_starred': !item.isStarred});
-      _replace(updated);
+      if (!_current(gen)) return;
+      _applyFieldMutation(updated, opSeq: opSeq, ownedFields: fields, gen: gen, serverKey: serverKey);
     } catch (e) {
-      state = state.copyWith(error: '$e');
+      if (_current(gen)) state = state.copyWith(error: '$e');
+    } finally {
+      _endItemMutation(item.id, gen);
     }
   }
 
-  Future<void> archive(FeedItem item) async {
+  Future<void> archive(FeedItem item, {int? expectedGeneration}) async {
+    if (expectedGeneration != null && expectedGeneration != _generation) return;
     final api = _api();
     if (api == null) return;
+    final gen = _generation;
+    final serverKey = _connectionCacheKey(api.config.baseUrl, api.config.token);
+    const fields = {'is_archived', 'is_read'};
+    final opSeq = _beginItemMutation(item.id);
     try {
-      await api.patchFeed(item.id, {'is_archived': true, 'is_read': true});
-      _replace(item.copyWith(isArchived: true, isRead: true));
+      final updated = await api.patchFeed(item.id, {'is_archived': true, 'is_read': true});
+      if (!_current(gen)) return;
+      _applyFieldMutation(
+        updated.copyWith(isArchived: true, isRead: true),
+        opSeq: opSeq,
+        ownedFields: fields,
+        gen: gen,
+        serverKey: serverKey,
+      );
     } catch (e) {
-      state = state.copyWith(error: '$e');
+      if (_current(gen)) state = state.copyWith(error: '$e');
+    } finally {
+      _endItemMutation(item.id, gen);
     }
   }
 }

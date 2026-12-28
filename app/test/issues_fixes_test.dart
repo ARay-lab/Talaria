@@ -462,7 +462,7 @@ void main() {
 
     await tester.tap(find.byTooltip('打开导航'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('设置').last);
+    await tester.tap(find.byTooltip('设置'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('助手形象'));
     await tester.pumpAndSettle();
@@ -717,9 +717,9 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    // User filters Feed to starred only (hiding non-starred item).
-    container.read(feedFilterProvider.notifier).set(FeedFilter.starred);
-    expect(container.read(feedFilterProvider), FeedFilter.starred);
+    // User filters Feed to liked only (hiding non-liked item).
+    container.read(feedFilterProvider.notifier).set(FeedFilter.liked);
+    expect(container.read(feedFilterProvider), FeedFilter.liked);
 
     // Trigger Feed notification -> filter resets to all and non-starred item is visible.
     pendingTarget = {'id': 9, 'feed': true};

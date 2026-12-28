@@ -341,25 +341,66 @@ class Repository:
         row = await self.db.fetchone("SELECT * FROM feed_items WHERE id = ?", (item_id,))
         return self._decode_feed(row) if row else None
 
-    async def list_feed(self, include_archived: bool = False) -> list[dict[str, Any]]:
-        where = "" if include_archived else "WHERE is_archived = 0 "
+    async def list_feed(
+        self,
+        include_archived: bool = False,
+        include_disliked: bool = False,
+    ) -> list[dict[str, Any]]:
+        clauses: list[str] = []
+        if not include_archived:
+            clauses.append("is_archived = 0")
+        if not include_disliked:
+            clauses.append("(feedback IS NULL OR feedback != 'dislike')")
+        where = f"WHERE {' AND '.join(clauses)} " if clauses else ""
         rows = await self.db.fetchall(
             f"SELECT * FROM feed_items {where}ORDER BY created_at DESC, id DESC"
         )
         return [self._decode_feed(r) for r in rows]
 
+    async def list_feed_feedback(
+        self,
+        *,
+        limit: int = 20,
+        feedback: str | None = None,
+    ) -> list[dict[str, Any]]:
+        clamped = max(1, min(int(limit), 100))
+        order_sql = "ORDER BY COALESCE(feedback_updated_at, updated_at) DESC, id DESC LIMIT ?"
+        if feedback in {"like", "dislike"}:
+            rows = await self.db.fetchall(
+                f"SELECT * FROM feed_items WHERE feedback = ? {order_sql}",
+                (feedback, clamped),
+            )
+        else:
+            rows = await self.db.fetchall(
+                f"SELECT * FROM feed_items WHERE feedback IS NOT NULL {order_sql}",
+                (clamped,),
+            )
+        return [self._decode_feed(r) for r in rows]
+
     async def unread_feed_count(self) -> int:
         row = await self.db.fetchone(
-            "SELECT COUNT(*) AS n FROM feed_items WHERE is_read = 0 AND is_archived = 0"
+            "SELECT COUNT(*) AS n FROM feed_items "
+            "WHERE is_read = 0 AND is_archived = 0 AND (feedback IS NULL OR feedback != 'dislike')"
         )
         return int(row["n"]) if row else 0
 
     async def update_feed_item(self, item_id: int, changes: dict[str, Any]) -> dict[str, Any] | None:
-        allowed = {"is_read", "is_starred", "is_archived"}
-        fields = {k: int(bool(v)) for k, v in changes.items() if k in allowed and v is not None}
+        now = utc_now()
+        bool_allowed = {"is_read", "is_starred", "is_archived"}
+        fields: dict[str, Any] = {
+            k: int(bool(v)) for k, v in changes.items() if k in bool_allowed and v is not None
+        }
+        if "feedback" in changes:
+            fb = changes["feedback"]
+            if fb is not None and fb not in {"like", "dislike"}:
+                raise ValueError("feedback must be 'like', 'dislike', or null")
+            fields["feedback"] = fb
+            fields["feedback_updated_at"] = now if fb is not None else None
+            if fb == "dislike" and "is_read" not in fields:
+                fields["is_read"] = 1
         if not fields:
             return await self.get_feed_item(item_id)
-        fields["updated_at"] = utc_now()
+        fields["updated_at"] = now
         assignments = ", ".join(f"{k} = ?" for k in fields)
         async with self.db.transaction() as conn:
             cur = await conn.execute(
@@ -367,7 +408,7 @@ class Repository:
             )
             if cur.rowcount == 0:
                 return None
-        return await self.get_feed_item(item_id)
+            return await self.get_feed_item(item_id)
 
     # ------------------------------------------------------------- interactions
     async def create_interaction(

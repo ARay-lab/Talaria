@@ -316,15 +316,19 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    await tester.tap(find.text('存为动态'));
+    expect(find.text('存为动态'), findsNothing);
+    expect(find.text('发给助手'), findsOneWidget);
+    expect(find.text('存入空间'), findsOneWidget);
+
+    await tester.tap(find.text('存入空间'));
     await tester.pump();
 
-    final feedBtn = find.ancestor(of: find.text('存为动态'), matching: find.byType(FilledButton));
+    final spaceBtn = find.ancestor(of: find.text('存入空间'), matching: find.byType(FilledButton));
     final chatBtn = find.ancestor(of: find.text('发给助手'), matching: find.byType(FilledButton));
-    expect(find.descendant(of: feedBtn, matching: find.byType(CircularProgressIndicator)), findsOneWidget);
+    expect(find.descendant(of: spaceBtn, matching: find.byType(CircularProgressIndicator)), findsOneWidget);
     expect(find.descendant(of: chatBtn, matching: find.byType(CircularProgressIndicator)), findsNothing);
 
-    completer.complete({'target': 'feed'});
+    completer.complete({'target': 'space'});
     await tester.pumpAndSettle();
   });
 }

@@ -26,7 +26,7 @@ async def test_mixed_attachments_and_share_destinations(app, settings, client, a
     for file in [("demo.png", png, "image/png"), ("demo.md", b"sentinel-123", "text/plain")]:
         response = await client.post("/api/v1/attachments", files={"file": file}, headers=auth_headers)
         ids.append(response.json()["id"])
-    for target in ("chat", "feed", "space"):
+    for target in ("chat", "space"):
         r = await client.post(
             "/api/v1/share",
             headers=auth_headers,
@@ -37,8 +37,6 @@ async def test_mixed_attachments_and_share_destinations(app, settings, client, a
         if target == "chat":
             await collect(app, data["turn_id"])
             items = data["message"]["attachments"]
-        elif target == "feed":
-            items = data["feed_item"]["media"]
         else:
             inbox = await client.get("/api/v1/spaces/inbox", headers=auth_headers)
             items = inbox.json()["entries"][0]["attachments"]
@@ -459,15 +457,14 @@ async def test_concurrent_share_and_lost_ack_retry_reuse_durable_receipt(app, cl
         assert response.status_code == 202
         return response.json()
 
-    for target in ("feed", "space"):
-        one, two = await asyncio.gather(share(target), share(target))
-        assert one == two == await share(target)
+    one, two = await asyncio.gather(share("space"), share("space"))
+    assert one == two == await share("space")
     repo = app.state.repo
-    assert len(await repo.list_feed()) == 1
+    assert await repo.list_feed() == []
     inbox = await client.get("/api/v1/spaces/inbox", headers=auth_headers)
     assert len(inbox.json()["entries"]) == 1
-    assert [e.type for e in await repo.list_events()] == ["feed.created", "space.updated"]
-    assert len(await repo.db.fetchall("SELECT * FROM share_receipts")) == 2
+    assert [e.type for e in await repo.list_events()] == ["space.updated"]
+    assert len(await repo.db.fetchall("SELECT * FROM share_receipts")) == 1
 
 
 async def test_notification_can_fetch_message_older_than_initial_history(app, client, auth_headers):

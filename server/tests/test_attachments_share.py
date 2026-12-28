@@ -105,15 +105,23 @@ async def test_share_to_chat_saves_message_and_runs_background_turn(app, client,
 
 
 @pytest.mark.asyncio
-async def test_share_to_feed_and_unknown_target(app, client, auth_headers):
-    r = await client.post(
+async def test_share_rejects_feed_and_unknown_target_and_saves_to_space(app, client, auth_headers):
+    rejected_feed = await client.post(
         "/api/v1/share",
         headers=auth_headers,
-        json={"target": "feed", "text": "值得收藏", "url": "https://example.org/a"},
+        json={"target": "feed", "text": "不应进入动态", "url": "https://example.org/a"},
     )
-    assert r.status_code == 202
-    item = r.json()["feed_item"]
-    assert "example.org" in item["content_md"]
+    assert rejected_feed.status_code == 422
+    assert await app.state.repo.list_feed() == []
+
+    space_resp = await client.post(
+        "/api/v1/share",
+        headers=auth_headers,
+        json={"target": "space", "text": "值得稍后阅读", "url": "https://example.org/a", "note": "存一下"},
+    )
+    assert space_resp.status_code == 202
+    assert space_resp.json()["target"] == "space"
+    assert space_resp.json()["space_entry"]["url"] == "https://example.org/a"
 
     r = await client.post("/api/v1/share", headers=auth_headers, json={"target": "bogus", "text": "x"})
     assert r.status_code == 422
@@ -121,18 +129,20 @@ async def test_share_to_feed_and_unknown_target(app, client, auth_headers):
 
 @pytest.mark.asyncio
 async def test_share_dedupes_url_already_contained_in_text(app, client, auth_headers):
+    app.state.services.hermes = FakeHermes(events=happy_events())
     r = await client.post(
         "/api/v1/share",
         headers=auth_headers,
         json={
-            "target": "feed",
+            "target": "chat",
             "text": "值得读的文章 https://example.com/post",
             "url": "https://example.com/post",
         },
     )
     assert r.status_code == 202
-    content = r.json()["feed_item"]["content_md"]
+    content = r.json()["message"]["content_md"]
     assert content.count("https://example.com/post") == 1
+    assert [e async for e in app.state.services.chat.stream(r.json()["turn_id"])]
 
 
 @pytest.mark.asyncio

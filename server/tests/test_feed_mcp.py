@@ -65,35 +65,477 @@ async def test_feed_not_found_and_validation(client, auth_headers):
 
 
 @pytest.mark.asyncio
-async def test_mcp_tools_persist_message_and_feed_and_emit_events(app):
+async def test_feed_feedback_hides_disliked_and_flows_to_mcp(app, client, auth_headers):
+    from talaria_server.mcp.tools import list_feed_feedback_tool
+
+    r1 = await client.post(
+        "/api/v1/feed",
+        headers=auth_headers,
+        json={"title": "健康早餐搭配", "summary": "高蛋白快手方案", "source_tag": "briefing"},
+    )
+    r2 = await client.post(
+        "/api/v1/feed",
+        headers=auth_headers,
+        json={"title": "冗长流水账", "summary": "太多细节", "source_tag": "cron"},
+    )
+    id1, id2 = r1.json()["id"], r2.json()["id"]
+    assert r1.json()["feedback"] is None
+
+    like = await client.post(
+        f"/api/v1/feed/{id1}/feedback", headers=auth_headers, json={"feedback": "like"}
+    )
+    assert like.status_code == 200
+    assert like.json()["feedback"] == "like"
+
+    dislike = await client.post(
+        f"/api/v1/feed/{id2}/feedback", headers=auth_headers, json={"feedback": "dislike"}
+    )
+    assert dislike.status_code == 200
+    assert dislike.json()["feedback"] == "dislike"
+    assert dislike.json()["is_read"] is True
+
+    listing = (await client.get("/api/v1/feed", headers=auth_headers)).json()
+    assert [item["id"] for item in listing["items"]] == [id1]
+    assert listing["unread_count"] == 1
+
+    with_disliked = (
+        await client.get("/api/v1/feed?include_disliked=true", headers=auth_headers)
+    ).json()
+    assert {item["id"] for item in with_disliked["items"]} == {id1, id2}
+
+    all_fb = await list_feed_feedback_tool(app.state.services, limit=10)
+    assert all_fb["count"] == 2
+    assert {row["feedback"] for row in all_fb["items"]} == {"like", "dislike"}
+
+    liked_only = await list_feed_feedback_tool(app.state.services, feedback="like")
+    assert [row["id"] for row in liked_only["items"]] == [id1]
+
+    # Non-feedback updates (read/star) must not push an older feedback above a newer one.
+    await client.post(f"/api/v1/feed/{id1}/read", headers=auth_headers)
+    await client.patch(f"/api/v1/feed/{id1}", headers=auth_headers, json={"is_starred": True})
+    latest_fb = await list_feed_feedback_tool(app.state.services, limit=1)
+    assert [row["id"] for row in latest_fb["items"]] == [id2]
+
+    # Missing or misspelled keys on POST /feedback must be rejected instead of clearing feedback.
+    assert (
+        await client.post(f"/api/v1/feed/{id2}/feedback", headers=auth_headers, json={})
+    ).status_code == 422
+    assert (
+        await client.post(
+            f"/api/v1/feed/{id2}/feedback", headers=auth_headers, json={"feedbak": "like"}
+        )
+    ).status_code == 422
+    assert (await app.state.repo.get_feed_item(id2))["feedback"] == "dislike"
+
+    # Explicit null clears feedback.
+    explicit_clear = await client.post(
+        f"/api/v1/feed/{id2}/feedback", headers=auth_headers, json={"feedback": None}
+    )
+    assert explicit_clear.status_code == 200 and explicit_clear.json()["feedback"] is None
+
+    # Out-of-range SQLite INTEGER path IDs return 422 rather than OverflowError.
+    too_large_id = 9223372036854775808
+    assert (
+        await client.post(
+            f"/api/v1/feed/{too_large_id}/feedback",
+            headers=auth_headers,
+            json={"feedback": "like"},
+        )
+    ).status_code == 422
+    assert (
+        await client.patch(
+            f"/api/v1/feed/{too_large_id}", headers=auth_headers, json={"is_read": True}
+        )
+    ).status_code == 422
+
+    cleared = await client.patch(
+        f"/api/v1/feed/{id1}", headers=auth_headers, json={"feedback": None}
+    )
+    assert cleared.status_code == 200
+    assert cleared.json()["feedback"] is None
+
+    with pytest.raises(ValueError):
+        await list_feed_feedback_tool(app.state.services, feedback="love")
+
+
+@pytest.mark.asyncio
+async def test_feed_feedback_atomicity_under_concurrency_and_event_failure(app, client, auth_headers):
+    import asyncio
+    import aiosqlite
+
+    created = await client.post(
+        "/api/v1/feed", headers=auth_headers, json={"title": "并发测试", "summary": "原子性"}
+    )
+    item_id = created.json()["id"]
+
+    # Concurrent like/dislike updates must always pair event.payload.feed_item with event.payload.changes.
+    for _ in range(5):
+        r_like, r_dislike = await asyncio.gather(
+            client.post(f"/api/v1/feed/{item_id}/feedback", headers=auth_headers, json={"feedback": "like"}),
+            client.post(f"/api/v1/feed/{item_id}/feedback", headers=auth_headers, json={"feedback": "dislike"}),
+        )
+        assert r_like.status_code == 200 and r_dislike.status_code == 200
+
+    events = await app.state.repo.list_events(0)
+    updated_events = [e for e in events if e.type == "feed.updated"]
+    assert len(updated_events) == 10
+    for ev in updated_events:
+        assert ev.payload["feed_item"]["feedback"] == ev.payload["changes"]["feedback"]
+
+    # If event insertion fails, the feed_items update must roll back atomically.
+    before = await app.state.repo.get_feed_item(item_id)
+    async with app.state.repo.db.transaction() as conn:
+        await conn.execute(
+            "CREATE TRIGGER fail_event_insert BEFORE INSERT ON events "
+            "BEGIN SELECT RAISE(ABORT, 'injected event failure'); END;"
+        )
+    try:
+        with pytest.raises(aiosqlite.IntegrityError):
+            await app.state.services.set_feed_feedback(item_id, None)
+    finally:
+        async with app.state.repo.db.transaction() as conn:
+            await conn.execute("DROP TRIGGER IF EXISTS fail_event_insert")
+
+    after = await app.state.repo.get_feed_item(item_id)
+    assert after["feedback"] == before["feedback"]
+    assert after["updated_at"] == before["updated_at"]
+
+
+@pytest.mark.asyncio
+async def test_mcp_tools_default_silent_feed_and_proactive_chat(app):
     from talaria_server.mcp.tools import publish_feed_tool, send_message_tool
 
     feed = await publish_feed_tool(
         app.state.services,
-        title="监控告警",
-        summary="CPU 92%",
-        content_md="持续 5 分钟",
-        source_tag="monitor",
-        priority="important",
-        notify_level="important",
+        title="晨间静默简报",
+        summary="3 条重点",
+        content_md="详细内容",
+        source_tag="cron",
+        priority="normal",
     )
     assert feed["id"]
-    assert (await app.state.services.repo.list_feed())[0]["title"] == "监控告警"
+    assert (await app.state.services.repo.list_feed())[0]["title"] == "晨间静默简报"
+    assert await app.state.services.repo.unread_feed_count() == 1
 
     msg = await send_message_tool(
         app.state.services,
-        text="记得备份",
+        text="CPU 持续高于 92%，请尽快排查",
         notify_level="urgent",
-        openui_dsl='root = Card([Title("备份提醒")])',
+        openui_dsl='root = Card([Title("紧急告警")])',
     )
     assert msg["role"] == "assistant"
     assert msg["source_type"] == "proactive"
 
     events = await app.state.services.repo.list_events(0)
     assert [e.type for e in events] == ["feed.created", "chat.proactive"]
-    assert events[0].notify["level"] == "important"
+    assert events[0].notify is None
     assert events[1].notify["level"] == "urgent"
     assert events[1].payload["message_id"] == msg["id"]
+
+
+@pytest.mark.asyncio
+async def test_mcp_tool_registry_and_descriptions(app):
+    from pathlib import Path
+    import re
+    from talaria_server.mcp.tools import publish_feed_tool, send_message_tool
+
+    tools = {t.name: t for t in await app.state.mcp.list_tools()}
+    expected_tools = {"talaria_send_message", "talaria_publish_feed", "talaria_list_feed_feedback"}
+    assert expected_tools <= set(tools)
+    feed_desc = (tools["talaria_publish_feed"].description or "").lower()
+    assert "silent" in feed_desc
+    assert "talaria_send_message" in feed_desc
+    assert "monitor changes" not in feed_desc
+
+    # Ensure hermes-skill/config.example.yaml tools.include stays in sync with registered MCP tools.
+    config_example = (
+        Path(__file__).resolve().parents[2] / "hermes-skill" / "config.example.yaml"
+    ).read_text(encoding="utf-8")
+    included = set(re.findall(r"^\s*-\s+(talaria_\w+)\s*$", config_example, flags=re.MULTILINE))
+    assert included == set(tools)
+
+    with pytest.raises(ValueError):
+        await publish_feed_tool(app.state.services, title="bad", notify_level="bogus")
+    with pytest.raises(ValueError):
+        await send_message_tool(app.state.services, text="bad", notify_level="bogus")
+
+
+@pytest.mark.asyncio
+async def test_phase1_sqlite_database_migrates_cleanly_to_v1_1_schema(tmp_path):
+    import aiosqlite
+
+    from talaria_server.db import Database
+
+    db_path = tmp_path / "legacy_phase1.db"
+    async with aiosqlite.connect(db_path) as conn:
+        await conn.executescript(
+            """
+            CREATE TABLE context_segments (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                external_id TEXT NOT NULL UNIQUE,
+                title TEXT,
+                status TEXT NOT NULL DEFAULT 'active',
+                created_at TEXT NOT NULL
+            );
+            CREATE TABLE messages (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                segment_id INTEGER NOT NULL REFERENCES context_segments(id),
+                role TEXT NOT NULL CHECK(role IN ('user','assistant','system')),
+                content_md TEXT NOT NULL DEFAULT '',
+                openui_dsl TEXT,
+                tool_trace_json TEXT NOT NULL DEFAULT '[]',
+                quote_ref_json TEXT,
+                attachments_json TEXT NOT NULL DEFAULT '[]',
+                source_type TEXT NOT NULL DEFAULT 'user',
+                created_at TEXT NOT NULL
+            );
+            CREATE TABLE attachments (
+                id TEXT PRIMARY KEY,
+                filename TEXT NOT NULL,
+                mime_type TEXT NOT NULL DEFAULT 'application/octet-stream',
+                size INTEGER NOT NULL DEFAULT 0,
+                path TEXT NOT NULL,
+                kind TEXT NOT NULL DEFAULT 'file',
+                created_at TEXT NOT NULL
+            );
+            CREATE TABLE feed_items (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                title TEXT NOT NULL,
+                summary TEXT NOT NULL DEFAULT '',
+                content_md TEXT NOT NULL DEFAULT '',
+                openui_dsl TEXT,
+                media_json TEXT NOT NULL DEFAULT '[]',
+                source_tag TEXT NOT NULL DEFAULT 'agent',
+                priority TEXT NOT NULL DEFAULT 'normal',
+                is_read INTEGER NOT NULL DEFAULT 0,
+                is_starred INTEGER NOT NULL DEFAULT 0,
+                is_archived INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE TABLE goals (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                category TEXT NOT NULL DEFAULT 'custom',
+                title TEXT NOT NULL,
+                description TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL DEFAULT 'active',
+                progress REAL NOT NULL DEFAULT 0,
+                milestones_json TEXT NOT NULL DEFAULT '[]',
+                check_in_rule TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE TABLE ideas (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                origin TEXT NOT NULL DEFAULT 'user',
+                title TEXT NOT NULL,
+                pitch TEXT NOT NULL DEFAULT '',
+                reason TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL DEFAULT 'new',
+                converted_ref TEXT,
+                created_at TEXT NOT NULL
+            );
+            INSERT INTO context_segments(id, external_id, status, created_at)
+            VALUES (1, 'seg-1', 'active', '2026-01-01T00:00:00Z');
+            INSERT INTO messages(segment_id, role, content_md, created_at)
+            VALUES (1, 'user', 'keep me', '2026-01-01T00:00:01Z');
+            INSERT INTO attachments(id, filename, path, created_at)
+            VALUES ('att-1', 'doc.txt', '/tmp/doc.txt', '2026-01-01T00:00:01Z');
+            INSERT INTO feed_items(title, summary, created_at, updated_at)
+            VALUES ('old feed', 'old summary', '2026-01-01T00:00:02Z', '2026-01-01T00:00:02Z');
+            INSERT INTO goals(id, category, title, description, status, progress, milestones_json, check_in_rule, created_at, updated_at)
+            VALUES (1, 'health', '控制体重', '保持运动', 'paused', 0.3, '[]', 'daily', '2026-01-01T00:00:03Z', '2026-01-01T00:00:03Z');
+            INSERT INTO goals(id, category, title, description, status, progress, milestones_json, check_in_rule, created_at, updated_at)
+            VALUES (4, 'temp', '已删除高水位目标', '', 'active', 0, '[]', NULL, '2026-01-01T00:00:03Z', '2026-01-01T00:00:03Z');
+            DELETE FROM goals WHERE id = 4;
+            INSERT INTO ideas(origin, title, pitch, reason, status, converted_ref, created_at)
+            VALUES ('agent', '做晚餐空间', '记录每晚饮食', '配合目标', 'new', 'space:1', '2026-01-01T00:00:04Z');
+            INSERT INTO ideas(origin, title, pitch, reason, status, converted_ref, created_at)
+            VALUES ('user', '旧用户随手记', '不应自动执行', '', 'new', NULL, '2026-01-01T00:00:05Z');
+            INSERT INTO ideas(origin, title, pitch, reason, status, converted_ref, created_at)
+            VALUES ('user', '旧用户proposed', '也不应自动执行', '', 'proposed', NULL, '2026-01-01T00:00:05Z');
+            INSERT INTO ideas(origin, title, pitch, reason, status, converted_ref, created_at)
+            VALUES ('agent', '已转化点子', '', '', 'converted', 'msg:3', '2026-01-01T00:00:06Z');
+            """
+        )
+        await conn.commit()
+
+    # Verify failed migration rolls back cleanly and releases SQLite lock.
+    broken_db = Database(db_path)
+    orig_migrate_ideas = broken_db._migrate_ideas
+
+    async def fail_during_migration(conn):
+        raise aiosqlite.OperationalError("simulated migration failure")
+
+    broken_db._migrate_ideas = fail_during_migration  # type: ignore[method-assign]
+    with pytest.raises(aiosqlite.OperationalError):
+        await broken_db.connect()
+    assert broken_db._conn is None
+
+    async with aiosqlite.connect(db_path) as probe:
+        await probe.execute("BEGIN IMMEDIATE")
+        await probe.execute("ROLLBACK")
+        tables = {
+            r[0]
+            for r in await (
+                await probe.execute("SELECT name FROM sqlite_master WHERE type='table'")
+            ).fetchall()
+        }
+        assert "goal_logs" not in tables
+        assert "goals_v2" not in tables
+        feed_cols = {
+            r[1] for r in await (await probe.execute("PRAGMA table_info(feed_items)")).fetchall()
+        }
+        assert "feedback" not in feed_cols
+
+    db = Database(db_path)
+    await db.connect()
+    try:
+        # Existing Phase 1 data remains intact.
+        assert (await db.fetchone("SELECT content_md FROM messages"))["content_md"] == "keep me"
+        assert (await db.fetchone("SELECT filename FROM attachments WHERE id='att-1'"))["filename"] == "doc.txt"
+        old_feed = await db.fetchone("SELECT title, feedback, feedback_updated_at FROM feed_items")
+        assert old_feed["title"] == "old feed" and old_feed["feedback"] is None
+        assert old_feed["feedback_updated_at"] is None
+
+        # goals schema updated & migrated cleanly, preserving sqlite_sequence high-water mark (4).
+        goal_cols = {
+            row["name"]: row for row in await db.fetchall("PRAGMA table_info(goals)")
+        }
+        assert set(goal_cols) == {
+            "id",
+            "parent_id",
+            "category",
+            "title",
+            "description",
+            "status",
+            "progress",
+            "created_at",
+            "updated_at",
+        }
+        assert goal_cols["progress"]["notnull"] == 0
+        migrated_goal = await db.fetchone("SELECT * FROM goals")
+        assert migrated_goal["title"] == "控制体重"
+        assert migrated_goal["status"] == "active"
+
+        # Parent-child goal & goal_logs work with foreign keys and CHECK constraints.
+        async with db.transaction() as conn:
+            cur = await conn.execute(
+                "INSERT INTO goals(parent_id, title, status, progress, created_at, updated_at) "
+                "VALUES (?, '每周散步三次', 'active', NULL, '2026-01-02T00:00:00Z', '2026-01-02T00:00:00Z')",
+                (migrated_goal["id"],),
+            )
+            child_id = int(cur.lastrowid)
+            assert child_id > 4
+            await conn.execute(
+                "INSERT INTO goal_logs(goal_id, content_md, author, created_at) "
+                "VALUES (?, '晚饭后散步 30 分钟', 'user', '2026-01-02T12:00:00Z')",
+                (child_id,),
+            )
+
+        with pytest.raises(aiosqlite.IntegrityError):
+            async with db.transaction() as conn:
+                await conn.execute(
+                    "INSERT INTO goals(title, status, created_at, updated_at) "
+                    "VALUES ('bad', 'paused', '2026-01-02T00:00:00Z', '2026-01-02T00:00:00Z')"
+                )
+
+        # ideas schema updated & migrated cleanly with safe legacy status mapping.
+        idea_cols = {
+            row["name"] for row in await db.fetchall("PRAGMA table_info(ideas)")
+        }
+        assert idea_cols == {
+            "id",
+            "title",
+            "pitch",
+            "reason",
+            "action_prompt",
+            "status",
+            "turn_id",
+            "result_ref",
+            "expires_at",
+            "created_at",
+            "updated_at",
+        }
+        migrated_ideas = {
+            row["title"]: dict(row) for row in await db.fetchall("SELECT * FROM ideas")
+        }
+        assert migrated_ideas["做晚餐空间"]["status"] == "proposed"
+        assert migrated_ideas["做晚餐空间"]["result_ref"] == "space:1"
+        assert migrated_ideas["旧用户随手记"]["status"] == "dismissed"
+        assert migrated_ideas["旧用户proposed"]["status"] == "dismissed"
+        assert migrated_ideas["已转化点子"]["status"] == "done"
+        assert migrated_ideas["已转化点子"]["result_ref"] == "msg:3"
+
+        with pytest.raises(aiosqlite.IntegrityError):
+            async with db.transaction() as conn:
+                await conn.execute(
+                    "INSERT INTO ideas(title, status, created_at, updated_at) "
+                    "VALUES ('bad', 'new', '2026-01-02T00:00:00Z', '2026-01-02T00:00:00Z')"
+                )
+
+        assert await db.fetchall("PRAGMA foreign_key_check") == []
+    finally:
+        await db.close()
+
+
+@pytest.mark.asyncio
+async def test_database_transaction_cancellation_and_ws_disconnect_keep_connection_healthy(app):
+    import asyncio
+    from contextlib import suppress
+    from fastapi import WebSocketDisconnect
+    from talaria_server.api.ws import websocket_events
+
+    repo = app.state.repo
+    db = repo.db
+
+    # Cancel write transactions right around BEGIN and verify subsequent tasks remain healthy.
+    for _ in range(5):
+        t_write = asyncio.create_task(repo.create_segment())
+        await asyncio.sleep(0)
+        t_write.cancel()
+        with suppress(asyncio.CancelledError):
+            await t_write
+
+        t_read = asyncio.create_task(repo.list_events())
+        await asyncio.sleep(0)
+        t_read.cancel()
+        with suppress(asyncio.CancelledError):
+            await t_read
+
+        assert db._owner is None
+        assert db.conn.in_transaction is False
+        assert (await db.fetchone("SELECT 1 AS ok"))["ok"] == 1
+        assert await repo.list_feed() == []
+        seg = await repo.create_segment()
+        assert seg["id"] > 0
+
+    # Immediate WebSocket disconnect cancels sender task mid-catchup without poisoning DB.
+    class ImmediateDisconnectWS:
+        def __init__(self, target_app):
+            self.app = target_app
+            self.headers = {"authorization": "Bearer test-token"}
+            self.query_params = {"since": "0"}
+            self.closed = False
+
+        async def accept(self):
+            return None
+
+        async def send_json(self, data):
+            await asyncio.sleep(0.01)
+
+        async def receive_json(self):
+            raise WebSocketDisconnect(code=1000)
+
+        async def close(self, code=1000):
+            self.closed = True
+
+    await websocket_events(ImmediateDisconnectWS(app))
+    assert db._owner is None
+    assert db.conn.in_transaction is False
+    assert await repo.list_feed() == []
+    item = await repo.create_feed_item(title="断连后正常写入")
+    assert item["title"] == "断连后正常写入"
 
 
 @pytest.mark.asyncio

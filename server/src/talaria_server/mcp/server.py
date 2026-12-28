@@ -4,17 +4,20 @@ from mcp.server.mcpserver import MCPServer
 
 from talaria_server.services import Services
 
-from .tools import publish_feed_tool, send_message_tool
+from .tools import list_feed_feedback_tool, publish_feed_tool, send_message_tool
 
 
 def create_mcp_server(services_ref: dict[str, Services]) -> MCPServer:
     mcp = MCPServer(
         name="talaria",
         instructions=(
-            "Talaria tools let Hermes proactively message the user or publish "
-            "structured Feed cards. Use talaria_send_message for direct proactive "
-            "chat messages and talaria_publish_feed for scheduled briefs, monitor "
-            "updates and rich OpenUI cards."
+            "Talaria tools let Hermes reach the user in the main chat timeline or "
+            "publish silent asynchronous Feed items. Use talaria_send_message for all "
+            "urgent alerts, monitor threshold breaches, due reminders, and completed "
+            "long-task reports that need immediate attention. Use talaria_publish_feed "
+            "for silent scheduled briefings, personalized essays/digests, and "
+            "non-urgent inspection summaries. Use talaria_list_feed_feedback to read "
+            "recent like/dislike signals and calibrate Feed topics and tone."
         ),
     )
 
@@ -22,8 +25,10 @@ def create_mcp_server(services_ref: dict[str, Services]) -> MCPServer:
         name="talaria_send_message",
         description=(
             "Send a proactive assistant message into Talaria's single continuous chat "
-            "timeline. Optionally attach an OpenUI Lang DSL card and choose a "
-            "notification level (silent, normal, important, urgent)."
+            "timeline. Use for urgent alerts, monitor threshold breaches, scheduled "
+            "reminders, and completed background task reports. Optionally attach an "
+            "OpenUI Lang DSL card and choose a notification level (silent, normal, "
+            "important, urgent)."
         ),
     )
     async def talaria_send_message(
@@ -41,9 +46,11 @@ def create_mcp_server(services_ref: dict[str, Services]) -> MCPServer:
     @mcp.tool(
         name="talaria_publish_feed",
         description=(
-            "Publish a structured card to Talaria's Feed timeline. Use for cron "
-            "briefings, monitor changes and agent discoveries. Supports Markdown, "
-            "OpenUI DSL, source tag, priority and notification level."
+            "Publish a quiet asynchronous card to Talaria's Feed timeline (scheduled "
+            "briefings, personalized short articles, and non-urgent summaries). "
+            "Defaults to notify_level='silent' (unread badge only, no push alert); "
+            "always use talaria_send_message instead for urgent alerts, threshold "
+            "breaches, or time-sensitive reminders."
         ),
     )
     async def talaria_publish_feed(
@@ -53,7 +60,7 @@ def create_mcp_server(services_ref: dict[str, Services]) -> MCPServer:
         openui_dsl: str | None = None,
         source_tag: str = "agent",
         priority: str = "normal",
-        notify_level: str = "normal",
+        notify_level: str = "silent",
     ) -> dict:
         return await publish_feed_tool(
             services_ref["services"],
@@ -64,6 +71,23 @@ def create_mcp_server(services_ref: dict[str, Services]) -> MCPServer:
             source_tag=source_tag,
             priority=priority,
             notify_level=notify_level,
+        )
+
+    @mcp.tool(
+        name="talaria_list_feed_feedback",
+        description=(
+            "List recent user preference feedback ('like' or 'dislike') on Feed items "
+            "so Hermes can calibrate future briefing topics, length, and writing style."
+        ),
+    )
+    async def talaria_list_feed_feedback(
+        limit: int = 20,
+        feedback: str | None = None,
+    ) -> dict:
+        return await list_feed_feedback_tool(
+            services_ref["services"],
+            limit=limit,
+            feedback=feedback,
         )
 
     return mcp

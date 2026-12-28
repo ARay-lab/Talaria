@@ -274,11 +274,21 @@ class TalariaApi {
     return FeedPage(items: items, unreadCount: (data['unread_count'] as num?)?.toInt() ?? 0);
   }
 
-  Future<FeedItem> patchFeed(int id, Map<String, bool> changes) async {
+  Future<FeedItem> patchFeed(int id, Map<String, dynamic> changes) async {
     final response = await _client.patch(
       config.endpoint('/api/v1/feed/$id'),
       headers: {..._auth, 'Content-Type': 'application/json'},
       body: jsonEncode(changes),
+    );
+    final data = await _decode(response);
+    return FeedItem.fromJson((data as Map).cast<String, dynamic>());
+  }
+
+  Future<FeedItem> setFeedFeedback(int id, String? feedback) async {
+    final response = await _client.post(
+      config.endpoint('/api/v1/feed/$id/feedback'),
+      headers: {..._auth, 'Content-Type': 'application/json'},
+      body: jsonEncode({'feedback': feedback}),
     );
     final data = await _decode(response);
     return FeedItem.fromJson((data as Map).cast<String, dynamic>());

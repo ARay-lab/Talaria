@@ -65,6 +65,8 @@ CREATE TABLE IF NOT EXISTS feed_items (
     priority TEXT NOT NULL DEFAULT 'normal',
     is_read INTEGER NOT NULL DEFAULT 0,
     is_starred INTEGER NOT NULL DEFAULT 0,
+    feedback TEXT CHECK(feedback IS NULL OR feedback IN ('like','dislike')),
+    feedback_updated_at TEXT,
     is_archived INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
@@ -73,26 +75,37 @@ CREATE INDEX IF NOT EXISTS idx_feed_created ON feed_items(id DESC);
 
 CREATE TABLE IF NOT EXISTS goals (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    parent_id INTEGER REFERENCES goals(id) ON DELETE SET NULL,
     category TEXT NOT NULL DEFAULT 'custom',
     title TEXT NOT NULL,
     description TEXT NOT NULL DEFAULT '',
-    status TEXT NOT NULL DEFAULT 'active',
-    progress REAL NOT NULL DEFAULT 0,
-    milestones_json TEXT NOT NULL DEFAULT '[]',
-    check_in_rule TEXT,
+    status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','completed')),
+    progress REAL,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS goal_logs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    goal_id INTEGER NOT NULL REFERENCES goals(id) ON DELETE CASCADE,
+    content_md TEXT NOT NULL DEFAULT '',
+    author TEXT NOT NULL DEFAULT 'user' CHECK(author IN ('user','agent')),
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_goal_logs_goal ON goal_logs(goal_id, id);
+
 CREATE TABLE IF NOT EXISTS ideas (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    origin TEXT NOT NULL DEFAULT 'user',
     title TEXT NOT NULL,
     pitch TEXT NOT NULL DEFAULT '',
     reason TEXT NOT NULL DEFAULT '',
-    status TEXT NOT NULL DEFAULT 'new',
-    converted_ref TEXT,
-    created_at TEXT NOT NULL
+    action_prompt TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'proposed' CHECK(status IN ('proposed','running','done','dismissed','expired')),
+    turn_id INTEGER REFERENCES turns(turn_id) ON DELETE SET NULL,
+    result_ref TEXT,
+    expires_at TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS spaces (

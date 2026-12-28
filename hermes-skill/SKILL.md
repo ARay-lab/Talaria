@@ -14,8 +14,9 @@ messages and structured Feed cards. Use the Talaria MCP server registered in
 
 ### `talaria_send_message`
 
-Use when Hermes has something the user should see in the single main chat
-timeline right now (a reminder, completed background task, proactive check-in).
+Use for everything that belongs in the single main chat timeline or needs
+immediate user attention: urgent alerts, monitor threshold breaches, due
+reminders, completed long-running task reports, and direct proactive check-ins.
 
 Arguments:
 - `text` (string, required): Markdown message.
@@ -24,17 +25,31 @@ Arguments:
 
 ### `talaria_publish_feed`
 
-Use for scheduled briefings, monitor changes, digests, or discoveries that belong
-in the Feed timeline rather than interrupting the main conversation.
+Use for quiet asynchronous reading cards in the Feed timeline: scheduled
+briefings, personalized essays/digests based on user interests/goals, and
+non-urgent inspection summaries. **Never** route urgent alerts, monitor
+threshold breaches, or time-sensitive reminders here — use
+`talaria_send_message` instead.
 
 Arguments:
 - `title` (string, required)
-- `summary` (string, default `""`): short preview shown in notifications.
-- `content_md` (string, default `""`): full Markdown body.
-- `openui_dsl` (string, optional): rich structured card.
-- `source_tag` (string, default `agent`): e.g. `cron`, `monitor`, `memory`, `briefing`.
+- `summary` (string, default `""`): concise 2–4 line summary shown on the Feed list card.
+- `content_md` (string, default `""`): full Markdown article shown on the Feed detail page.
+- `openui_dsl` (string, optional): lightweight structured card.
+- `source_tag` (string, default `agent`): e.g. `cron`, `briefing`, `digest`, `memory`.
 - `priority` (string, default `normal`): `low`, `normal`, `important`.
-- `notify_level` (string, default `normal`): `silent`, `normal`, `important`, `urgent`.
+- `notify_level` (string, default `silent`): defaults to `silent` (no push notification, unread badge only). Leave as `silent` for normal Feed items.
+
+### `talaria_list_feed_feedback`
+
+Read the user's recent `like` and `dislike` preference feedback on Feed items.
+Call this before generating recurring briefings or personalized Feed articles so
+you can double down on liked topics/styles and avoid disliked ones (and retain
+durable preferences into Hindsight memory when appropriate).
+
+Arguments:
+- `limit` (integer, default `20`): maximum number of recent feedback items to return (1–100).
+- `feedback` (string, optional): filter by `"like"` or `"dislike"`, or omit for both.
 
 ## Notification discipline
 
@@ -83,10 +98,10 @@ Conventions for actions:
 
 ## Workflow patterns
 
-- **Cron morning brief**: publish one Feed item with `source_tag: "cron"`, `priority: "important"`, `notify_level: "normal"`, Markdown body, and optionally a metric/metrics card.
-- **Monitor threshold breach**: publish Feed with `source_tag: "monitor"`, `priority: "important"`, `notify_level: "important"` or `urgent` for critical.
+- **Cron morning brief / personalized digest**: call `talaria_list_feed_feedback` first to check recent likes/dislikes, then publish one quiet Feed item via `talaria_publish_feed` with `source_tag: "cron"` (or `"briefing"`), `notify_level: "silent"`, a crisp `summary`, full `content_md`, and optionally a lightweight OpenUI metric card.
+- **Urgent alert / monitor threshold breach / due reminder**: always use `talaria_send_message` with `notify_level: "important"` or `"urgent"` so the user is notified immediately in the main chat timeline (do **not** send urgent alerts to Feed).
 - **Direct check-in / completed long task**: `talaria_send_message` with a concise Markdown summary.
-- **User asks to change reminders/monitoring**: use the main conversation or adjust the cron job; do not fake a Feed card for ordinary conversational replies.
+- **User asks to adjust Feed topics or taste**: update the user's preferences / Hindsight memory or cron prompt in the main conversation; do not fake a Feed card for ordinary conversational replies.
 
 ## Command and context notes
 

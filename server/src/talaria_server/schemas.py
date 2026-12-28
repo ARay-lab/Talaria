@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
 class RequestIdentity(BaseModel):
@@ -82,10 +82,16 @@ class FeedPatch(BaseModel):
     is_read: bool | None = None
     is_starred: bool | None = None
     is_archived: bool | None = None
+    feedback: Literal["like", "dislike"] | None = None
+
+
+class FeedFeedback(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    feedback: Literal["like", "dislike"] | None
 
 
 class ShareRequest(RequestIdentity):
-    target: Literal["chat", "feed", "space"] = "chat"
+    target: Literal["chat", "space"] = "chat"
     text: str = ""
     url: str | None = None
     note: str | None = None

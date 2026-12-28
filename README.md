@@ -25,9 +25,9 @@ Instead of squeezing a personal AI assistant into a generic chat messenger or ju
 - **Native Streaming Interactive Cards (OpenUI v1)**: Inspired by [`thesysdev/openui`](https://github.com/thesysdev/openui), renders compact OpenUI Lang blocks natively in Flutter (action buttons, single/multi-choice lists, metrics, callouts, link cards, quick forms) with interactive callbacks back to Hermes.
 - **Commands and resumable turns** — Use /new, /status and /help locally. Configure a command bridge for other commands including compression. The updated server supports reconnecting, queuing and stopping a specific turn.
 - **Self-Hosted Proactive Notifications (Zero Third-Party Push)**: A lightweight Kotlin `ForegroundService` maintains an OkHttp WebSocket connection with heartbeats, exponential backoff, SQLite event cursor replay, and categorized native Android notification channels—no FCM or external push relay required.
-- **Android System Share Sheet**: Share links, text, screenshots, or files from any Android app directly to Talaria (`Chat`, `Feed`, or `Space`) via a lightweight bottom sheet.
-- **Feed Surface**: Dedicated stream for briefings, scheduled cron outputs, and proactive discoveries—with read/star/archive filters and one-tap **Quote to Chat**.
-- **Built-in MCP Server & Hermes Skill**: Exposes `talaria_send_message` and `talaria_publish_feed` over Streamable HTTP MCP so Hermes can proactively message you or publish structured Feed cards on its own.
+- **Android System Share Sheet**: Share links, text, screenshots, or files from any Android app directly to Talaria (`Chat` or `Space`) via a lightweight bottom sheet.
+- **Feed Surface**: Quiet asynchronous stream for briefings, personalized digests, and non-urgent summaries—with summary cards, full detail reading view, `like`/`dislike` feedback loop, and one-tap **Quote to Chat**.
+- **Built-in MCP Server & Hermes Skill**: Exposes `talaria_send_message`, `talaria_publish_feed`, and `talaria_list_feed_feedback` over Streamable HTTP MCP so Hermes can route urgent alerts to Chat, publish silent Feed cards, and learn from user taste feedback.
 
 ### On the Roadmap
 - **Phase 2**: Silent Feed with preference feedback loop back to Hermes, AI-proposed executable Ideas pool (tap to run with live progress, dismiss feedback, auto-expiration), lightweight long-term Goals with progress logs & sub-goals (decoupled from Hermes cron reminders), Jetpack Glance Android home-screen widgets, and automatic LAN/Tailscale/remote endpoint switching.

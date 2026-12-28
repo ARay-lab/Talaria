@@ -120,7 +120,7 @@ class _ShareIntakeSheetState extends ConsumerState<ShareIntakeSheet> {
                     children: [
                       Text('分享给 Hermes', style: textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700)),
                       Text(
-                        '选择要送达的位置',
+                        '发送给助手处理，或归档到空间收件箱',
                         style: textTheme.labelSmall?.copyWith(color: palette.textSubtle),
                       ),
                     ],
@@ -238,38 +238,17 @@ class _ShareIntakeSheetState extends ConsumerState<ShareIntakeSheet> {
               label: const Text('发给助手'),
             ),
             const SizedBox(height: 10),
-            Row(
-              children: [
-                Expanded(
-                  child: FilledButton.tonalIcon(
-                    style: FilledButton.styleFrom(
-                      backgroundColor: palette.surfaceSoft,
-                      foregroundColor: palette.textPrimary,
-                      padding: const EdgeInsets.symmetric(vertical: 12),
-                    ),
-                    onPressed: _busy || !configured ? null : () => _send('feed'),
-                    icon: _sendingTarget == 'feed'
-                        ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
-                        : const Icon(Icons.dynamic_feed_outlined, size: 17),
-                    label: const Text('存为动态'),
-                  ),
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: FilledButton.tonalIcon(
-                    style: FilledButton.styleFrom(
-                      backgroundColor: palette.surfaceSoft,
-                      foregroundColor: palette.textPrimary,
-                      padding: const EdgeInsets.symmetric(vertical: 12),
-                    ),
-                    onPressed: _busy || !configured ? null : () => _send('space'),
-                    icon: _sendingTarget == 'space'
-                        ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
-                        : const Icon(Icons.folder_outlined, size: 17),
-                    label: const Text('存入空间'),
-                  ),
-                ),
-              ],
+            FilledButton.tonalIcon(
+              style: FilledButton.styleFrom(
+                backgroundColor: palette.surfaceSoft,
+                foregroundColor: palette.textPrimary,
+                padding: const EdgeInsets.symmetric(vertical: 13),
+              ),
+              onPressed: _busy || !configured ? null : () => _send('space'),
+              icon: _sendingTarget == 'space'
+                  ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
+                  : const Icon(Icons.folder_outlined, size: 17),
+              label: const Text('存入空间'),
             ),
           ],
         ),

@@ -207,6 +207,7 @@ class FeedItem {
     this.priority = 'normal',
     this.isRead = false,
     this.isStarred = false,
+    this.feedback,
     this.isArchived = false,
     this.createdAt = '',
     this.updatedAt = '',
@@ -222,9 +223,19 @@ class FeedItem {
   final String priority;
   final bool isRead;
   final bool isStarred;
+  final String? feedback;
   final bool isArchived;
   final String createdAt;
   final String updatedAt;
+
+  bool get isLiked => feedback == 'like';
+  bool get isDisliked => feedback == 'dislike';
+
+  static String? _parseFeedback(dynamic raw) {
+    final value = raw?.toString();
+    if (value == 'like' || value == 'dislike') return value;
+    return null;
+  }
 
   factory FeedItem.fromJson(Map<String, dynamic> json) {
     return FeedItem(
@@ -238,6 +249,7 @@ class FeedItem {
       priority: '${json['priority'] ?? 'normal'}',
       isRead: _asBool(json['is_read']),
       isStarred: _asBool(json['is_starred']),
+      feedback: _parseFeedback(json['feedback']),
       isArchived: _asBool(json['is_archived']),
       createdAt: '${json['created_at'] ?? ''}',
       updatedAt: '${json['updated_at'] ?? ''}',
@@ -255,6 +267,7 @@ class FeedItem {
     'priority': priority,
     'is_read': isRead,
     'is_starred': isStarred,
+    'feedback': feedback,
     'is_archived': isArchived,
     'created_at': createdAt,
     'updated_at': updatedAt,
@@ -263,7 +276,10 @@ class FeedItem {
   FeedItem copyWith({
     bool? isRead,
     bool? isStarred,
+    String? feedback,
+    bool clearFeedback = false,
     bool? isArchived,
+    String? updatedAt,
   }) {
     return FeedItem(
       id: id,
@@ -276,9 +292,10 @@ class FeedItem {
       priority: priority,
       isRead: isRead ?? this.isRead,
       isStarred: isStarred ?? this.isStarred,
+      feedback: clearFeedback ? null : (feedback ?? this.feedback),
       isArchived: isArchived ?? this.isArchived,
       createdAt: createdAt,
-      updatedAt: updatedAt,
+      updatedAt: updatedAt ?? this.updatedAt,
     );
   }
 }
