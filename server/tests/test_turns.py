@@ -960,6 +960,119 @@ async def test_hermes_sync_concurrent_equal_length_sliding_window_discards_stale
         await db2.close()
 
 
+async def test_hermes_turn_bind_two_same_text_pairs_in_window_and_post_turn_503_recovery(
+    app, settings, client, auth_headers
+):
+    svc = app.state.services
+    segment = await svc.repo.get_or_create_active_segment()
+    conv_id = f"talaria-{segment['external_id']}"
+
+    state = {
+        "messages": [],
+        "fail_next_messages_get": False,
+    }
+
+    def handler(request):
+        if request.url.path == "/v1/responses":
+            body = json.loads(request.content)
+            if "demo.md" not in body["input"]:
+                # Case 1: An independent same-text Q&A arrives in the session BEFORE Talaria's echo.
+                state["messages"].extend(
+                    [
+                        {"id": "ind-u-1", "role": "user", "content": "同文提问"},
+                        {"id": "ind-a-1", "role": "assistant", "content": "同文回复"},
+                        {"id": "echo-u-1", "role": "user", "content": body["input"]},
+                        {"id": "echo-a-1", "role": "assistant", "content": "同文回复"},
+                    ]
+                )
+                return httpx.Response(
+                    200,
+                    headers={"content-type": "text/event-stream"},
+                    content=(
+                        'data: {"type":"response.completed","response":{"id":"resp_c1","status":"completed",'
+                        '"output":[{"type":"message","content":[{"type":"output_text","text":"同文回复"}]}]}}\n\n'
+                    ).encode(),
+                )
+            # Case 2: Attachment turn where the post-turn GET /messages fails once with HTTP 503.
+            state["messages"].extend(
+                [
+                    {"id": "echo-u-att", "role": "user", "content": body["input"]},
+                    {"id": "echo-a-att", "role": "assistant", "content": "附件已收到"},
+                ]
+            )
+            state["fail_next_messages_get"] = True
+            return httpx.Response(
+                200,
+                headers={"content-type": "text/event-stream"},
+                content=(
+                    'data: {"type":"response.completed","response":{"id":"resp_c2","status":"completed",'
+                    '"output":[{"type":"message","content":[{"type":"output_text","text":"附件已收到"}]}]}}\n\n'
+                ).encode(),
+            )
+        if request.url.path == "/api/sessions":
+            return httpx.Response(200, json={"sessions": [{"id": "s_bind", "conversation": conv_id}]})
+        if request.url.path == "/api/sessions/s_bind/messages":
+            if state["fail_next_messages_get"]:
+                state["fail_next_messages_get"] = False
+                return httpx.Response(503)
+            return httpx.Response(200, json={"messages": state["messages"]})
+        return httpx.Response(404)
+
+    svc.hermes = HermesClient(settings, transport=httpx.MockTransport(handler))
+
+    # 1. Two same-text pairs in the same turn snapshot window: bind echo-u-1/echo-a-1, import ind-u-1/ind-a-1.
+    r1 = await client.post("/api/v1/turns", headers=auth_headers, json={"text": "同文提问"})
+    await collect(app, r1.json()["turn_id"])
+
+    mapped_keys = {
+        row["remote_key"]
+        for row in await svc.repo.db.fetchall(
+            "SELECT remote_key FROM hermes_sync_entries WHERE segment_id = ?", (segment["id"],)
+        )
+    }
+    assert {"id:echo-u-1", "id:echo-a-1"}.issubset(mapped_keys)
+    assert "id:ind-u-1" not in mapped_keys and "id:ind-a-1" not in mapped_keys
+
+    msgs1 = (await client.get("/api/v1/messages", headers=auth_headers)).json()["messages"]
+    assert [(m["source_type"], m["content_md"]) for m in msgs1] == [
+        ("user", "同文提问"),
+        ("agent", "同文回复"),
+        ("hermes", "同文提问"),
+        ("hermes", "同文回复"),
+    ]
+
+    # 2. Attachment turn whose post-turn GET returns 503 once; next timeline sync retries bind cleanly.
+    att = await client.post(
+        "/api/v1/attachments",
+        files={"file": ("demo.md", b"secret-att-body", "text/plain")},
+        headers=auth_headers,
+    )
+    r2 = await client.post(
+        "/api/v1/turns",
+        headers=auth_headers,
+        json={"text": "看附件", "attachment_ids": [att.json()["id"]]},
+    )
+    await collect(app, r2.json()["turn_id"])
+
+    # Pending bind must be persisted because post-turn GET returned 503.
+    pending_count = (
+        await svc.repo.db.fetchone("SELECT COUNT(*) AS c FROM hermes_pending_turn_binds")
+    )["c"]
+    assert pending_count == 1
+
+    # Once Hermes recovers, GET /api/v1/messages retries binding and shows the turn only once.
+    msgs2 = (await client.get("/api/v1/messages", headers=auth_headers)).json()["messages"]
+    assert [(m["source_type"], m["content_md"]) for m in msgs2[4:]] == [
+        ("user", "看附件"),
+        ("agent", "附件已收到"),
+    ]
+    assert all("secret-att-body" not in m["content_md"] for m in msgs2)
+    assert (
+        await svc.repo.db.fetchone("SELECT COUNT(*) AS c FROM hermes_pending_turn_binds")
+    )["c"] == 0
+
+
+
 
 
 

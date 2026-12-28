@@ -56,6 +56,18 @@ CREATE TABLE IF NOT EXISTS hermes_sync_state (
     PRIMARY KEY (segment_id, hermes_session_id)
 );
 
+CREATE TABLE IF NOT EXISTS hermes_pending_turn_binds (
+    turn_id INTEGER PRIMARY KEY REFERENCES turns(turn_id),
+    segment_id INTEGER NOT NULL REFERENCES context_segments(id),
+    result_id INTEGER NOT NULL REFERENCES messages(id),
+    response_id TEXT,
+    sent_input TEXT NOT NULL DEFAULT '',
+    baseline_session_id TEXT,
+    baseline_ids_json TEXT NOT NULL DEFAULT '[]',
+    baseline_len INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS share_receipts (
     target TEXT NOT NULL,
     request_id TEXT NOT NULL,

@@ -42,6 +42,7 @@ class Turn:
     commentary: str = ""
     tools: list = field(default_factory=list)
     proactive_ids: list[int] = field(default_factory=list)
+    sent_input: str = ""
     terminal: dict | None = None
 
     def push(self, kind, **data):
@@ -229,6 +230,21 @@ class ChatService:
             sent_proactive = proactive_messages
             included_proactive_ids = [int(m["id"]) for m in sent_proactive]
         turn.proactive_ids = included_proactive_ids
+        if hasattr(self.services.hermes, "_build_input"):
+            try:
+                built = self.services.hermes._build_input(
+                    msg["content_md"], msg["quote_ref"], attachments, sent_proactive
+                )
+                if isinstance(built, str):
+                    turn.sent_input = built
+                elif isinstance(built, list) and built:
+                    content = built[0].get("content") if isinstance(built[0], dict) else None
+                    if isinstance(content, list) and content and isinstance(content[0], dict):
+                        turn.sent_input = str(content[0].get("text") or "")
+            except Exception:
+                turn.sent_input = msg["content_md"]
+        else:
+            turn.sent_input = msg["content_md"]
         async for event in self.services.hermes.stream_turn(
             msg["content_md"],
             segment_external_id=segment["external_id"],
@@ -447,7 +463,9 @@ class ChatService:
                 segment,
                 user_msg,
                 message,
+                turn_id=turn.id,
                 response_id=turn.response_id,
+                sent_input=turn.sent_input or user_msg["content_md"],
                 baseline=hermes_baseline,
             )
         await self.services.bus.publish(event)

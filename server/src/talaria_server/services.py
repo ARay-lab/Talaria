@@ -556,52 +556,42 @@ class Services:
             "baseline_len": len(entries),
         }
 
-    async def bind_completed_turn_remote_ids(
+    def _find_turn_echo_pair(
         self,
-        segment: dict[str, Any],
-        user_msg: dict[str, Any],
-        assistant_msg: dict[str, Any],
+        entries: list[dict[str, Any]],
         *,
+        user_content: str,
+        assistant_content: str,
+        sent_input: str,
         response_id: str | None,
-        baseline: dict[str, Any] | None,
-    ) -> None:
-        """Persist upstream session message IDs produced by a just-completed Talaria turn."""
-        if baseline is None or not (
-            hasattr(self.hermes, "list_sessions")
-            and hasattr(self.hermes, "get_session_messages")
-        ):
-            return
-        conversation_id = f"talaria-{segment['external_id']}"
-        try:
-            sessions = await self.hermes.list_sessions(limit=100)
-        except Exception:
-            return
-        session_id = self._match_hermes_session_id(sessions, conversation_id)
-        if not session_id:
-            return
-        if baseline.get("session_id") and baseline["session_id"] != session_id:
-            return
-        try:
-            remote_messages = await self.hermes.get_session_messages(session_id)
-        except Exception:
-            return
-        entries = self._normalize_remote_entries(remote_messages, conversation_id)
-        if not entries:
-            return
-
-        baseline_ids: set[str] = baseline.get("baseline_ids") or set()
-        baseline_len = int(baseline.get("baseline_len") or 0)
-        # Only inspect messages added after the pre-turn baseline.
+        baseline_ids: set[str],
+        baseline_len: int,
+        already_bound_keys: set[str] | None = None,
+    ) -> tuple[dict[str, Any], dict[str, Any]] | None:
+        bound = already_bound_keys or set()
         candidates = [
             e
             for idx, e in enumerate(entries)
-            if (e["explicit_id"] and e["explicit_id"] not in baseline_ids)
+            if (
+                e["explicit_id"]
+                and e["explicit_id"] not in baseline_ids
+                and f"id:{e['explicit_id']}" not in bound
+            )
             or (not e["explicit_id"] and idx >= baseline_len)
         ]
         if len(candidates) < 2:
-            return
+            return None
 
-        matched_pair: tuple[dict[str, Any], dict[str, Any]] | None = None
+        # Collect all matching adjacent (user, assistant) pairs in the post-baseline window.
+        # Priority:
+        #   1) Exact response_id match on assistant;
+        #   2) Exact sent_input match on user (distinguishes wrapped Talaria input from plain text);
+        #   3) Latest matching pair in the window (Talaria's /v1/responses writes at turn end,
+        #      after any independent Q&A that arrived earlier during the same window).
+        exact_rid_pairs: list[tuple[dict[str, Any], dict[str, Any]]] = []
+        exact_input_pairs: list[tuple[dict[str, Any], dict[str, Any]]] = []
+        content_pairs: list[tuple[dict[str, Any], dict[str, Any]]] = []
+        norm_sent = sent_input.strip()
         for i in range(len(candidates) - 1):
             u, a = candidates[i], candidates[i + 1]
             if u["role"] != "user" or a["role"] != "assistant":
@@ -610,16 +600,123 @@ class Services:
                 continue
             if response_id and a["response_id"] and a["response_id"] != response_id:
                 continue
-            if self._content_matches_local("user", u["text"], user_msg["content_md"]) and (
-                self._content_matches_local("assistant", a["text"], assistant_msg["content_md"])
+            if not (
+                self._content_matches_local("user", u["text"], user_content)
+                and self._content_matches_local("assistant", a["text"], assistant_content)
             ):
-                matched_pair = (u, a)
-                break
+                continue
+            if response_id and (a["response_id"] == response_id or a["explicit_id"] == response_id):
+                exact_rid_pairs.append((u, a))
+            elif norm_sent and u["text"].strip() == norm_sent:
+                exact_input_pairs.append((u, a))
+            else:
+                content_pairs.append((u, a))
+
+        if exact_rid_pairs:
+            return exact_rid_pairs[-1]
+        if exact_input_pairs:
+            return exact_input_pairs[-1]
+        if content_pairs:
+            return content_pairs[-1]
+        return None
+
+    async def bind_completed_turn_remote_ids(
+        self,
+        segment: dict[str, Any],
+        user_msg: dict[str, Any],
+        assistant_msg: dict[str, Any],
+        *,
+        turn_id: int,
+        response_id: str | None,
+        sent_input: str = "",
+        baseline: dict[str, Any] | None,
+    ) -> None:
+        """Persist upstream session message IDs produced by a just-completed Talaria turn.
+
+        If Hermes session endpoints are transiently unavailable (e.g. HTTP 503), save a
+        pending bind record so the next successful `sync_hermes_session()` retries binding
+        before importing any messages.
+        """
+        if baseline is None or not (
+            hasattr(self.hermes, "list_sessions")
+            and hasattr(self.hermes, "get_session_messages")
+        ):
+            return
+        conversation_id = f"talaria-{segment['external_id']}"
+        baseline_ids: set[str] = set(baseline.get("baseline_ids") or ())
+        baseline_len = int(baseline.get("baseline_len") or 0)
+        baseline_session_id = baseline.get("session_id")
+        now = utc_now()
+
+        async def _save_pending() -> None:
+            async with self.repo.db.transaction() as conn:
+                await conn.execute(
+                    "INSERT OR REPLACE INTO hermes_pending_turn_binds"
+                    "(turn_id, segment_id, result_id, response_id, sent_input, "
+                    "baseline_session_id, baseline_ids_json, baseline_len, created_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        turn_id,
+                        segment["id"],
+                        assistant_msg["id"],
+                        response_id,
+                        sent_input or user_msg["content_md"],
+                        baseline_session_id,
+                        json.dumps(sorted(baseline_ids), ensure_ascii=False),
+                        baseline_len,
+                        now,
+                    ),
+                )
+
+        try:
+            sessions = await self.hermes.list_sessions(limit=100, raise_on_error=True)
+        except TypeError:
+            try:
+                sessions = await self.hermes.list_sessions(limit=100)
+            except Exception:
+                await _save_pending()
+                return
+        except Exception:
+            await _save_pending()
+            return
+
+        session_id = self._match_hermes_session_id(sessions, conversation_id)
+        if not session_id:
+            return
+        if baseline_session_id and baseline_session_id != session_id:
+            return
+
+        try:
+            remote_messages = await self.hermes.get_session_messages(
+                session_id, raise_on_error=True
+            )
+        except TypeError:
+            try:
+                remote_messages = await self.hermes.get_session_messages(session_id)
+            except Exception:
+                await _save_pending()
+                return
+        except Exception:
+            await _save_pending()
+            return
+
+        entries = self._normalize_remote_entries(remote_messages, conversation_id)
+        if not entries:
+            return
+
+        matched_pair = self._find_turn_echo_pair(
+            entries,
+            user_content=user_msg["content_md"],
+            assistant_content=assistant_msg["content_md"],
+            sent_input=sent_input or user_msg["content_md"],
+            response_id=response_id,
+            baseline_ids=baseline_ids,
+            baseline_len=baseline_len,
+        )
         if matched_pair is None:
             return
 
         u_entry, a_entry = matched_pair
-        now = utc_now()
         async with self.repo.db.transaction() as conn:
             await conn.execute(
                 "INSERT OR IGNORE INTO hermes_sync_entries"
@@ -632,6 +729,10 @@ class Services:
                 "(segment_id, hermes_session_id, remote_key, message_id, created_at) "
                 "VALUES (?, ?, ?, ?, ?)",
                 (segment["id"], session_id, f"id:{a_entry['explicit_id']}", assistant_msg["id"], now),
+            )
+            await conn.execute(
+                "DELETE FROM hermes_pending_turn_binds WHERE turn_id = ?",
+                (turn_id,),
             )
 
     async def sync_hermes_session(self) -> int:
@@ -765,6 +866,62 @@ class Services:
                             if row["message_id"] is not None
                         }
                         mapped_local_ids = set(known_id_map.values())
+
+                        # Retry any turns whose post-turn remote ID binding previously failed
+                        # due to transient Hermes errors (e.g. HTTP 503) before importing messages.
+                        async with conn.execute(
+                            "SELECT p.*, mu.content_md AS user_content, ma.content_md AS assistant_content "
+                            "FROM hermes_pending_turn_binds p "
+                            "JOIN messages mu ON mu.id = p.turn_id "
+                            "JOIN messages ma ON ma.id = p.result_id "
+                            "WHERE p.segment_id = ? ORDER BY p.turn_id ASC",
+                            (segment["id"],),
+                        ) as cur:
+                            pending_binds = list(await cur.fetchall())
+                        for pb in pending_binds:
+                            pb_sid = pb["baseline_session_id"]
+                            if pb_sid and pb_sid != session_id:
+                                continue
+                            try:
+                                pb_base_ids = set(json.loads(pb["baseline_ids_json"] or "[]"))
+                            except (TypeError, ValueError):
+                                pb_base_ids = set()
+                            pair = self._find_turn_echo_pair(
+                                curr_entries,
+                                user_content=pb["user_content"],
+                                assistant_content=pb["assistant_content"],
+                                sent_input=pb["sent_input"] or pb["user_content"],
+                                response_id=pb["response_id"],
+                                baseline_ids=pb_base_ids,
+                                baseline_len=int(pb["baseline_len"] or 0),
+                                already_bound_keys=existing_keys,
+                            )
+                            if pair is not None:
+                                u_entry, a_entry = pair
+                                u_key = f"id:{u_entry['explicit_id']}"
+                                a_key = f"id:{a_entry['explicit_id']}"
+                                await conn.execute(
+                                    "INSERT OR IGNORE INTO hermes_sync_entries"
+                                    "(segment_id, hermes_session_id, remote_key, message_id, created_at) "
+                                    "VALUES (?, ?, ?, ?, ?)",
+                                    (segment["id"], session_id, u_key, int(pb["turn_id"]), now),
+                                )
+                                await conn.execute(
+                                    "INSERT OR IGNORE INTO hermes_sync_entries"
+                                    "(segment_id, hermes_session_id, remote_key, message_id, created_at) "
+                                    "VALUES (?, ?, ?, ?, ?)",
+                                    (segment["id"], session_id, a_key, int(pb["result_id"]), now),
+                                )
+                                existing_keys.add(u_key)
+                                existing_keys.add(a_key)
+                                known_id_map[u_key] = int(pb["turn_id"])
+                                known_id_map[a_key] = int(pb["result_id"])
+                                mapped_local_ids.add(int(pb["turn_id"]))
+                                mapped_local_ids.add(int(pb["result_id"]))
+                            await conn.execute(
+                                "DELETE FROM hermes_pending_turn_binds WHERE turn_id = ?",
+                                (int(pb["turn_id"]),),
+                            )
 
                         # Reject stale shorter prefix snapshots so a slow concurrent sync never
                         # rolls `last_window_json` backward.
