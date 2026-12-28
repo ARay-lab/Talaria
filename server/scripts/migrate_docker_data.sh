@@ -15,7 +15,7 @@ umask 077
 #   HERMES_USER             Optional Hermes username for POSIX ACL fallback (requires setfacl)
 #   TALARIA_CONTAINER_USER  Optional --user uid:gid for the recreated container
 #   TALARIA_PORT            Host port mapping (default: 8765)
-#   READY_TIMEOUT_SECONDS   Seconds to wait for new container /health readiness (default: 15)
+#   READY_TIMEOUT_SECONDS   Seconds to wait for container /health readiness (default: 15)
 #   TALARIA_TOKEN           Required unless --migrate-only is passed
 #   HERMES_BASE_URL         Default: http://host.docker.internal:8642
 #   HERMES_API_KEY          Required unless --migrate-only is passed
@@ -51,6 +51,9 @@ HERMES_API_KEY="${HERMES_API_KEY:-}"
 
 STAGING_ROOT=""
 PROMOTED_IN_THIS_RUN=0
+PROBE_CONTAINER_ID=""
+NEW_CONTAINER_ID=""
+LIVE_PORT_PUBLISHED=0
 WAS_RUNNING=0
 CONTAINER_EXISTS=0
 CONTAINER_STOPPED=0
@@ -59,21 +62,74 @@ BACKUP_CONTAINER=""
 TARGET_PREEXISTED=0
 MIGRATION_SUCCEEDED=0
 
+# Direct loopback /health check using http.client so HTTP_PROXY/http_proxy are always bypassed.
+HEALTH_PROBE_PY='import http.client, sys
+conn = http.client.HTTPConnection("127.0.0.1", 8765, timeout=2)
+try:
+    conn.request("GET", "/health")
+    resp = conn.getresponse()
+    resp.read()
+    sys.exit(0 if resp.status == 200 else 1)
+finally:
+    conn.close()
+'
+
+wait_for_container_ready() {
+  local target_ref="$1"
+  local label="$2"
+  local deadline=$(( $(date +%s) + READY_TIMEOUT_SECONDS ))
+  while :; do
+    if [ "$(docker inspect -f '{{.State.Running}}' "$target_ref" 2>/dev/null || echo false)" != "true" ]; then
+      echo "ERROR: $label ($target_ref) exited unexpectedly during startup." >&2
+      return 1
+    fi
+    if docker exec "$target_ref" python -c "$HEALTH_PROBE_PY" >/dev/null 2>&1; then
+      return 0
+    fi
+    if [ "$(date +%s)" -ge "$deadline" ]; then
+      echo "ERROR: $label ($target_ref) did not pass /health readiness within ${READY_TIMEOUT_SECONDS}s." >&2
+      return 1
+    fi
+    sleep 1
+  done
+}
+
 cleanup_on_exit() {
   local exit_code=$?
   trap - EXIT
   if [ "$MIGRATION_SUCCEEDED" -eq 1 ]; then
     exit 0
   fi
+
+  # Always stop and remove any probe or newly created container first (even if no old container existed).
+  if [ -n "$PROBE_CONTAINER_ID" ]; then
+    docker rm -f "$PROBE_CONTAINER_ID" >/dev/null 2>&1 || true
+    PROBE_CONTAINER_ID=""
+  fi
+  if [ -n "$NEW_CONTAINER_ID" ]; then
+    echo "Stopping and removing newly created container $NEW_CONTAINER_ID..." >&2
+    docker rm -f "$NEW_CONTAINER_ID" >/dev/null 2>&1 || true
+    NEW_CONTAINER_ID=""
+  fi
+
   if [ -n "$STAGING_ROOT" ] && [ -e "$STAGING_ROOT" ]; then
     rm -rf "$STAGING_ROOT" || true
   fi
+
+  # Preserve promoted data if the live service port was already published (clients may have
+  # received confirmed HTTP 201 writes). Only remove promoted data if failure occurred before
+  # publishing any service port (e.g. during isolated portless pre-probe).
   if [ "$PROMOTED_IN_THIS_RUN" -eq 1 ] && [ -e "$TALARIA_DATA_DIR" ]; then
-    rm -rf "$TALARIA_DATA_DIR" || true
-    if [ "$TARGET_PREEXISTED" -eq 1 ]; then
-      mkdir -m 0750 "$TALARIA_DATA_DIR" || true
+    if [ "$LIVE_PORT_PUBLISHED" -eq 1 ]; then
+      echo "Preserving migrated data directory $TALARIA_DATA_DIR for recovery (live port was already published)." >&2
+    else
+      rm -rf "$TALARIA_DATA_DIR" || true
+      if [ "$TARGET_PREEXISTED" -eq 1 ]; then
+        mkdir -m 0750 "$TALARIA_DATA_DIR" || true
+      fi
     fi
   fi
+
   if [ "$CONTAINER_RENAMED" -eq 1 ] && [ -n "$BACKUP_CONTAINER" ]; then
     echo "Rolling back container switch: $BACKUP_CONTAINER -> $CONTAINER_NAME" >&2
     docker rm -f "$CONTAINER_NAME" >/dev/null 2>&1 || true
@@ -126,16 +182,22 @@ if [ -e "$TALARIA_DATA_DIR" ]; then
   TARGET_PREEXISTED=1
 fi
 
-PARENT_DIR="$(dirname "$TALARIA_DATA_DIR")"
-if [ ! -d "$PARENT_DIR" ]; then
-  mkdir -p -m 0755 "$PARENT_DIR"
-fi
-
 if docker inspect "$CONTAINER_NAME" >/dev/null 2>&1; then
   CONTAINER_EXISTS=1
+  if [ "$(docker inspect -f '{{.HostConfig.AutoRemove}}' "$CONTAINER_NAME" 2>/dev/null || echo false)" = "true" ]; then
+    echo "ERROR: Existing container '$CONTAINER_NAME' was started with --rm (AutoRemove=true)." >&2
+    echo "Stopping it would immediately delete the container and prevent rollback." >&2
+    echo "Recreate it without --rm (keeping volume '$SOURCE_VOLUME') before migrating, or manage container lifecycle manually with --migrate-only." >&2
+    exit 1
+  fi
   if [ "$(docker inspect -f '{{.State.Running}}' "$CONTAINER_NAME" 2>/dev/null || echo false)" = "true" ]; then
     WAS_RUNNING=1
   fi
+fi
+
+PARENT_DIR="$(dirname "$TALARIA_DATA_DIR")"
+if [ ! -d "$PARENT_DIR" ]; then
+  mkdir -p -m 0755 "$PARENT_DIR"
 fi
 
 # 2. Stop existing container cleanly so SQLite WAL flushes with no concurrent writes.
@@ -242,7 +304,30 @@ if [ "$MIGRATE_ONLY" -eq 1 ]; then
   exit 0
 fi
 
-# 8. Switch container while keeping original container (renamed) and original volume for rollback.
+# 8. Validate startup & /health readiness in an isolated container with NO published host port
+#    so no client writes can arrive before readiness is confirmed.
+PROBE_NAME="${CONTAINER_NAME}-probe-${TS}-$$"
+PROBE_ARGS=(
+  run -d --name "$PROBE_NAME"
+  -v "${TALARIA_DATA_DIR}:/data"
+  -e "TALARIA_TOKEN=${TALARIA_TOKEN}"
+  -e "TALARIA_HOST_ATTACHMENTS_DIR=${TALARIA_DATA_DIR}/attachments"
+  -e "HERMES_BASE_URL=${HERMES_BASE_URL}"
+  -e "HERMES_API_KEY=${HERMES_API_KEY}"
+)
+if [ -n "$TALARIA_CONTAINER_USER" ]; then
+  PROBE_ARGS+=(--user "$TALARIA_CONTAINER_USER")
+fi
+PROBE_ARGS+=("$IMAGE_NAME")
+
+echo "Running isolated readiness probe container ($PROBE_NAME, no published host port)..."
+PROBE_CONTAINER_ID="$(docker "${PROBE_ARGS[@]}")"
+wait_for_container_ready "$PROBE_CONTAINER_ID" "Probe container $PROBE_NAME"
+docker stop "$PROBE_CONTAINER_ID" >/dev/null
+docker rm "$PROBE_CONTAINER_ID" >/dev/null
+PROBE_CONTAINER_ID=""
+
+# 9. Switch live container while keeping original container (renamed) and original volume for rollback.
 if [ "$CONTAINER_EXISTS" -eq 1 ]; then
   BACKUP_CONTAINER="${CONTAINER_NAME}-pre-migration-${TS}"
   echo "Preserving previous container as $BACKUP_CONTAINER..."
@@ -265,31 +350,11 @@ fi
 DOCKER_ARGS+=("$IMAGE_NAME")
 
 echo "Starting recreated container $CONTAINER_NAME..."
-docker "${DOCKER_ARGS[@]}" >/dev/null
+NEW_CONTAINER_ID="$(docker "${DOCKER_ARGS[@]}")"
+LIVE_PORT_PUBLISHED=1
 
-# 9. Confirm the new container stays running and passes /health readiness before completing switch.
-echo "Waiting for $CONTAINER_NAME readiness probe (/health, timeout ${READY_TIMEOUT_SECONDS}s)..."
-DEADLINE=$(( $(date +%s) + READY_TIMEOUT_SECONDS ))
-READY=0
-while :; do
-  if [ "$(docker inspect -f '{{.State.Running}}' "$CONTAINER_NAME" 2>/dev/null || echo false)" != "true" ]; then
-    echo "ERROR: Recreated container $CONTAINER_NAME exited unexpectedly during startup." >&2
-    exit 1
-  fi
-  if docker exec "$CONTAINER_NAME" python -c 'import urllib.request; r = urllib.request.urlopen("http://127.0.0.1:8765/health", timeout=2); assert r.status == 200' >/dev/null 2>&1; then
-    READY=1
-    break
-  fi
-  if [ "$(date +%s)" -ge "$DEADLINE" ]; then
-    break
-  fi
-  sleep 1
-done
-
-if [ "$READY" -ne 1 ]; then
-  echo "ERROR: Recreated container $CONTAINER_NAME did not pass /health readiness within ${READY_TIMEOUT_SECONDS}s." >&2
-  exit 1
-fi
+echo "Waiting for live container $CONTAINER_NAME readiness (/health, timeout ${READY_TIMEOUT_SECONDS}s)..."
+wait_for_container_ready "$NEW_CONTAINER_ID" "Recreated container $CONTAINER_NAME"
 
 MIGRATION_SUCCEEDED=1
 echo "Migration succeeded."
