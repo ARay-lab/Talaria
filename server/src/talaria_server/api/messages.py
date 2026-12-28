@@ -18,8 +18,6 @@ async def list_messages(
     after_id: int | None = Query(default=None, ge=1),
     limit: int = Query(default=300, ge=1, le=1000),
 ):
-    if after_id is None:
-        await request.app.state.services.sync_hermes_session()
     repo = request.app.state.repo
     cursor = await repo.latest_event_id()
     messages = await repo.list_messages(after_id=after_id, limit=limit)
@@ -118,12 +116,6 @@ async def stop_message(request: Request, turn_id: int | None = None):
     if turn_id is None:
         return {"stopped": stopped}
     return {"stopped": stopped, "turn": await chat.status(turn_id)}
-
-
-@router.post("/api/v1/sync/hermes", dependencies=[Depends(require_auth)])
-async def sync_hermes(request: Request):
-    imported = await request.app.state.services.sync_hermes_session()
-    return {"imported": imported}
 
 
 @router.get("/api/v1/commands", dependencies=[Depends(require_auth)])

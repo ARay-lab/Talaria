@@ -200,58 +200,6 @@ class HermesClient:
         items = data.get("commands") if isinstance(data, dict) else data
         return [c for c in (items or []) if isinstance(c, dict)]
 
-    async def list_sessions(
-        self, limit: int = 50, *, raise_on_error: bool = False
-    ) -> list[dict[str, Any]]:
-        try:
-            response = await self._client.get(
-                "/api/sessions", params={"limit": limit}, timeout=4.0
-            )
-        except httpx.HTTPError:
-            if raise_on_error:
-                raise
-            return []
-        if response.status_code != 200:
-            if raise_on_error:
-                raise HermesError(f"Hermes /api/sessions returned {response.status_code}")
-            return []
-        try:
-            data = response.json()
-        except ValueError:
-            if raise_on_error:
-                raise
-            return []
-        items = data.get("sessions") if isinstance(data, dict) else data
-        return [s for s in (items or []) if isinstance(s, dict)]
-
-    async def get_session_messages(
-        self, session_id: str, *, raise_on_error: bool = False
-    ) -> list[dict[str, Any]]:
-        if not session_id:
-            return []
-        try:
-            response = await self._client.get(
-                f"/api/sessions/{session_id}/messages", timeout=5.0
-            )
-        except httpx.HTTPError:
-            if raise_on_error:
-                raise
-            return []
-        if response.status_code != 200:
-            if raise_on_error:
-                raise HermesError(
-                    f"Hermes /api/sessions/{session_id}/messages returned {response.status_code}"
-                )
-            return []
-        try:
-            data = response.json()
-        except ValueError:
-            if raise_on_error:
-                raise
-            return []
-        items = data.get("messages") if isinstance(data, dict) else data
-        return [m for m in (items or []) if isinstance(m, dict)]
-
     async def health(self) -> dict[str, Any]:
         try:
             response = await self._client.get("/health", timeout=5.0)

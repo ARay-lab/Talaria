@@ -38,12 +38,6 @@ class Database:
             columns = {row["name"] for row in await cur.fetchall()}
         if "context_consumed_at" not in columns:
             await conn.execute("ALTER TABLE messages ADD COLUMN context_consumed_at TEXT")
-        async with conn.execute("PRAGMA table_info(hermes_sync_state)") as cur:
-            sync_cols = {row["name"] for row in await cur.fetchall()}
-        if "version" not in sync_cols:
-            await conn.execute(
-                "ALTER TABLE hermes_sync_state ADD COLUMN version INTEGER NOT NULL DEFAULT 0"
-            )
         await conn.commit()
 
     async def close(self) -> None:
