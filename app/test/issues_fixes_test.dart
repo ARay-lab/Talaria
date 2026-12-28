@@ -6,6 +6,8 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:talaria/app.dart';
@@ -1885,6 +1887,45 @@ void main() {
     tester.binding.handleMetricsChanged();
     await tester.pump();
     expect(fieldWidget.focusNode?.hasFocus, isFalse);
+  });
+
+  test('#53: TalariaApi.uploadAttachment preserves explicit mimeType with charset and omits guessed charset when unset',
+      () async {
+    final bodies = <String>[];
+    final mockClient = MockClient((request) async {
+      bodies.add(utf8.decode(request.bodyBytes, allowMalformed: true));
+      return http.Response(
+        jsonEncode({
+          'id': 'att-1',
+          'filename': 'bill.csv',
+          'mime_type': 'text/csv; charset=gb18030',
+          'size': 6,
+          'kind': 'file',
+          'url': '/api/v1/attachments/att-1',
+          'created_at': '2026-12-28T07:20:00Z',
+        }),
+        201,
+        headers: {'content-type': 'application/json'},
+      );
+    });
+
+    final api = TalariaApi(
+      const AppConfig(serverUrl: 'http://fake.test', token: 'tok'),
+      client: mockClient,
+    );
+    await api.uploadAttachment(
+      filename: 'bill.csv',
+      bytes: const [0xc2, 0xbd, 0x2c, 0x32, 0x30, 0x30],
+      mimeType: 'text/csv; charset=gb18030',
+    );
+    await api.uploadAttachment(
+      filename: 'bill.csv',
+      bytes: const [0xc2, 0xbd, 0x2c, 0x32, 0x30, 0x30],
+    );
+
+    expect(bodies[0].toLowerCase(), contains('content-type: text/csv; charset=gb18030'));
+    expect(bodies[1].toLowerCase(), contains('content-type: text/csv\r\n'));
+    expect(bodies[1].toLowerCase(), isNot(contains('charset=')));
   });
 }
 

@@ -116,6 +116,17 @@ def _extract_charset(mime_type: str | None) -> str | None:
     return None
 
 
+def _decode_strict(chunk: bytes, encoding: str, *, final: bool) -> str | None:
+    try:
+        decoder = codecs.getincrementaldecoder(encoding)("strict")
+    except LookupError:
+        return None
+    try:
+        return decoder.decode(chunk, final=final)
+    except UnicodeDecodeError:
+        return None
+
+
 def _decode_text_preview(
     raw: bytes,
     *,
@@ -127,22 +138,25 @@ def _decode_text_preview(
         return ""
     if b"\x00" in chunk or chunk.startswith(_BINARY_MAGIC_PREFIXES):
         return None
-    encodings: list[str] = []
+    final = not truncated
+
+    # Explicit charset parameter in MIME type (e.g. text/csv; charset=gb18030 or charset=utf-8).
     if preferred_charset:
-        encodings.append(preferred_charset)
-    for fallback in ("utf-8-sig", "gb18030"):
-        if fallback not in encodings:
-            encodings.append(fallback)
-    for encoding in encodings:
-        try:
-            decoder = codecs.getincrementaldecoder(encoding)("strict")
-        except LookupError:
-            continue
-        try:
-            return decoder.decode(chunk, final=not truncated)
-        except UnicodeDecodeError:
-            continue
-    return None
+        return _decode_strict(chunk, preferred_charset, final=final)
+
+    # UTF-8 BOM is an explicit, unambiguous encoding signal.
+    if chunk.startswith(b"\xef\xbb\xbf"):
+        return _decode_strict(chunk, "utf-8-sig", final=final)
+
+    # Without an encoding signal, decode strictly under both UTF-8 and GB18030.
+    # Only inline when unambiguous (single valid decoding, or identical text such as ASCII).
+    # When both succeed with different text (e.g. GB18030 "陆,200" vs UTF-8 "½,200"),
+    # return None so Hermes receives the file metadata + path and inspects the raw file.
+    utf8_text = _decode_strict(chunk, "utf-8-sig", final=final)
+    gb_text = _decode_strict(chunk, "gb18030", final=final)
+    if utf8_text is not None and gb_text is not None:
+        return utf8_text if utf8_text == gb_text else None
+    return utf8_text if utf8_text is not None else gb_text
 
 
 def _extract_error(body: bytes, status: int) -> str:

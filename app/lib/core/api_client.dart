@@ -27,6 +27,22 @@ String _detail(http.Response response) {
       : 'HTTP ${response.statusCode}: ${response.body}';
 }
 
+MediaType _resolveUploadMediaType(String filename, String? mimeType) {
+  final raw = mimeType?.trim();
+  if (raw != null && raw.isNotEmpty) {
+    try {
+      final parsed = MediaType.parse(raw);
+      if (parsed.mimeType.toLowerCase() != 'application/octet-stream' ||
+          parsed.parameters.isNotEmpty) {
+        return parsed;
+      }
+    } on FormatException {
+      // Fall back to filename-based inference below.
+    }
+  }
+  return _mediaTypeFor(filename) ?? MediaType('application', 'octet-stream');
+}
+
 MediaType? _mediaTypeFor(String filename) {
   final lower = filename.toLowerCase();
   if (lower.endsWith('.png')) return MediaType('image', 'png');
@@ -337,7 +353,7 @@ class TalariaApi {
       'file',
       Uint8List.fromList(bytes),
       filename: filename,
-      contentType: _mediaTypeFor(filename),
+      contentType: _resolveUploadMediaType(filename, mimeType),
     ));
     final streamed = await _client.send(request);
     final response = await http.Response.fromStream(streamed);

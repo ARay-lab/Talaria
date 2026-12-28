@@ -113,16 +113,25 @@ uvicorn talaria_server.main:app --app-dir server/src --host 0.0.0.0 --port 8765
 
 #### 方式 B：使用 Docker 运行
 
+请将宿主机上 **Hermes 运行用户可读** 的目录挂载到容器 `/data`，并通过 `TALARIA_HOST_ATTACHMENTS_DIR` 传入对应的宿主机附件目录，确保宿主机直装的 Hermes 能够直接读取 `.xlsx`、`.pdf` 及超过内联上限的长文本附件：
+
 ```bash
 docker build -t talaria-server ./server
+
+TALARIA_DATA_DIR="${HOME}/talaria-data"
+mkdir -p "${TALARIA_DATA_DIR}/attachments"
+
 docker run -d --name talaria-server \
   -p 8765:8765 \
-  -v talaria-data:/data \
+  -v "${TALARIA_DATA_DIR}:/data" \
   -e TALARIA_TOKEN="replace-with-a-long-random-token" \
+  -e TALARIA_HOST_ATTACHMENTS_DIR="${TALARIA_DATA_DIR}/attachments" \
   -e HERMES_BASE_URL="http://host.docker.internal:8642" \
   -e HERMES_API_KEY="replace-with-Hermes-API_SERVER_KEY" \
   talaria-server
 ```
+
+> **注意**：请确保宿主机上运行 Hermes 的用户对 `${TALARIA_DATA_DIR}` 及其 `attachments` 子目录拥有读取权限（如容器默认以 root 写入且 umask 较严，可按需追加 `--user "$(id -u):$(id -g)"`）。若宿主机运行 Hermes，请勿使用未映射宿主机路径的 Docker 命名卷，否则 Hermes 无法打开容器内的 `/data/attachments/...`。
 
 更多接口说明、systemd 部署及可选指令桥接配置，见 [`server/README.md`](./server/README.md)。
 

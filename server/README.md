@@ -55,10 +55,15 @@ in the history response and retain legacy chat support on older servers.
 
 Images (PNG, JPEG, WebP or GIF) are passed as inline `input_image` parts. Common text files
 (UTF-8 or GB18030, e.g. `.txt`, `.md`, `.csv`, `.json`, `.yaml`, `.log`) inline up to 64 KiB
-with their path; all other formats (such as `.xlsx`, `.pdf`, or larger files) are passed to
-Hermes as file metadata + accessible path (configurable via `TALARIA_HOST_ATTACHMENTS_DIR`) so
-Hermes decides whether it can read them. Default upload and per-turn limit is 5 MB (`TALARIA_MAX_ATTACHMENT_BYTES`).
-The selected model must support vision for images.
+with their path when their encoding is unambiguous (explicit `charset`, UTF-8 BOM, or unique
+strict decode); ambiguous text files and all other formats (such as `.xlsx`, `.pdf`, or larger
+files) are passed to Hermes as file metadata + accessible path (configurable via
+`TALARIA_HOST_ATTACHMENTS_DIR`) so Hermes decides how to read them. When running Talaria Server
+in Docker alongside a host-installed Hermes, bind-mount a host directory readable by the Hermes
+user to `/data` and set `TALARIA_HOST_ATTACHMENTS_DIR` to that host attachments directory so
+Hermes receives a host-readable path rather than `/data/attachments/...`. Default upload and
+per-turn limit is 5 MB (`TALARIA_MAX_ATTACHMENT_BYTES`). The selected model must support vision
+for images.
 
 ### Slash commands
 

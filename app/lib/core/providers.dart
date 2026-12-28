@@ -885,10 +885,14 @@ class ChatController extends Notifier<ChatState> {
     }
   }
 
-  Future<AttachmentInfo> uploadAttachment(String filename, List<int> bytes) async {
+  Future<AttachmentInfo> uploadAttachment(
+    String filename,
+    List<int> bytes, {
+    String? mimeType,
+  }) async {
     final api = _api();
     if (api == null) throw TalariaApiException('请先配置服务器');
-    return api.uploadAttachment(filename: filename, bytes: bytes);
+    return api.uploadAttachment(filename: filename, bytes: bytes, mimeType: mimeType);
   }
 }
 

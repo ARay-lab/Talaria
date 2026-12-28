@@ -110,16 +110,25 @@ uvicorn talaria_server.main:app --app-dir server/src --host 0.0.0.0 --port 8765
 
 #### Option B: Run with Docker
 
+Mount a host directory that is readable by the user running Hermes on the host, and pass its host-side attachments directory via `TALARIA_HOST_ATTACHMENTS_DIR` so host-installed Hermes can directly open binary attachments (`.xlsx`, `.pdf`, etc.) and long text files:
+
 ```bash
 docker build -t talaria-server ./server
+
+TALARIA_DATA_DIR="${HOME}/talaria-data"
+mkdir -p "${TALARIA_DATA_DIR}/attachments"
+
 docker run -d --name talaria-server \
   -p 8765:8765 \
-  -v talaria-data:/data \
+  -v "${TALARIA_DATA_DIR}:/data" \
   -e TALARIA_TOKEN="replace-with-a-long-random-token" \
+  -e TALARIA_HOST_ATTACHMENTS_DIR="${TALARIA_DATA_DIR}/attachments" \
   -e HERMES_BASE_URL="http://host.docker.internal:8642" \
   -e HERMES_API_KEY="replace-with-Hermes-API_SERVER_KEY" \
   talaria-server
 ```
+
+> **Note:** Ensure `${TALARIA_DATA_DIR}` and `${TALARIA_DATA_DIR}/attachments` are readable by the host user running Hermes (pass `--user "$(id -u):$(id -g)"` if your Docker daemon writes root-owned files with a restrictive umask). Avoid an unmapped Docker named volume when Hermes runs on the host, otherwise Hermes cannot open `/data/attachments/...`.
 
 See [`server/README.md`](./server/README.md) for API details, systemd setup, and optional slash-command bridge configuration.
 
