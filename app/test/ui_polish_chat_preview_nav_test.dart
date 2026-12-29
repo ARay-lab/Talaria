@@ -462,8 +462,8 @@ void main() {
     await tester.tap(find.byType(Image));
     await tester.pumpAndSettle();
 
-    // Fullscreen InteractiveViewer without ClipRRect.
-    final viewerFinder = find.byType(InteractiveViewer);
+    // Initial image insets must not shrink the gesture surface.
+    final viewerFinder = find.byKey(const ValueKey('image-preview-canvas'));
     expect(tester.getSize(viewerFinder), const Size(390, 844));
     expect(find.ancestor(of: viewerFinder, matching: find.byType(ClipRRect)), findsNothing);
 
@@ -520,14 +520,15 @@ void main() {
     expect(saveOpacity(), 1.0);
 
     // Double-tap zooms to 2.5x, second double-tap resets to 1.0x.
-    final transform = tester.widget<InteractiveViewer>(viewerFinder).transformationController!;
-    expect(transform.value.getMaxScaleOnAxis(), closeTo(1.0, 0.01));
+    final image = find.descendant(of: viewerFinder, matching: find.byType(Image));
+    final initial = tester.getRect(image);
+    expect(initial.width, lessThan(390));
 
     await tester.tapAt(const Offset(195, 422));
     await tester.pump(const Duration(milliseconds: 50));
     await tester.tapAt(const Offset(195, 422));
     await tester.pumpAndSettle();
-    expect(transform.value.getMaxScaleOnAxis(), closeTo(2.5, 0.05));
+    expect(tester.getRect(image).width, closeTo(initial.width * 2.5, 0.05));
 
     // Downward drag while zoomed must NOT close the preview.
     await tester.dragFrom(const Offset(195, 422), const Offset(0, 200));
@@ -539,7 +540,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 50));
     await tester.tapAt(const Offset(195, 422));
     await tester.pumpAndSettle();
-    expect(transform.value.getMaxScaleOnAxis(), closeTo(1.0, 0.05));
+    expect(tester.getRect(image), initial);
 
     // A rejected upward swipe must release the pointer for the next gesture.
     await tester.dragFrom(const Offset(195, 422), const Offset(0, -150));

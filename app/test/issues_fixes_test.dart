@@ -503,17 +503,17 @@ void main() {
     expect(imgRect.bottom, lessThanOrEqualTo(textRect.top + 1));
     expect(imgRect.width, closeTo(imgRect.height, 1.0));
 
-    // Open preview: no AppBar, no filename header, not fullscreen, swipe down closes.
+    // Open preview: no AppBar, no filename header, fullscreen canvas, swipe down closes.
     await tester.tap(imageFinder);
     await tester.pumpAndSettle();
     expect(find.byType(AppBar), findsNothing);
     expect(find.text('photo.png'), findsNothing);
-    expect(find.byType(InteractiveViewer), findsOneWidget);
+    expect(find.byKey(const ValueKey('image-preview-canvas')), findsOneWidget);
 
     // Swipe downward to dismiss preview.
     await tester.dragFrom(const Offset(400, 300), const Offset(0, 180));
     await tester.pumpAndSettle();
-    expect(find.byType(InteractiveViewer), findsNothing);
+    expect(find.byKey(const ValueKey('image-preview-canvas')), findsNothing);
   });
 
   testWidgets('#36: notification opens chat message without modal sheet and feed notification switches to Feed',
@@ -719,24 +719,23 @@ void main() {
     expect(resized.width, 560);
     expect(resized.height, isNull);
 
-    // P2-1: Zooming preview detaches outer vertical dismiss drag so InteractiveViewer can pan vertically.
+    // Zoom using the same double tap as on device, then pan the enlarged image.
     await tester.tap(find.byType(Image));
     await tester.pumpAndSettle();
-    final viewer = tester.widget<InteractiveViewer>(find.byType(InteractiveViewer));
-    final transform = viewer.transformationController!;
-    transform.value = Matrix4.diagonal3Values(2.0, 2.0, 1.0);
-    await tester.pump();
-
-    // Outer RawGestureDetector detaches downward dismiss drag when zoomed.
-    final outerDetector = tester.widget<RawGestureDetector>(
-      find.ancestor(of: find.byType(InteractiveViewer), matching: find.byType(RawGestureDetector)).first,
-    );
-    expect(outerDetector.gestures.length, 2); // Only Tap + DoubleTap remain.
+    final canvas = find.byKey(const ValueKey('image-preview-canvas'));
+    final image = find.descendant(of: canvas, matching: find.byType(Image));
+    await tester.tap(canvas);
+    await tester.pump(const Duration(milliseconds: 60));
+    await tester.tap(canvas);
+    await tester.pumpAndSettle();
+    final zoomed = tester.getRect(image);
+    expect(zoomed.height, greaterThan(tester.getSize(canvas).height));
 
     // Dragging vertically while zoomed must NOT dismiss the preview.
     await tester.dragFrom(const Offset(400, 300), const Offset(0, 180));
     await tester.pumpAndSettle();
-    expect(find.byType(InteractiveViewer), findsOneWidget);
+    expect(canvas, findsOneWidget);
+    expect(tester.getRect(image).top, greaterThan(zoomed.top));
   });
 
   test('Review P2-2, P3-6 & P3-7: queued cancel race, offline refresh reconciliation, and reset cleanup', () async {
