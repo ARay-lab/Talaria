@@ -100,6 +100,10 @@ class MainActivity : FlutterActivity() {
                     "isNotificationPermissionGranted" -> result.success(isNotificationPermissionGranted())
                     "requestBatteryOptimization" -> result.success(requestIgnoreBatteryOptimizations())
                     "isBatteryOptimizationIgnored" -> result.success(isBatteryOptimizationIgnored())
+                    "openConnectionNotificationSettings" -> {
+                        openConnectionNotificationSettings()
+                        result.success(true)
+                    }
                     "getPendingShare" -> result.success(ShareInbox.pending(this))
                     "consumePendingShare" -> {
                         ShareInbox.consume(this)
@@ -175,6 +179,22 @@ class MainActivity : FlutterActivity() {
             startActivity(intent)
         } catch (_: Exception) {
         }
+    }
+
+    private fun openConnectionNotificationSettings() {
+        NotificationHelper.ensureChannels(this)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            try {
+                val intent = Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS).apply {
+                    putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+                    putExtra(Settings.EXTRA_CHANNEL_ID, BackgroundPolicy.CHANNEL_CONNECTION)
+                }
+                startActivity(intent)
+                return
+            } catch (_: Exception) {
+            }
+        }
+        openNotificationSettings()
     }
 
     private fun requestNotificationPermission(result: MethodChannel.Result) {

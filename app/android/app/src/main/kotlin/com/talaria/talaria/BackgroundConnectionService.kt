@@ -91,6 +91,7 @@ class BackgroundConnectionService : Service() {
         super.onCreate()
         isRunning = true
         NotificationHelper.ensureChannels(this)
+        NotificationHelper.resetConnectionStatus()
         store = BackgroundStore(this)
         lastEventId = maxOf(store.latestEventId(), ServicePrefs.lastEventId(this))
         client = OkHttpClient.Builder()
@@ -170,21 +171,22 @@ class BackgroundConnectionService : Service() {
         }
     }
 
+    private fun connectionStatusText(): String = when {
+        connected -> "后台静默运行中"
+        reconnectPending -> "正在重新连接…"
+        else -> "正在连接…"
+    }
+
     /**
      * Android requires a startForeground() call for every startForegroundService()
      * request, including when the service is already running. Call this at the top
      * of every non-stop onStartCommand.
      */
     private fun startForegroundConnection() {
-        val status = when {
-            connected -> "已连接 · 实时接收主动提醒"
-            reconnectPending -> "连接断开，等待重连…"
-            else -> "正在连接…"
-        }
         try {
             startForeground(
                 NotificationHelper.CONNECTION_NOTIFICATION_ID,
-                NotificationHelper.connectionNotification(this, status),
+                NotificationHelper.connectionNotification(this, connectionStatusText()),
             )
         } catch (e: Exception) {
             Log.e(TAG, "startForeground failed: ${e.message}")
@@ -388,7 +390,7 @@ class BackgroundConnectionService : Service() {
                 attempt = 0
                 reconnectPending = false
                 lastInboundElapsedMs = SystemClock.elapsedRealtime()
-                NotificationHelper.updateConnection(this@BackgroundConnectionService, "已连接 · 实时接收主动提醒")
+                NotificationHelper.updateConnection(this@BackgroundConnectionService, connectionStatusText())
                 handler.removeCallbacks(heartbeatRunnable)
                 handler.postDelayed(heartbeatRunnable, HEARTBEAT_INTERVAL_MS)
                 scheduleKeepaliveAlarm()
@@ -449,7 +451,7 @@ class BackgroundConnectionService : Service() {
         val delaySeconds = BackgroundPolicy.backoffSeconds(attempt)
         attempt = (attempt + 1).coerceAtMost(10)
         reconnectPending = true
-        NotificationHelper.updateConnection(this, "连接断开，${delaySeconds}s 后重连…")
+        NotificationHelper.updateConnection(this, connectionStatusText())
         handler.removeCallbacks(reconnectRunnable)
         handler.postDelayed(reconnectRunnable, delaySeconds * 1000L)
     }

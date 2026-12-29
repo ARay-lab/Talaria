@@ -21,9 +21,14 @@ object BackgroundPolicy {
     const val CHANNEL_URGENT = "urgent_alerts"
     const val CHANNEL_PROACTIVE = "proactive_chat"
     const val CHANNEL_FEED = "feed_updates"
-    const val CHANNEL_CONNECTION = "connection_service"
+    // New ID avoids the immutable IMPORTANCE_LOW of the legacy "connection_service" channel.
+    const val CHANNEL_CONNECTION = "background_keepalive_v2"
+    const val LEGACY_CHANNEL_CONNECTION = "connection_service"
 
     private val backoff = longArrayOf(1, 2, 4, 8, 16, 30)
+
+    fun shouldUpdateConnectionNotification(previousStatus: String?, nextStatus: String): Boolean =
+        previousStatus != nextStatus
 
     fun backoffSeconds(attempt: Int): Long = backoff[attempt.coerceIn(0, backoff.size - 1)]
 

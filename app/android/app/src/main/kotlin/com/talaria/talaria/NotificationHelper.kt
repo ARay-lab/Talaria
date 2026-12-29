@@ -97,14 +97,24 @@ object NotificationHelper {
         }
         val connection = NotificationChannel(
             BackgroundPolicy.CHANNEL_CONNECTION,
-            "后台保活连接",
-            NotificationManager.IMPORTANCE_LOW,
+            "后台保活连接（静默）",
+            NotificationManager.IMPORTANCE_MIN,
         ).apply {
-            description = "保持与自托管 Talaria Server 的 WSS 长连接"
+            description = "保持与自托管 Talaria Server 的 WSS 长连接；静默运行，不影响重要提醒与助手主动消息"
             setShowBadge(false)
             setSound(null, null)
+            enableVibration(false)
+            enableLights(false)
+            lockscreenVisibility = Notification.VISIBILITY_SECRET
         }
         manager.createNotificationChannels(listOf(urgent, proactive, feed, connection))
+        // Importance cannot be lowered on an existing channel, so drop the old one.
+        try {
+            if (manager.getNotificationChannel(BackgroundPolicy.LEGACY_CHANNEL_CONNECTION) != null) {
+                manager.deleteNotificationChannel(BackgroundPolicy.LEGACY_CHANNEL_CONNECTION)
+            }
+        } catch (_: Exception) {
+        }
     }
 
     private fun launchIntent(context: Context, code: Int = 0, target: Long = 0, feed: Boolean = false): PendingIntent? {
@@ -118,25 +128,40 @@ object NotificationHelper {
         return PendingIntent.getActivity(context, code, intent, flags)
     }
 
+    @Volatile
+    private var lastConnectionStatus: String? = null
+
+    fun resetConnectionStatus() {
+        lastConnectionStatus = null
+    }
+
     fun connectionNotification(context: Context, statusText: String): Notification {
         val builder = NotificationCompat.Builder(context, BackgroundPolicy.CHANNEL_CONNECTION)
             .setSmallIcon(R.drawable.ic_notification_talaria)
             .setColor(BRAND_COLOR)
             .setContentTitle("Talaria")
             .setContentText(statusText)
-            .setSubText("后台连接")
             .setOngoing(true)
             .setSilent(true)
+            .setOnlyAlertOnce(true)
             .setShowWhen(false)
+            .setDefaults(0)
             .setVisibility(NotificationCompat.VISIBILITY_SECRET)
-            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setPriority(NotificationCompat.PRIORITY_MIN)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            builder.setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_DEFERRED)
+        }
         launchIntent(context)?.let { builder.setContentIntent(it) }
         return builder.build()
     }
 
     fun updateConnection(context: Context, statusText: String) {
+        if (!BackgroundPolicy.shouldUpdateConnectionNotification(lastConnectionStatus, statusText)) {
+            return
+        }
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
+        lastConnectionStatus = statusText
         manager.notify(CONNECTION_NOTIFICATION_ID, connectionNotification(context, statusText))
     }
 

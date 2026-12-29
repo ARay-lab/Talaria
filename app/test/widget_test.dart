@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -40,6 +41,18 @@ void main() {
   testWidgets('unconfigured app opens Chat with drawer navigation and independent Muse settings', (tester) async {
     SharedPreferences.setMockInitialValues({});
     final prefs = await SharedPreferences.getInstance();
+    var openedKeepaliveSettings = false;
+    const nativeChannel = MethodChannel('talaria.native');
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(nativeChannel, (call) async {
+      if (call.method == 'openConnectionNotificationSettings') {
+        openedKeepaliveSettings = true;
+        return true;
+      }
+      return null;
+    });
+    addTearDown(
+      () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(nativeChannel, null),
+    );
 
     await tester.pumpWidget(
       ProviderScope(
@@ -93,8 +106,14 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('通知权限'), findsOneWidget);
     expect(find.text('电池白名单'), findsOneWidget);
+    expect(find.text('后台保活通知'), findsOneWidget);
+    expect(find.textContaining('不会影响重要提醒与助手主动消息通知'), findsOneWidget);
     expect(find.text('开启保活'), findsNothing);
     expect(find.text('停止服务'), findsNothing);
+    await tester.ensureVisible(find.text('后台保活通知'));
+    await tester.tap(find.text('后台保活通知'));
+    await tester.pumpAndSettle();
+    expect(openedKeepaliveSettings, isTrue);
     await tester.tap(find.byTooltip('返回'));
     await tester.pumpAndSettle();
 

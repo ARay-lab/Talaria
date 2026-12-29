@@ -770,6 +770,15 @@ class _NotificationSettingsPageState extends ConsumerState<NotificationSettingsP
     }
   }
 
+  Future<void> _openConnectionNotificationSettings() async {
+    final ok = await NativeBridge.openConnectionNotificationSettings();
+    if (!ok && mounted) {
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        const SnackBar(content: Text('请在系统设置中打开 Talaria 的「后台保活连接」通知类别')),
+      );
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final p = context.talaria;
@@ -814,9 +823,19 @@ class _NotificationSettingsPageState extends ConsumerState<NotificationSettingsP
                 granted: _batteryIgnored,
                 onTap: _requestBattery,
               ),
+              Divider(height: 20, color: p.hairline),
+              _PermissionRow(
+                icon: Icons.notifications_paused_outlined,
+                title: '后台保活通知',
+                subtitle: '仅静默维持长连接；点按可在系统设置单独关闭此通知显示',
+                granted: null,
+                onTap: _openConnectionNotificationSettings,
+              ),
               const SizedBox(height: 12),
               Text(
-                '后台连接已在配置服务器后自动静默运行，无需手动开关。',
+                '后台连接已在配置服务器后自动以最低优先级静默运行，无需手动开关。'
+                'Android 要求保活服务保留前台服务通知；关闭「后台保活连接」单项渠道只会隐藏该静默条目，'
+                '不会影响重要提醒与助手主动消息通知。',
                 style: textTheme.labelSmall?.copyWith(color: p.textSubtle, height: 1.45),
               ),
             ],

@@ -147,6 +147,16 @@ class NativeBridge {
     }
   }
 
+  static Future<bool> openConnectionNotificationSettings() async {
+    try {
+      return await _channel.invokeMethod<bool>('openConnectionNotificationSettings') ?? false;
+    } on MissingPluginException {
+      return false;
+    } on PlatformException {
+      return false;
+    }
+  }
+
   static Future<void> setNotificationMode(String? value) async {
     try {
       await _channel.invokeMethod<void>('notificationMode', switch (value) {
