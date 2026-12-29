@@ -22,6 +22,7 @@ async def send_message_tool(
     text: str,
     notify_level: str = "normal",
     openui_dsl: str | None = None,
+    wakeup_id: str | None = None,
 ) -> dict[str, Any]:
     if not isinstance(text, str) or not text.strip():
         raise ValueError("text must not be blank")
@@ -30,6 +31,7 @@ async def send_message_tool(
         text,
         notify_level=level,
         openui_dsl=openui_dsl,
+        wakeup_id=wakeup_id,
     )
     return {**message, "event_id": event.event_id}
 

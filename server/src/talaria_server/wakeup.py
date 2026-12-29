@@ -10,6 +10,8 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 from zoneinfo import ZoneInfo
 
+from .db.repository import WakeupQuota
+
 logger = logging.getLogger("talaria.wakeup")
 
 CONFIG_KEY = "wakeup"
@@ -145,7 +147,9 @@ def in_quiet_hours(local: datetime, quiet_start: str, quiet_end: str) -> bool:
     return current >= start or current < end
 
 
-def build_wakeup_prompt(local: datetime, custom_prompt: str = "") -> str:
+def build_wakeup_prompt(
+    local: datetime, custom_prompt: str = "", *, wakeup_id: str | None = None
+) -> str:
     weekday = f"周{_WEEKDAYS[local.weekday()]}"
     header = f"[自主查看窗口 · {local.strftime('%Y-%m-%d %H:%M')} {weekday}]"
     prompt = (
@@ -155,6 +159,11 @@ def build_wakeup_prompt(local: datetime, custom_prompt: str = "") -> str:
         "如果暂时没什么特别想说的，不调用工具直接结束就好，不必勉强。\n\n"
         "聊什么和怎么说由你按平时的风格自行判断，自然即可，不需要提及这次触发本身。"
     )
+    if wakeup_id:
+        prompt += (
+            f"\n\n本次调用 talaria_send_message 必须传入 wakeup_id={wakeup_id}，"
+            "请只发一条，不要在消息正文中包含该标识，发送被拒绝时不要重试。"
+        )
     extra = custom_prompt.strip() if isinstance(custom_prompt, str) else ""
     if extra:
         prompt += f"\n\n补充指引：\n{extra}"
@@ -181,6 +190,11 @@ class WakeupService:
         self.rng: Callable[[], float] = rng or random.random
         self._hermes = hermes
         self._lock = asyncio.Lock()
+        # MCP callbacks run in separate tasks while check_and_wake holds _lock.
+        self._send_lock = asyncio.Lock()
+        self._active_id: str | None = None
+        self._sent_ids: list[int] = []
+        self._forced = False
         self._scheduler_task: asyncio.Task | None = None
         self._reschedule_event = asyncio.Event()
 
@@ -307,6 +321,33 @@ class WakeupService:
             keep=LOG_RETENTION,
         )
 
+    async def add_message(
+        self, wakeup_id: str, segment_id: int, text: str, openui_dsl: str | None
+    ) -> dict[str, Any]:
+        async with self._send_lock:
+            if not wakeup_id or wakeup_id != self._active_id:
+                raise ValueError("无效或已过期的 wakeup_id")
+            config = await self.load_config()
+            now = self._now()
+            local = now.astimezone(ZoneInfo(config["timezone"]))
+            day = local.date().isoformat()
+            if not config["enabled"]:
+                raise ValueError("随机唤醒已关闭")
+            limit = config["max_messages_per_day"]
+            if self._forced:
+                if self._sent_ids:
+                    raise ValueError("强制试唤醒最多发送一条消息")
+                state = await self._effective_state(day)
+                limit = max(limit, state["daily_sent"] + 1)
+            elif in_quiet_hours(local, config["quiet_start"], config["quiet_end"]):
+                raise ValueError("当前处于静默时段")
+            message = await self.repo.add_message(
+                segment_id, "assistant", text, openui_dsl=openui_dsl,
+                source_type="proactive", wakeup_quota=WakeupQuota(day, _iso(now), limit),
+            )
+            self._sent_ids.append(message["id"])
+            return message
+
     async def check_and_wake(
         self,
         *,
@@ -415,10 +456,12 @@ class WakeupService:
         state["last_wakeup_at"] = _iso(now)
         await self.repo.save_wakeup_state(state)
 
-        baseline_id = await self.repo.latest_proactive_message_id()
-        prompt = build_wakeup_prompt(local, config.get("custom_prompt", ""))
         conversation = f"talaria-wakeup-{today}-{uuid.uuid4().hex}"
+        prompt = build_wakeup_prompt(local, config.get("custom_prompt", ""), wakeup_id=conversation)
         session_key = f"{self.settings.hermes_session_key}:wakeup"
+        self._active_id = conversation
+        self._sent_ids = []
+        self._forced = force
         error: str | None = None
         try:
             timeout = max(0.001, float(self.settings.hermes_timeout_seconds))
@@ -433,42 +476,26 @@ class WakeupService:
         except Exception as exc:  # noqa: BLE001 - a failed wake must not break the loop
             error = str(exc) or type(exc).__name__
             logger.warning("wakeup call failed: %s", error)
+        finally:
+            self._active_id = None
+            # Drain any insert that started before the stream ended.
+            async with self._send_lock:
+                sent_ids = list(self._sent_ids)
 
-        end_now = self._now()
-        state["updated_at"] = _iso(end_now)
+        details = {**details_base, "conversation": conversation, "sent_message_ids": sent_ids}
         if error is not None:
-            await self.repo.save_wakeup_state(state)
-            details = {**details_base, "error": error, "conversation": conversation}
-            return await self._write_log(
-                _iso(now),
-                triggered=True,
-                outcome="woken_error",
-                reason=error,
-                details=details,
-            )
-
-        sent_id = await self.repo.latest_proactive_message_id_after(baseline_id)
-        if sent_id is not None:
-            state["daily_sent"] = int(state.get("daily_sent") or 0) + 1
-            state["last_sent_at"] = _iso(end_now)
-            await self.repo.save_wakeup_state(state)
-            details = {**details_base, "conversation": conversation}
-            return await self._write_log(
-                _iso(now),
-                triggered=True,
-                outcome="woken_sent",
-                reason="已主动发送消息",
-                sent_message_id=sent_id,
-                details=details,
-            )
-
-        await self.repo.save_wakeup_state(state)
-        details = {**details_base, "conversation": conversation}
+            details["error"] = error
+            outcome, reason = "woken_error", error
+        elif sent_ids:
+            outcome, reason = "woken_sent", "已主动发送消息"
+        else:
+            outcome, reason = "woken_silent", "未发送消息，保持静默"
         return await self._write_log(
             _iso(now),
             triggered=True,
-            outcome="woken_silent",
-            reason="未发送消息，保持静默",
+            outcome=outcome,
+            reason=reason,
+            sent_message_id=sent_ids[-1] if sent_ids else None,
             details=details,
         )
 

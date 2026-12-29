@@ -357,15 +357,18 @@ class Services:
         *,
         notify_level: str = "normal",
         openui_dsl: str | None = None,
+        wakeup_id: str | None = None,
     ) -> tuple[dict[str, Any], Event]:
         segment = await self.repo.get_or_create_active_segment()
-        message = await self.repo.add_message(
-            segment["id"],
-            "assistant",
-            text,
-            openui_dsl=openui_dsl,
-            source_type="proactive",
-        )
+        if wakeup_id is not None:
+            message = await self.wakeup.add_message(
+                wakeup_id, segment["id"], text, openui_dsl
+            )
+        else:
+            message = await self.repo.add_message(
+                segment["id"], "assistant", text,
+                openui_dsl=openui_dsl, source_type="proactive",
+            )
         notify = {
             "level": notify_level,
             "title": self.settings.assistant_name,

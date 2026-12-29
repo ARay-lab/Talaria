@@ -28,6 +28,13 @@ _MESSAGE_SELECT = """
 """
 
 
+@dataclass(frozen=True)
+class WakeupQuota:
+    day: str
+    sent_at: str
+    limit: int
+
+
 def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
 
@@ -221,9 +228,21 @@ class Repository:
         attachments: list[dict[str, Any]] | None = None,
         interaction: dict[str, Any] | None = None,
         source_type: str = "user",
+        wakeup_quota: WakeupQuota | None = None,
     ) -> dict[str, Any]:
         now = utc_now()
         async with self.db.transaction() as conn:
+            if wakeup_quota is not None:
+                # Charge only committed messages, even if Hermes later fails.
+                charge = await conn.execute(
+                    "UPDATE wakeup_state SET daily_sent = daily_sent + 1, "
+                    "last_sent_at = ?, updated_at = ? "
+                    "WHERE id = 1 AND day_key = ? AND daily_sent < ?",
+                    (wakeup_quota.sent_at, wakeup_quota.sent_at,
+                     wakeup_quota.day, wakeup_quota.limit),
+                )
+                if charge.rowcount != 1:
+                    raise ValueError("唤醒已过期或今日主动消息已达上限")
             cur = await conn.execute(
                 "INSERT INTO messages(segment_id, role, content_md, openui_dsl, tool_trace_json, "
                 "quote_ref_json, attachments_json, interaction_json, source_type, created_at) "
@@ -798,12 +817,3 @@ class Repository:
             "SELECT COALESCE(MAX(id), 0) AS id FROM messages WHERE source_type = 'proactive'"
         )
         return int(row["id"]) if row else 0
-
-    async def latest_proactive_message_id_after(self, after_id: int) -> int | None:
-        row = await self.db.fetchone(
-            "SELECT MAX(id) AS id FROM messages "
-            "WHERE source_type = 'proactive' AND id > ?",
-            (int(after_id),),
-        )
-        value = row["id"] if row else None
-        return int(value) if value is not None else None

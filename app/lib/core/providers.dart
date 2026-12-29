@@ -44,16 +44,6 @@ final profileProvider = FutureProvider<ProfileInfo?>((ref) async {
   }
 });
 
-final wakeupSettingsProvider = FutureProvider<WakeupSettingsData?>((ref) async {
-  final api = ref.watch(apiProvider);
-  if (api == null) return null;
-  try {
-    return await api.getWakeupSettings();
-  } on TalariaApiException {
-    return null;
-  }
-});
-
 class PendingQuote {
   const PendingQuote({
     required this.title,

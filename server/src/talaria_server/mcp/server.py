@@ -28,19 +28,22 @@ def create_mcp_server(services_ref: dict[str, Services]) -> MCPServer:
             "timeline. Use for urgent alerts, monitor threshold breaches, scheduled "
             "reminders, and completed background task reports. Optionally attach an "
             "OpenUI Lang DSL card and choose a notification level (silent, normal, "
-            "important, urgent)."
+            "important, urgent). In autonomous check-in windows always pass the "
+            "exact wakeup_id from the prompt. Omit it for all other messages."
         ),
     )
     async def talaria_send_message(
         text: str,
         notify_level: str = "normal",
         openui_dsl: str | None = None,
+        wakeup_id: str | None = None,
     ) -> dict:
         return await send_message_tool(
             services_ref["services"],
             text=text,
             notify_level=notify_level,
             openui_dsl=openui_dsl,
+            wakeup_id=wakeup_id,
         )
 
     @mcp.tool(

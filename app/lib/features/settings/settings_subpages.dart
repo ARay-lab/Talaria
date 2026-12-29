@@ -933,6 +933,16 @@ class _PermissionRow extends StatelessWidget {
   }
 }
 
+final wakeupSettingsProvider = FutureProvider<WakeupSettingsData?>((ref) async {
+  final api = ref.watch(apiProvider);
+  if (api == null) return null;
+  try {
+    return await api.getWakeupSettings();
+  } on TalariaApiException {
+    return null;
+  }
+});
+
 /// Subpage 7: Randomized autonomous wakeup settings.
 class WakeupSettingsPage extends ConsumerStatefulWidget {
   const WakeupSettingsPage({super.key});

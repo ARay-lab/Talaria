@@ -20,6 +20,7 @@ reminders, completed long-running task reports, and direct proactive check-ins.
 
 Arguments:
 - `text` (string, required): Markdown message.
+- `wakeup_id` (string): required for autonomous check-ins only. Omit for ordinary messages.
 - `notify_level` (string, default `normal`): `silent`, `normal`, `important`, or `urgent`.
 - `openui_dsl` (string, optional): an OpenUI Lang card rendered natively by Talaria.
 
@@ -110,12 +111,14 @@ Conventions for actions:
 ## Autonomous check-in windows
 
 Talaria Server can periodically open a silent, one-off session for you (prompt
-starts with `[自主查看窗口 · ...]`) inside the configured quiet-hours window.
+starts with `[自主查看窗口 · ...]`) outside the configured quiet hours.
 Recent main-chat messages are intentionally **not** injected — judge on your own
 whether there is something worth sharing right now.
 
 - Ordinary replies in that session are not shown to the user and are discarded.
-- To reach the user, call `talaria_send_message` from inside that session.
+- To reach the user, call `talaria_send_message` once with the exact `wakeup_id`
+  from the prompt. Never include it in the message text or retry without it.
+  A manual forced test can exceed the daily quota by one message per test.
 - If nothing feels worth interrupting for, simply end without calling any tool.
 - Do not mention the wakeup or trigger itself; write naturally in your usual style.
 

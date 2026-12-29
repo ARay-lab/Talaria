@@ -384,7 +384,7 @@ class HermesClient:
                     return event.text or text
                 elif event.kind in {"failed", "cancelled"}:
                     raise HermesError(event.error or "Hermes 唤醒失败")
-        return text
+        raise HermesError("Hermes 唤醒流结束，未收到完成事件")
 
     async def get_commands(self) -> list[dict[str, Any]]:
         try:

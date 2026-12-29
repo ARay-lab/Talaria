@@ -8,10 +8,12 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import httpx
+import pytest
 
 from talaria_server.config import Settings
 from talaria_server.db import Database
 from talaria_server.hermes import HermesClient
+from talaria_server.mcp.tools import send_message_tool
 from talaria_server.wakeup import (
     DEFAULT_CONFIG,
     build_wakeup_prompt,
@@ -60,7 +62,8 @@ class FakeWakeupHermes:
             if self.mode == "error":
                 raise RuntimeError(self.error)
             if self.mode == "send":
-                await self.services.publish_proactive_message(self.text)
+                assert f"wakeup_id={conversation}" in prompt
+                await send_message_tool(self.services, text=self.text, wakeup_id=conversation)
             return "ok"
         finally:
             self.active -= 1
@@ -795,3 +798,113 @@ def test_build_wakeup_prompt_custom_guidance():
     assert "补充指引" not in base
     with_custom = build_wakeup_prompt(local, "  今晚提醒早点睡  ")
     assert with_custom == f"{base}\n\n补充指引：\n今晚提醒早点睡"
+
+
+@pytest.mark.parametrize(("limit", "force", "expected"), [(1, False, 1), (2, False, 2), (2, True, 1)])
+async def test_concurrent_wakeup_sends_charge_each_message(app, limit, force, expected):
+    services = app.state.services
+    fake = _setup(services, datetime(2026, 12, 29, 10, tzinfo=SHANGHAI))
+    await _configure(services, max_messages_per_day=limit)
+    results = []
+
+    async def turn(prompt, *, conversation, session_key):
+        results.extend(await asyncio.gather(*(
+            send_message_tool(services, text=str(i), wakeup_id=conversation)
+            for i in range(3)
+        ), return_exceptions=True))
+
+    fake.wakeup_turn = turn
+    log = await services.wakeup.check_and_wake(force=force)
+    assert log["outcome"] == "woken_sent"
+    assert sum(isinstance(r, ValueError) for r in results) == 3 - expected
+    assert sorted(r["id"] for r in results if isinstance(r, dict)) == log["details"]["sent_message_ids"]
+    assert await _message_count(services) == expected
+    assert (await services.repo.get_wakeup_state())["daily_sent"] == expected
+    assert len(await services.repo.list_events(0)) == expected
+
+
+async def test_wakeup_error_after_send_keeps_charge_and_message_id(app):
+    services = app.state.services
+    fake = _setup(services, datetime(2026, 12, 29, 10, tzinfo=SHANGHAI))
+    await _configure(services, max_messages_per_day=1)
+
+    async def turn(prompt, *, conversation, session_key):
+        await send_message_tool(services, text="sent before failure", wakeup_id=conversation)
+        raise RuntimeError("after send")
+
+    fake.wakeup_turn = turn
+    log = await services.wakeup.check_and_wake()
+    assert log["outcome"] == "woken_error"
+    assert (await services.repo.get_message(log["sent_message_id"]))["content_md"] == "sent before failure"
+    assert (await services.repo.get_wakeup_state())["daily_sent"] == 1
+    assert (await services.wakeup.check_and_wake())["outcome"] == "skipped_daily_limit"
+
+
+async def test_unrelated_mcp_message_during_silent_wakeup_and_stale_id(app):
+    services = app.state.services
+    fake = _setup(services, datetime(2026, 12, 29, 10, tzinfo=SHANGHAI))
+    await _configure(services)
+    entered, done = asyncio.Event(), asyncio.Event()
+
+    async def turn(prompt, *, conversation, session_key):
+        entered.set()
+        await done.wait()
+
+    fake.wakeup_turn = turn
+    check = asyncio.create_task(services.wakeup.check_and_wake())
+    await asyncio.wait_for(entered.wait(), 3)
+    try:
+        await send_message_tool(services, text="unrelated")
+        with pytest.raises(ValueError, match="wakeup_id"):
+            await send_message_tool(services, text="wrong", wakeup_id="wrong-id")
+    finally:
+        done.set()
+    log = await check
+    assert log["outcome"] == "woken_silent"
+    assert log["sent_message_id"] is None
+    with pytest.raises(ValueError, match="wakeup_id"):
+        await send_message_tool(services, text="late", wakeup_id=log["details"]["conversation"])
+    assert await _message_count(services) == 1
+    assert (await services.repo.get_wakeup_state())["daily_sent"] == 0
+
+
+async def test_wakeup_eof_without_completion_is_error(app, settings):
+    services = app.state.services
+    _setup(services, datetime(2026, 12, 29, 10, tzinfo=SHANGHAI))
+    await _configure(services)
+
+    def handler(request):
+        return httpx.Response(
+            200, headers={"content-type": "text/event-stream"},
+            content=b'data: {"type":"response.created","response":{"id":"r"}}\n\n',
+        )
+
+    hermes = HermesClient(settings, transport=httpx.MockTransport(handler))
+    services.wakeup.hermes = hermes
+    try:
+        log = await services.wakeup.check_and_wake()
+        assert log["outcome"] == "woken_error"
+        assert "未收到完成事件" in log["reason"]
+    finally:
+        await hermes.close()
+
+
+async def test_registered_wakeup_tool_and_failed_insert_rollback(app):
+    services = app.state.services
+    fake = _setup(services, datetime(2026, 12, 29, 10, tzinfo=SHANGHAI))
+    await _configure(services, max_messages_per_day=1)
+
+    async def turn(prompt, *, conversation, session_key):
+        # The failed insert must return the only slot to this wakeup.
+        with pytest.raises(sqlite3.IntegrityError):
+            await services.wakeup.add_message(conversation, -1, "invalid segment", None)
+        result = await app.state.mcp.call_tool(
+            "talaria_send_message", {"text": "registered tool", "wakeup_id": conversation}
+        )
+        assert not result.is_error
+
+    fake.wakeup_turn = turn
+    log = await services.wakeup.check_and_wake()
+    assert log["outcome"] == "woken_sent", log
+    assert await _message_count(services) == 1
+    assert (await services.repo.get_wakeup_state())["daily_sent"] == 1
