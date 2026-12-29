@@ -105,10 +105,17 @@ object NotificationHelper {
             description = "定时简报、监控变化与 Feed 新动态（低打扰）"
             setShowBadge(false)
         }
+        manager.createNotificationChannels(listOf(urgent, proactive, feed))
+    }
+
+    // Only create this channel when the service is about to enter the foreground.
+    fun ensureConnectionChannel(context: Context) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        val manager = context.getSystemService(NotificationManager::class.java) ?: return
         val connection = NotificationChannel(
             connectionChannelId(context),
             "后台保活连接（静默）",
-            NotificationManager.IMPORTANCE_MIN,
+            NotificationManager.IMPORTANCE_LOW,
         ).apply {
             description = "保持与自托管 Talaria Server 的 WSS 长连接；静默运行，不影响重要提醒与助手主动消息"
             setShowBadge(false)
@@ -117,7 +124,22 @@ object NotificationHelper {
             enableLights(false)
             lockscreenVisibility = Notification.VISIBILITY_SECRET
         }
-        manager.createNotificationChannels(listOf(urgent, proactive, feed, connection))
+        manager.createNotificationChannel(connection)
+    }
+
+    fun canOpenConnectionSettings(context: Context): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return false
+        val manager = context.getSystemService(NotificationManager::class.java) ?: return false
+        val id = connectionChannelId(context)
+        val channel = manager.getNotificationChannel(id) ?: return false
+        // startForeground can defer posting. Channel existence alone is insufficient.
+        return BackgroundPolicy.canOpenConnectionSettings(
+            blocked = channel.importance == NotificationManager.IMPORTANCE_NONE,
+            foregroundPosted = manager.activeNotifications.any {
+                it.id == CONNECTION_NOTIFICATION_ID && it.notification.channelId == id &&
+                    (it.notification.flags and Notification.FLAG_FOREGROUND_SERVICE) != 0
+            },
+        )
     }
 
     private fun launchIntent(context: Context, code: Int = 0, target: Long = 0, feed: Boolean = false): PendingIntent? {
@@ -150,7 +172,7 @@ object NotificationHelper {
             .setShowWhen(false)
             .setDefaults(0)
             .setVisibility(NotificationCompat.VISIBILITY_SECRET)
-            .setPriority(NotificationCompat.PRIORITY_MIN)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             builder.setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_DEFERRED)

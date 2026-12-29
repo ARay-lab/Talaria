@@ -28,6 +28,10 @@ object BackgroundPolicy {
     fun connectionChannelId(hasLegacy: Boolean, hasCurrent: Boolean): String =
         if (hasLegacy && !hasCurrent) LEGACY_CHANNEL_CONNECTION else CHANNEL_CONNECTION
 
+    // A blocked channel remains reachable so the user can enable it again.
+    fun canOpenConnectionSettings(blocked: Boolean, foregroundPosted: Boolean): Boolean =
+        blocked || foregroundPosted
+
     private val backoff = longArrayOf(1, 2, 4, 8, 16, 30)
 
     fun shouldUpdateConnectionNotification(previousStatus: String?, nextStatus: String): Boolean =

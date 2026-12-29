@@ -41,9 +41,11 @@ void main() {
   testWidgets('unconfigured app opens Chat with drawer navigation and independent Muse settings', (tester) async {
     SharedPreferences.setMockInitialValues({});
     final prefs = await SharedPreferences.getInstance();
+    var keepalivePosted = false;
     var openedKeepaliveSettings = false;
     const nativeChannel = MethodChannel('talaria.native');
     tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(nativeChannel, (call) async {
+      if (call.method == 'canOpenConnectionSettings') return keepalivePosted;
       if (call.method == 'openConnectionNotificationSettings') {
         openedKeepaliveSettings = true;
         return true;
@@ -106,6 +108,12 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('通知权限'), findsOneWidget);
     expect(find.text('电池白名单'), findsOneWidget);
+    expect(find.text('后台保活通知'), findsNothing);
+    expect(find.textContaining('首次显示保活通知后'), findsOneWidget);
+    keepalivePosted = true;
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
     expect(find.text('后台保活通知'), findsOneWidget);
     expect(find.textContaining('不会影响重要提醒与助手主动消息通知'), findsOneWidget);
     expect(find.text('开启保活'), findsNothing);

@@ -60,6 +60,13 @@ class BackgroundPolicyTest {
     }
 
     @Test
+    fun keepaliveSettingsWaitForForegroundNotificationAndAllowReenabling() {
+        assertEquals(false, BackgroundPolicy.canOpenConnectionSettings(blocked = false, foregroundPosted = false))
+        assertEquals(true, BackgroundPolicy.canOpenConnectionSettings(blocked = false, foregroundPosted = true))
+        assertEquals(true, BackgroundPolicy.canOpenConnectionSettings(blocked = true, foregroundPosted = false))
+    }
+
+    @Test
     fun connectionKeepaliveChannelUsesDedicatedLowInterferenceIdAndDedupesUpdates() {
         assertTrue(BackgroundPolicy.CHANNEL_CONNECTION != BackgroundPolicy.LEGACY_CHANNEL_CONNECTION)
         assertEquals(true, BackgroundPolicy.shouldUpdateConnectionNotification(null, "后台静默运行中"))

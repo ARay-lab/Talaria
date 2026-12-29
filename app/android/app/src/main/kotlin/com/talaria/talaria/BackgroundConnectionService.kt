@@ -90,7 +90,6 @@ class BackgroundConnectionService : Service() {
     override fun onCreate() {
         super.onCreate()
         isRunning = true
-        NotificationHelper.ensureChannels(this)
         NotificationHelper.resetConnectionStatus()
         store = BackgroundStore(this)
         lastEventId = maxOf(store.latestEventId(), ServicePrefs.lastEventId(this))
@@ -184,6 +183,7 @@ class BackgroundConnectionService : Service() {
      */
     private fun startForegroundConnection() {
         try {
+            NotificationHelper.ensureConnectionChannel(this)
             startForeground(
                 NotificationHelper.CONNECTION_NOTIFICATION_ID,
                 NotificationHelper.connectionNotification(this, connectionStatusText()),

@@ -243,11 +243,29 @@ void main() {
     expect(multiAdd.left, lessThan(multiSend.left));
     expect(tester.takeException(), isNull);
 
+    // Landscape with the keyboard covering all but 190 logical pixels.
+    await tester.binding.setSurfaceSize(const Size(800, 390));
+    tester.view.viewInsets = FakeViewPadding(bottom: 200 * tester.view.devicePixelRatio);
+    addTearDown(tester.view.resetViewInsets);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(tester.getSize(fieldFinder).height, lessThan(multiField.height));
+    for (final button in [addFinder, sendFinder]) {
+      expect(button.hitTestable(), findsOneWidget);
+      expect(tester.getRect(button).bottom, lessThanOrEqualTo(190));
+    }
+    await tester.tap(sendFinder);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(api.sentTurns.single['text'], multiline);
+
+    await tester.enterText(fieldFinder, multiline);
+    await tester.pump();
     // Keyboard Enter still sends multiline content unchanged.
     await tester.testTextInput.receiveAction(TextInputAction.send);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 50));
-    expect(api.sentTurns.single['text'], multiline);
+    expect(api.sentTurns.map((turn) => turn['text']), [multiline, multiline]);
   });
 
   testWidgets('#29, #30 & #35: left-edge swipe opens drawer, no 开启新段落 menu, no status dot on hero name pill',

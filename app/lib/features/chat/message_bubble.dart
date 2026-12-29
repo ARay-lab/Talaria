@@ -1,7 +1,5 @@
 import 'dart:async';
 import 'dart:io';
-import 'dart:typed_data';
-import 'dart:ui' as ui;
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
@@ -1092,6 +1090,8 @@ class _ImagePreviewOverlayState extends State<_ImagePreviewOverlay>
   bool _zoomed = false;
   bool _panned = false;
   Size? _imageSize;
+  late final ImageStream _imageStream;
+  late final ImageStreamListener _sizeListener;
 
   void _onTransformChanged() {
     final matrix = _transform.value;
@@ -1121,102 +1121,26 @@ class _ImagePreviewOverlayState extends State<_ImagePreviewOverlay>
           setState(() => _dragY = _snapAnimation!.value);
         }
       });
-    final encodedSize = _readEncodedImageSize(widget.bytes);
-    if (encodedSize != null) {
-      _imageSize = encodedSize;
-    } else {
-      unawaited(_decodeImageSize());
-    }
-  }
-
-  /// Reads image dimensions from common headers synchronously so the preview
-  /// picks fit-width vs contain immediately without an async decode flash.
-  static Size? _readEncodedImageSize(Uint8List bytes) {
-    final data = ByteData.sublistView(bytes);
-    bool hasPrefix(List<int> prefix, [int offset = 0]) {
-      if (bytes.length < offset + prefix.length) return false;
-      for (var i = 0; i < prefix.length; i++) {
-        if (bytes[offset + i] != prefix[i]) return false;
+    // Resolve the same image as Image.memory so EXIF rotation and the
+    // preview dimensions agree without decoding a second full-size frame.
+    _imageStream = MemoryImage(widget.bytes).resolve(ImageConfiguration.empty);
+    _sizeListener = ImageStreamListener((info, synchronous) {
+      final size = Size(info.image.width.toDouble(), info.image.height.toDouble());
+      info.dispose();
+      if (synchronous) {
+        _imageSize = size;
+      } else if (mounted && size != _imageSize) {
+        setState(() => _imageSize = size);
       }
-      return true;
-    }
-
-    if (hasPrefix(const [0x89, 0x50, 0x4E, 0x47], 0) && bytes.length >= 24) {
-      final width = data.getUint32(16);
-      final height = data.getUint32(20);
-      if (width > 0 && height > 0) return Size(width.toDouble(), height.toDouble());
-    }
-    if (hasPrefix(const [0x47, 0x49, 0x46], 0) && bytes.length >= 10) {
-      final width = data.getUint16(6, Endian.little);
-      final height = data.getUint16(8, Endian.little);
-      if (width > 0 && height > 0) return Size(width.toDouble(), height.toDouble());
-    }
-    if (hasPrefix(const [0xFF, 0xD8], 0)) {
-      var offset = 2;
-      while (offset + 9 < bytes.length) {
-        while (offset < bytes.length && bytes[offset] != 0xFF) {
-          offset++;
-        }
-        while (offset < bytes.length && bytes[offset] == 0xFF) {
-          offset++;
-        }
-        if (offset >= bytes.length) break;
-        final marker = bytes[offset++];
-        if (marker == 0xD8 || marker == 0xD9 || marker == 0x01 || (marker >= 0xD0 && marker <= 0xD7)) {
-          continue;
-        }
-        if (offset + 1 >= bytes.length) break;
-        final length = data.getUint16(offset);
-        if (length < 2) break;
-        final isSof = marker >= 0xC0 &&
-            marker <= 0xCF &&
-            marker != 0xC4 &&
-            marker != 0xC8 &&
-            marker != 0xCC;
-        if (isSof && offset + 7 < bytes.length) {
-          final height = data.getUint16(offset + 3);
-          final width = data.getUint16(offset + 5);
-          if (width > 0 && height > 0) return Size(width.toDouble(), height.toDouble());
-        }
-        offset += length;
-      }
-    }
-    if (hasPrefix(const [0x52, 0x49, 0x46, 0x46], 0) &&
-        hasPrefix(const [0x57, 0x45, 0x42, 0x50], 8) &&
-        bytes.length >= 30) {
-      final chunk = String.fromCharCodes(bytes.sublist(12, 16));
-      if (chunk == 'VP8X') {
-        final width = 1 + (bytes[24] | (bytes[25] << 8) | (bytes[26] << 16));
-        final height = 1 + (bytes[27] | (bytes[28] << 8) | (bytes[29] << 16));
-        if (width > 0 && height > 0) return Size(width.toDouble(), height.toDouble());
-      }
-    }
-    return null;
-  }
-
-  Future<void> _decodeImageSize() async {
-    try {
-      final codec = await ui.instantiateImageCodec(widget.bytes);
-      final frame = await codec.getNextFrame();
-      final image = frame.image;
-      if (!mounted) {
-        image.dispose();
-        codec.dispose();
-        return;
-      }
-      final decoded = Size(image.width.toDouble(), image.height.toDouble());
-      image.dispose();
-      codec.dispose();
-      if (decoded.width > 0 && decoded.height > 0) {
-        setState(() => _imageSize = decoded);
-      }
-    } catch (_) {
-      // Fall back to the full available preview viewport if decoding fails.
-    }
+    }, onError: (_, __) {
+      // Image.memory handles display errors.
+    });
+    _imageStream.addListener(_sizeListener);
   }
 
   @override
   void dispose() {
+    _imageStream.removeListener(_sizeListener);
     _transform.removeListener(_onTransformChanged);
     _snapController.dispose();
     _transform.dispose();
@@ -1313,7 +1237,7 @@ class _ImagePreviewOverlayState extends State<_ImagePreviewOverlay>
               height: displayHeight,
               child: Image.memory(
                 widget.bytes,
-                fit: fitWidthTall ? BoxFit.fill : BoxFit.contain,
+                fit: BoxFit.contain,
                 semanticLabel: widget.semanticLabel,
               ),
             ),

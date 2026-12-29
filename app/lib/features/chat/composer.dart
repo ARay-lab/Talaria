@@ -332,10 +332,9 @@ class _ComposerState extends ConsumerState<Composer> with WidgetsBindingObserver
       child: SafeArea(
         top: false,
         minimum: const EdgeInsets.fromLTRB(14, 14, 14, 12),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final extras = <Widget>[
             if (queuedTurnIds.isNotEmpty)
               Padding(
                 padding: const EdgeInsets.only(bottom: 8),
@@ -621,56 +620,76 @@ class _ComposerState extends ConsumerState<Composer> with WidgetsBindingObserver
               ),
               const SizedBox(height: 8),
             ],
-            // Muse-inspired floating soft-capsule composer. Single-line drafts keep
-            // the compact inline row; multiline drafts switch to a full-width field
-            // with a dedicated action row below so tall text never leaves gaps.
-            LayoutBuilder(
-              builder: (context, constraints) {
-                final multiline = _needsMultilineLayout(context, constraints.maxWidth);
-                return Container(
-                  padding: multiline
-                      ? const EdgeInsets.fromLTRB(6, 6, 6, 4)
-                      : _compactPadding,
-                  decoration: BoxDecoration(
-                    color: p.elevated,
-                    borderRadius: BorderRadius.circular(multiline ? 26 : 30),
-                    border: Border.all(color: p.hairline, width: _borderWidth),
-                    boxShadow: p.pillShadow,
-                  ),
-                  child: multiline
-                      ? Column(
-                          mainAxisSize: MainAxisSize.min,
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            Padding(
-                              padding: const EdgeInsets.symmetric(horizontal: 4),
-                              child: buildInputField(
-                                const EdgeInsets.fromLTRB(6, 8, 6, 4),
-                              ),
+            ];
+            final multiline = _needsMultilineLayout(context, constraints.maxWidth);
+            // Keep space for a scrollable quote, queue or attachment strip.
+            const minEditorHeight = 104.0; // One line, action row and padding.
+            final extrasHeight = extras.isEmpty
+                ? 0.0
+                : (constraints.maxHeight - minEditorHeight).clamp(0.0, 56.0);
+            final maxHeight = constraints.maxHeight - extrasHeight;
+            final capsule = Container(
+              constraints: BoxConstraints(maxHeight: maxHeight),
+              padding: multiline
+                  ? const EdgeInsets.fromLTRB(6, 6, 6, 4)
+                  : _compactPadding,
+              decoration: BoxDecoration(
+                color: p.elevated,
+                borderRadius: BorderRadius.circular(multiline ? 26 : 30),
+                border: Border.all(color: p.hairline, width: _borderWidth),
+                boxShadow: p.pillShadow,
+              ),
+              child: multiline
+                  ? Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Flexible(
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 4),
+                            child: buildInputField(
+                              const EdgeInsets.fromLTRB(6, 8, 6, 4),
                             ),
-                            Row(
-                              children: [
-                                addButton,
-                                const Spacer(),
-                                actionButton,
-                              ],
-                            ),
-                          ],
-                        )
-                      : Row(
-                          crossAxisAlignment: CrossAxisAlignment.end,
+                          ),
+                        ),
+                        Row(
                           children: [
                             addButton,
-                            Expanded(
-                              child: buildInputField(_fieldPadding),
-                            ),
+                            const Spacer(),
                             actionButton,
                           ],
                         ),
-                );
-              },
-            ),
-          ],
+                      ],
+                    )
+                  : Row(
+                      crossAxisAlignment: CrossAxisAlignment.end,
+                      children: [
+                        addButton,
+                        Expanded(
+                          child: buildInputField(_fieldPadding),
+                        ),
+                        actionButton,
+                      ],
+                    ),
+            );
+            return Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (extras.isNotEmpty)
+                  Flexible(
+                    child: SingleChildScrollView(
+                      primary: false,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: extras,
+                      ),
+                    ),
+                  ),
+                capsule,
+              ],
+            );
+          },
         ),
       ),
     );

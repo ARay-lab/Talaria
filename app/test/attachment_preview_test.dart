@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
@@ -115,6 +116,9 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
+      final context = tester.element(find.byType(Image));
+      final thumbnail = tester.widget<Image>(find.byType(Image)).image as ResizeImage;
+      await tester.runAsync(() => precacheImage(thumbnail.imageProvider, context));
       await tester.tap(find.byType(Image));
       await tester.pumpAndSettle();
     }
@@ -163,6 +167,24 @@ void main() {
     await tester.tapAt(const Offset(5, 5));
     await tester.pumpAndSettle();
     expect(find.byType(InteractiveViewer), findsNothing);
+
+    for (final orientation in [6, 8]) {
+      final bytes = File('test/fixtures/orientation-$orientation.jpg').readAsBytesSync();
+      await openPreview(bytes);
+      final image = find.descendant(of: viewerFinder, matching: find.byType(Image));
+      final size = tester.getSize(image);
+      expect(size.width, closeTo(viewerSize.width, 1));
+      expect(size.aspectRatio, closeTo(orientation == 6 ? 4 : 0.25, 0.01));
+      final rotated = tester.widget<InteractiveViewer>(viewerFinder);
+      expect(rotated.constrained, orientation == 6);
+      if (orientation == 8) {
+        await tester.drag(viewerFinder, const Offset(0, -160));
+        await tester.pumpAndSettle();
+        expect(rotated.transformationController!.value.getTranslation().y, lessThan(-10));
+      }
+      await tester.tapAt(const Offset(5, 5));
+      await tester.pumpAndSettle();
+    }
 
     // Square preview keeps its normal centered contain box and swipe-down dismissal.
     await openPreview(squareBytes);

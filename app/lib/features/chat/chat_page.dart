@@ -587,8 +587,8 @@ class _ChatPageState extends ConsumerState<ChatPage> with WidgetsBindingObserver
               ],
             ),
           ),
-        Expanded(
-          child: SelectionArea(
+        _timelineWithComposer(
+          timeline: SelectionArea(
             onSelectionChanged: (selected) => ref
                 .read(activeTextSelectionProvider.notifier)
                 .setActive(selected != null && selected.plainText.isNotEmpty),
@@ -857,8 +857,24 @@ class _ChatPageState extends ConsumerState<ChatPage> with WidgetsBindingObserver
             ),
           ),
         ),
-        Composer(onOpenSettings: widget.onOpenSettings),
       ],
+    );
+  }
+
+  // Use only the space left after banners and the keyboard inset.
+  Widget _timelineWithComposer({required Widget timeline}) {
+    return Expanded(
+      child: LayoutBuilder(
+        builder: (context, constraints) => Column(
+          children: [
+            Expanded(child: timeline),
+            ConstrainedBox(
+              constraints: BoxConstraints(maxHeight: constraints.maxHeight),
+              child: Composer(onOpenSettings: widget.onOpenSettings),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }
