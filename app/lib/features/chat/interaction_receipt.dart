@@ -59,17 +59,12 @@ class InteractionReceiptData {
     final id = actionId?.trim();
     final normId = (id ?? '').toLowerCase();
     final normLabel = (label ?? '').toLowerCase();
-    final isGeneric = normId == 'submit' ||
-        ((normId == 'submit' || normId == 'submit_all') &&
-            (normLabel.isEmpty || normLabel == '提交' || normLabel == 'submit')) ||
-        (hasStructuredDetails && (normLabel == '提交' || normLabel == 'submit'));
-
     if (!hasStructuredDetails) {
       if (label != null && label.isNotEmpty) return label;
       if (id != null && id.isNotEmpty) return id;
       return null;
     }
-    if (isGeneric) return null;
+    if (normLabel == '提交' || normLabel == 'submit') return null;
     if (label != null && label.isNotEmpty) return label;
     if (id != null && id.isNotEmpty && normId != 'submit' && normId != 'submit_all') {
       return id;
@@ -142,6 +137,10 @@ class InteractionReceiptData {
   ) {
     final groups = <InteractionChoiceGroup>[];
     final seenIds = <String>{};
+    final rawChoicesMap = payload['choices'];
+
+    List<String> submittedValues(dynamic raw) =>
+        (raw is List ? raw : [raw]).map(_trimText).where((v) => v.isNotEmpty).toSet().toList();
 
     void parseList(dynamic rawList) {
       if (rawList is! List) return;
@@ -182,6 +181,17 @@ class InteractionReceiptData {
             }
           }
         }
+        if (rawChoicesMap is Map) {
+          final submitted = submittedValues(rawChoicesMap[id]);
+          if (submitted.isEmpty) continue;
+          final hints = Map<String, String>.fromIterables(values, labels);
+          values
+            ..clear()
+            ..addAll({...hints.keys.where(submitted.contains), ...submitted});
+          labels
+            ..clear()
+            ..addAll(values.map((v) => hints[v] ?? v));
+        }
         if (labels.isEmpty) continue;
         final title = _trimText(item['title']);
         groups.add(
@@ -199,22 +209,11 @@ class InteractionReceiptData {
     parseList(meta?['choices']);
     parseList(payload['choice_details']);
 
-    final rawChoicesMap = payload['choices'];
     if (rawChoicesMap is Map) {
       for (final entry in rawChoicesMap.entries) {
         final id = _trimText(entry.key);
         if (id.isEmpty || seenIds.contains(id)) continue;
-        final vals = <String>[];
-        final rawVal = entry.value;
-        if (rawVal is List) {
-          for (final v in rawVal) {
-            final s = _trimText(v);
-            if (s.isNotEmpty) vals.add(s);
-          }
-        } else {
-          final s = _trimText(rawVal);
-          if (s.isNotEmpty) vals.add(s);
-        }
+        final vals = submittedValues(entry.value);
         if (vals.isEmpty) continue;
         groups.add(InteractionChoiceGroup(id: id, labels: vals, values: vals));
         seenIds.add(id);
@@ -229,6 +228,7 @@ class InteractionReceiptData {
   ) {
     final fields = <InteractionFormField>[];
     final seenNames = <String>{};
+    final rawValues = payload['values'];
 
     void parseList(dynamic rawList) {
       if (rawList is! List) return;
@@ -236,7 +236,7 @@ class InteractionReceiptData {
         if (raw is! Map) continue;
         final item = raw.cast<String, dynamic>();
         final name = _trimText(item['name']);
-        final value = _trimText(item['value']);
+        final value = _trimText(rawValues is Map ? rawValues[name] : item['value']);
         if (name.isEmpty || value.isEmpty || seenNames.contains(name)) continue;
         final label = _trimText(item['label']);
         fields.add(
@@ -253,7 +253,6 @@ class InteractionReceiptData {
     parseList(meta?['fields']);
     parseList(payload['form_fields']);
 
-    final rawValues = payload['values'];
     if (rawValues is Map) {
       for (final entry in rawValues.entries) {
         final name = _trimText(entry.key);
@@ -347,9 +346,7 @@ class InteractionReceiptData {
       summaryLines.add('操作：$actionText');
     }
 
-    final copyText = metaSummary.isNotEmpty
-        ? metaSummary
-        : (summaryLines.isNotEmpty ? summaryLines.join('\n') : plainFallback);
+    final copyText = summaryLines.join('\n');
 
     return InteractionReceiptData(
       contextSummary: builtReceipt.contextSummary,

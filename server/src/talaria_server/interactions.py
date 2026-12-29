@@ -557,150 +557,95 @@ def _normalize_choices(
     dsl_meta: OpenUIMetadata,
     card_title: str | None,
 ) -> list[dict[str, Any]]:
-    result: list[dict[str, Any]] = []
-    seen_ids: set[str] = set()
-
+    # Details supply display metadata. Only fall back to their values for
+    # clients that omit the submission map entirely (an empty map is explicit).
+    details = {}
+    labels = {}
     raw_details = raw_payload.get("choice_details")
-    if isinstance(raw_details, list):
-        for entry in raw_details:
-            if not isinstance(entry, dict):
-                continue
-            gid = _clean_text(entry.get("id"))
-            if not gid:
-                continue
-            dsl_group = dsl_meta.choices.get(gid)
-            selected: list[dict[str, str]] = []
-            raw_selected = entry.get("selected")
-            if isinstance(raw_selected, list):
-                for item in raw_selected:
-                    if isinstance(item, dict):
-                        val = _clean_text(item.get("value"))
-                        lbl = _clean_text(item.get("label")) or (
-                            dsl_group.options.get(val) if dsl_group else ""
-                        ) or val
-                        if val or lbl:
-                            selected.append({"value": val or lbl, "label": lbl or val})
-                    else:
-                        val = _clean_text(item)
-                        if val:
-                            lbl = (dsl_group.options.get(val) if dsl_group else None) or val
-                            selected.append({"value": val, "label": lbl})
-            else:
-                vals = entry.get("values") if isinstance(entry.get("values"), list) else []
-                lbls = entry.get("labels") if isinstance(entry.get("labels"), list) else []
-                for idx, raw_v in enumerate(vals):
-                    val = _clean_text(raw_v)
-                    if not val:
-                        continue
-                    lbl = _clean_text(lbls[idx]) if idx < len(lbls) else ""
-                    if not lbl and dsl_group:
-                        lbl = dsl_group.options.get(val, "")
-                    selected.append({"value": val, "label": lbl or val})
-            if not selected:
-                continue
-            title = _clean_text(entry.get("title")) or (dsl_group.title if dsl_group else None) or None
-            result.append(
-                {
-                    "id": gid,
-                    "title": title,
-                    "multi": bool(entry.get("multi", dsl_group.multi if dsl_group else False)),
-                    "selected": selected,
-                    "values": [item["value"] for item in selected],
-                    "labels": [item["label"] for item in selected],
-                }
-            )
-            seen_ids.add(gid)
+    for entry in raw_details if isinstance(raw_details, list) else []:
+        if not isinstance(entry, dict):
+            continue
+        gid = _clean_text(entry.get("id"))
+        if not gid or gid in details:
+            continue
+        options = {}
+        selected = entry.get("selected")
+        if isinstance(selected, list):
+            for item in selected:
+                value = _clean_text(item.get("value") if isinstance(item, dict) else item)
+                label = _clean_text(item.get("label")) if isinstance(item, dict) else ""
+                if value or label:
+                    options[value or label] = label
+        elif isinstance(entry.get("values"), list):
+            names = entry.get("labels")
+            for index, item in enumerate(entry["values"]):
+                value = _clean_text(item)
+                if value:
+                    options[value] = (
+                        _clean_text(names[index])
+                        if isinstance(names, list) and index < len(names) else ""
+                    )
+        details[gid] = entry
+        labels[gid] = options
 
-    raw_choices = raw_payload.get("choices")
-    if isinstance(raw_choices, dict):
-        ordered_keys = [k for k in dsl_meta.choice_order if k in raw_choices]
-        for k in raw_choices:
-            if k not in ordered_keys:
-                ordered_keys.append(k)
-        for gid in ordered_keys:
-            if gid in seen_ids:
-                continue
-            raw_vals = raw_choices[gid]
-            if isinstance(raw_vals, list):
-                vals = [_clean_text(v) for v in raw_vals if _clean_text(v)]
-            else:
-                single = _clean_text(raw_vals)
-                vals = [single] if single else []
-            if not vals:
-                continue
-            dsl_group = dsl_meta.choices.get(gid)
-            if dsl_group and dsl_group.option_order:
-                order_index = {v: i for i, v in enumerate(dsl_group.option_order)}
-                vals.sort(key=lambda v: order_index.get(v, len(order_index)))
-            selected = [
-                {
-                    "value": v,
-                    "label": (dsl_group.options.get(v) if dsl_group else None) or v,
-                }
-                for v in vals
-            ]
-            title = dsl_group.title if dsl_group else None
-            result.append(
-                {
-                    "id": str(gid),
-                    "title": title,
-                    "multi": bool(dsl_group.multi if dsl_group else len(selected) > 1),
-                    "selected": selected,
-                    "values": [item["value"] for item in selected],
-                    "labels": [item["label"] for item in selected],
-                }
-            )
-            seen_ids.add(str(gid))
+    choices = raw_payload.get("choices")
+    if not isinstance(choices, dict):
+        choices = {gid: list(options) for gid, options in labels.items()}
+    result = []
+    for gid in dict.fromkeys([*dsl_meta.choice_order, *details, *choices]):
+        if gid not in choices:
+            continue
+        raw = choices[gid]
+        values = [_clean_text(v) for v in (raw if isinstance(raw, list) else [raw])]
+        values = list(dict.fromkeys(v for v in values if v))
+        if not values:
+            continue
+        group = dsl_meta.choices.get(gid)
+        entry = details.get(gid, {})
+        hints = labels.get(gid, {})
+        order = group.option_order if group else hints
+        ranks = {value: i for i, value in enumerate(order)}
+        values.sort(key=lambda value: ranks.get(value, len(ranks)))
+        selected = [
+            {
+                "value": value,
+                "label": (group.options.get(value) if group else None) or hints.get(value) or value,
+            }
+            for value in values
+        ]
+        result.append({
+            "id": gid,
+            "title": _clean_text(entry.get("title")) or (group.title if group else None),
+            "multi": group.multi if group else bool(entry.get("multi", len(values) > 1)),
+            "selected": selected,
+            "values": values,
+            "labels": [item["label"] for item in selected],
+        })
 
     if len(result) == 1 and card_title and result[0].get("title") == card_title:
         # Keep the single group clean when its title duplicates the card header.
-        explicit = (
-            raw_payload.get("choice_details")
-            and isinstance(raw_payload["choice_details"], list)
-            and any(
-                isinstance(e, dict) and _clean_text(e.get("id")) == result[0]["id"] and _clean_text(e.get("title"))
-                for e in raw_payload["choice_details"]
-            )
-        )
-        if not explicit:
+        if not _clean_text(details.get(result[0]["id"], {}).get("title")):
             result[0]["title"] = None
 
     return result
 
 
 def _normalize_fields(raw_payload: dict[str, Any], dsl_meta: OpenUIMetadata) -> list[dict[str, str]]:
-    result: list[dict[str, str]] = []
-    seen_names: set[str] = set()
-
+    fields = {}
     raw_fields = raw_payload.get("form_fields")
-    if isinstance(raw_fields, list):
-        for entry in raw_fields:
-            if not isinstance(entry, dict):
-                continue
-            name = _clean_text(entry.get("name"))
-            value = _clean_text(entry.get("value"))
-            if not name or not value:
-                continue
-            label = _clean_text(entry.get("label")) or dsl_meta.fields.get(name) or name
-            result.append({"name": name, "label": label, "value": value})
-            seen_names.add(name)
+    for entry in raw_fields if isinstance(raw_fields, list) else []:
+        if isinstance(entry, dict) and (name := _clean_text(entry.get("name"))):
+            fields.setdefault(name, entry)
 
-    raw_values = raw_payload.get("values")
-    if isinstance(raw_values, dict):
-        ordered_keys = [k for k in dsl_meta.field_order if k in raw_values]
-        for k in raw_values:
-            if k not in ordered_keys:
-                ordered_keys.append(k)
-        for name in ordered_keys:
-            if name in seen_names:
-                continue
-            value = _clean_text(raw_values[name])
-            if not value:
-                continue
-            label = dsl_meta.fields.get(name) or str(name)
-            result.append({"name": str(name), "label": label, "value": value})
-            seen_names.add(str(name))
-
+    values = raw_payload.get("values")
+    if not isinstance(values, dict):
+        values = {name: entry.get("value") for name, entry in fields.items()}
+    result = []
+    for name in dict.fromkeys([*dsl_meta.field_order, *fields, *values]):
+        value = _clean_text(values.get(name))
+        if value:
+            label = dsl_meta.fields.get(name) or _clean_text(fields.get(name, {}).get("label"))
+            result.append({"name": name, "label": label or name, "value": value})
     return result
 
 
@@ -751,8 +696,7 @@ def build_interaction_receipt(
     norm_id = (action_id or "").lower()
     norm_label = (action_label or "").strip().lower()
     is_generic_submit = (
-        norm_id == "submit"
-        or (norm_id in {"submit", "submit_all"} and norm_label in {"", "提交", "submit"})
+        (norm_id in {"submit", "submit_all"} and norm_label in {"", "提交", "submit"})
         or (has_details and norm_label in {"提交", "submit"})
     )
 
@@ -771,12 +715,19 @@ def build_interaction_receipt(
             source.get("content_md") or source.get("title") or source.get("summary")
         )[:500]
 
+    # Preserve the original payload for inspection, but keep stale display
+    # hints out of the structured input sent to Hermes.
+    hermes_payload = raw_payload.copy()
+    if "choice_details" in hermes_payload:
+        hermes_payload["choice_details"] = choices
+    if "form_fields" in hermes_payload:
+        hermes_payload["form_fields"] = fields
     hermes_action: dict[str, Any] = {
         "card_id": action.get("card_id"),
         "message_id": action.get("message_id"),
         "feed_item_id": action.get("feed_item_id"),
         "action_id": action.get("action_id"),
-        "payload": raw_payload,
+        "payload": hermes_payload,
     }
     if action_label:
         hermes_action["action_label"] = action_label

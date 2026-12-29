@@ -198,7 +198,7 @@ async def test_quick_form_on_feed_item_with_and_without_client_labels(app, clien
     await _collect(app, data["turn_id"])
 
     msg = data["message"]
-    assert msg["content_md"] == "服务名：Jellyfin\n备注：重启一下"
+    assert msg["content_md"] == "服务名：Jellyfin\n备注：重启一下\n操作：发送"
     assert msg["interaction"]["feed_item_id"] == feed["id"]
     assert msg["interaction"]["fields"] == [
         {"name": "service", "label": "服务名", "value": "Jellyfin"},
@@ -339,3 +339,75 @@ def test_parse_openui_metadata_handles_multiple_choice_lists_and_malformed_dsl()
     assert content == "m1、m3\n操作：del_c"
     assert receipt["context_summary"] == "清理旧缓存"
     assert json.dumps({"items": ["m1", "m3"]}) in hermes
+
+
+@pytest.mark.parametrize("source_type", ["message", "feed"])
+async def test_history_recovers_labels_from_original_card(app, client, auth_headers, source_type):
+    svc = app.state.services
+    svc.hermes = FakeHermes(events=happy_events())
+    dsl = (
+        'root = Card([ChoiceList("main", [Choice("rice", "米饭")]), '
+        'ActionButtons([Action("submit", "确认下单")])])'
+    )
+    if source_type == "message":
+        card, _ = await svc.publish_proactive_message("点餐", openui_dsl=dsl)
+        source = {"message_id": card["id"]}
+    else:
+        card, _ = await svc.publish_feed(title="点餐", summary="午餐", openui_dsl=dsl)
+        source = {"feed_item_id": card["id"]}
+    action = {
+        **source,
+        "card_id": f"{source_type}-{card['id']}",
+        "action_id": "submit",
+        "payload": {"choices": {"main": ["rice"]}},
+    }
+    res = await client.post("/api/v1/interactions", headers=auth_headers, json=action)
+    assert res.status_code == 201
+    turn = res.json()
+    await _collect(app, turn["turn_id"])
+    mid = turn["message"]["id"]
+    expected = "米饭\n操作：确认下单"
+    assert turn["message"]["content_md"] == expected
+
+    legacy = "卡片回复 · 点餐\n\n" + json.dumps(action)
+    async with svc.repo.db.transaction() as conn:
+        await conn.execute(
+            "UPDATE messages SET interaction_json=NULL, content_md=? WHERE id=?", (legacy, mid)
+        )
+    for message in (
+        await svc.repo.get_message(mid),
+        (await svc.repo.list_messages(after_id=mid - 1, limit=1))[0],
+        next(m for m in await svc.repo.list_messages() if m["id"] == mid),
+    ):
+        assert message["content_md"] == expected
+        assert message["interaction"]["id"] == turn["interaction_id"]
+        assert message["interaction"]["context_summary"] == "点餐"
+        assert message["interaction"]["choices"][0]["labels"] == ["米饭"]
+        assert message["interaction"]["action_label"] == "确认下单"
+    row = await svc.repo.db.fetchone("SELECT * FROM messages WHERE id=?", (mid,))
+    assert row["interaction_json"] is None and row["content_md"] == legacy
+
+
+def test_receipt_and_hermes_use_submitted_values_over_stale_details():
+    payload = {
+        "choices": {"main": ["rice"]},
+        "choice_details": [
+            {"id": "main", "selected": [{"value": "soup", "label": "例汤"}]},
+            {"id": "extra", "values": ["ghost"]},
+        ],
+        "values": {"note": "少盐"},
+        "form_fields": [
+            {"name": "note", "label": "备注", "value": "多盐"},
+            {"name": "extra", "value": "ghost"},
+        ],
+    }
+    source = {"openui_dsl": 'root = ChoiceList("main", [Choice("rice", "米饭")])'}
+    action = {"action_id": "submit", "payload": payload}
+    text, hermes, meta = build_interaction_receipt(action, source)
+    assert text == "米饭\n备注：少盐"
+    assert meta["payload"] == payload
+    assert all(value not in hermes for value in ("例汤", "多盐", "ghost", "soup"))
+    payload.update(choices={}, values={})
+    assert build_interaction_receipt(action, source)[0] == "提交"
+    del payload["choices"], payload["values"]
+    assert "例汤" in build_interaction_receipt(action, source)[0]

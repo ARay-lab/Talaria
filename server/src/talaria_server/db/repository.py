@@ -6,7 +6,26 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
 
+from ..interactions import build_interaction_receipt
 from .database import Database
+
+
+# Fetch the original card even when it falls outside the requested history page.
+_MESSAGE_SELECT = """
+    SELECT m.*, s.external_id AS segment_external_id, t.turn_id AS reply_to_turn_id,
+           i.id AS _legacy_interaction_id, i.card_id AS _legacy_card_id,
+           i.message_id AS _legacy_message_id, i.feed_item_id AS _legacy_feed_item_id,
+           i.action_id AS _legacy_action_id, i.payload_json AS _legacy_payload_json,
+           COALESCE(src.openui_dsl, f.openui_dsl) AS _legacy_dsl,
+           src.content_md AS _legacy_context, f.title AS _legacy_title
+    FROM messages m
+    JOIN context_segments s ON s.id = m.segment_id
+    LEFT JOIN turns t ON t.result_id = m.id
+    LEFT JOIN turns ti ON ti.turn_id = m.id AND m.interaction_json IS NULL
+    LEFT JOIN interactions i ON i.id = ti.interaction_id
+    LEFT JOIN messages src ON src.id = i.message_id
+    LEFT JOIN feed_items f ON f.id = i.feed_item_id AND i.message_id IS NULL
+"""
 
 
 def utc_now() -> str:
@@ -169,6 +188,11 @@ class Repository:
         legacy_feed_item_id = data.pop("_legacy_feed_item_id", None)
         legacy_action_id = data.pop("_legacy_action_id", None)
         legacy_payload_json = data.pop("_legacy_payload_json", None)
+        source = {
+            "openui_dsl": data.pop("_legacy_dsl", None),
+            "content_md": data.pop("_legacy_context", None),
+            "title": data.pop("_legacy_title", None),
+        }
         if interaction is None and legacy_card_id is not None:
             interaction = {
                 "id": legacy_id,
@@ -178,6 +202,10 @@ class Repository:
                 "action_id": legacy_action_id,
                 "payload": _loads(legacy_payload_json, {}),
             }
+            if source["openui_dsl"]:
+                # Reconstruct on read without rewriting historical rows.
+                data["content_md"], _, interaction = build_interaction_receipt(interaction, source)
+                interaction["id"] = legacy_id
         data["interaction"] = interaction
         return data
 
@@ -220,16 +248,7 @@ class Repository:
 
     async def get_message(self, message_id: int) -> dict[str, Any] | None:
         row = await self.db.fetchone(
-            "SELECT m.*, s.external_id AS segment_external_id, t.turn_id AS reply_to_turn_id, "
-            "i.id AS _legacy_interaction_id, i.card_id AS _legacy_card_id, "
-            "i.message_id AS _legacy_message_id, i.feed_item_id AS _legacy_feed_item_id, "
-            "i.action_id AS _legacy_action_id, i.payload_json AS _legacy_payload_json "
-            "FROM messages m "
-            "JOIN context_segments s ON s.id = m.segment_id "
-            "LEFT JOIN turns t ON t.result_id = m.id "
-            "LEFT JOIN turns ti ON ti.turn_id = m.id "
-            "LEFT JOIN interactions i ON i.id = ti.interaction_id "
-            "WHERE m.id = ?",
+            f"{_MESSAGE_SELECT} WHERE m.id = ?",
             (message_id,),
         )
         return self._decode_message(row) if row else None
@@ -238,32 +257,14 @@ class Repository:
         limit = max(1, min(limit, 1000))
         if after_id is not None:
             rows = await self.db.fetchall(
-                "SELECT m.*, s.external_id AS segment_external_id, t.turn_id AS reply_to_turn_id, "
-                "i.id AS _legacy_interaction_id, i.card_id AS _legacy_card_id, "
-                "i.message_id AS _legacy_message_id, i.feed_item_id AS _legacy_feed_item_id, "
-                "i.action_id AS _legacy_action_id, i.payload_json AS _legacy_payload_json "
-                "FROM messages m "
-                "JOIN context_segments s ON s.id = m.segment_id "
-                "LEFT JOIN turns t ON t.result_id = m.id "
-                "LEFT JOIN turns ti ON ti.turn_id = m.id "
-                "LEFT JOIN interactions i ON i.id = ti.interaction_id "
-                "WHERE m.id > ? "
+                f"{_MESSAGE_SELECT} WHERE m.id > ? "
                 "ORDER BY COALESCE(t.turn_id, m.id) ASC, "
                 "CASE WHEN t.turn_id IS NULL THEN 0 ELSE 1 END ASC, m.id ASC LIMIT ?",
                 (after_id, limit),
             )
         else:
             rows = await self.db.fetchall(
-                "SELECT * FROM ("
-                "SELECT m.*, s.external_id AS segment_external_id, t.turn_id AS reply_to_turn_id, "
-                "i.id AS _legacy_interaction_id, i.card_id AS _legacy_card_id, "
-                "i.message_id AS _legacy_message_id, i.feed_item_id AS _legacy_feed_item_id, "
-                "i.action_id AS _legacy_action_id, i.payload_json AS _legacy_payload_json "
-                "FROM messages m "
-                "JOIN context_segments s ON s.id = m.segment_id "
-                "LEFT JOIN turns t ON t.result_id = m.id "
-                "LEFT JOIN turns ti ON ti.turn_id = m.id "
-                "LEFT JOIN interactions i ON i.id = ti.interaction_id "
+                f"SELECT * FROM ({_MESSAGE_SELECT}"
                 "ORDER BY m.id DESC LIMIT ?"
                 ") ORDER BY COALESCE(reply_to_turn_id, id) ASC, "
                 "CASE WHEN reply_to_turn_id IS NULL THEN 0 ELSE 1 END ASC, id ASC",

@@ -209,7 +209,45 @@ void main() {
     expect(find.text('Jellyfin'), findsOneWidget);
     expect(find.text('备注：'), findsOneWidget);
     expect(find.text('重启一下'), findsOneWidget);
+    expect(find.text('发送'), findsOneWidget);
     expect(find.byKey(const Key('interaction-raw-json')), findsNothing);
+  });
+
+  testWidgets('Receipt uses submitted values and retains a custom submit action', (tester) async {
+    final msg = Message.fromJson({
+      'id': 31,
+      'role': 'user',
+      'source_type': 'interaction',
+      'content_md': '旧摘要',
+      'interaction': {
+        'action_id': 'submit',
+        'action_label': '确认下单',
+        'summary': '旧摘要',
+        'choices': [
+          {'id': 'main', 'values': ['rice'], 'labels': ['米饭']},
+        ],
+        'payload': {
+          'choices': {'main': ['rice'], 'side': ['egg']},
+          'choice_details': [
+            {'id': 'side', 'values': ['egg', 'soup'], 'labels': ['鸡蛋', '例汤']},
+            {'id': 'extra', 'values': ['ghost']},
+          ],
+          'values': {'note': '少盐'},
+          'form_fields': [
+            {'name': 'note', 'label': '备注', 'value': '多盐'},
+            {'name': 'extra', 'value': 'ghost'},
+          ],
+        },
+      },
+    });
+    await tester.pumpWidget(_bubbleHarness(msg));
+    for (final text in ['米饭', '鸡蛋', '少盐', '确认下单']) {
+      expect(find.text(text), findsOneWidget);
+    }
+    for (final text in ['ghost', '例汤', '多盐', '旧摘要']) {
+      expect(find.text(text), findsNothing);
+    }
+    expect(InteractionReceiptData.fromMessage(msg).copyText, '米饭\n鸡蛋\n备注：少盐\n操作：确认下单');
   });
 
   testWidgets('MessageBubble gracefully renders legacy raw-JSON interaction messages without flat JSON', (
