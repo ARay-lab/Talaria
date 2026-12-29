@@ -30,7 +30,7 @@ class TalariaRealtime {
 
   void _open() {
     _cancelSocket();
-    final uri = config.wsUri(since: since);
+    final uri = config.wsUri(since: since, includeHealth: true);
     try {
       final channel = IOWebSocketChannel.connect(
         uri,

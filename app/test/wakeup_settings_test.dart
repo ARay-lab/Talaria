@@ -19,8 +19,7 @@ Map<String, dynamic> _samplePayload({
   bool enabled = true,
   String quietStart = '23:00',
   String quietEnd = '08:30',
-  int am = 1,
-  int pm = 2,
+  int dailyWakeups = 3,
   int sent = 3,
   String? lastWakeupAt = '2026-12-29T04:00:00.000+00:00',
   String? lastSentAt = '2026-12-29T04:05:00.000+00:00',
@@ -32,7 +31,7 @@ Map<String, dynamic> _samplePayload({
       'timezone': 'Asia/Shanghai',
       'quiet_start': quietStart,
       'quiet_end': quietEnd,
-      'max_wakeups_per_half_day': 2,
+      'max_wakeups_per_day': 4,
       'max_messages_per_day': 4,
       'cooldown_hours': 3.0,
       'probability': 0.2,
@@ -41,15 +40,13 @@ Map<String, dynamic> _samplePayload({
     },
     'state': {
       'day_key': '2026-12-29',
-      'am_wakeups': am,
-      'pm_wakeups': pm,
+      'daily_wakeups': dailyWakeups,
       'daily_sent': sent,
       'last_wakeup_at': lastWakeupAt,
       'last_sent_at': lastSentAt,
       'last_check_at': '2026-12-29T04:10:00.000+00:00',
       'updated_at': '2026-12-29T04:10:00.000+00:00',
       'timezone': 'Asia/Shanghai',
-      'current_half': 'pm',
     },
     'recent_logs': logs ??
         [
@@ -60,7 +57,7 @@ Map<String, dynamic> _samplePayload({
             'outcome': 'woken_sent',
             'reason': '已主动发送消息',
             'sent_message_id': 77,
-            'details': {'half': 'pm'},
+            'details': {'day_key': '2026-12-29'},
           },
           {
             'id': 1,
@@ -69,7 +66,7 @@ Map<String, dynamic> _samplePayload({
             'outcome': 'skipped_quiet_hours',
             'reason': '当前处于静默时段 23:00–08:30',
             'sent_message_id': null,
-            'details': {'half': 'am'},
+            'details': {'day_key': '2026-12-29'},
           },
         ],
   };
@@ -115,15 +112,13 @@ class _WakeupTestApi extends TalariaApi {
       config: data.config,
       state: WakeupState(
         dayKey: data.state.dayKey,
-        amWakeups: data.state.amWakeups,
-        pmWakeups: data.state.pmWakeups,
+        dailyWakeups: data.state.dailyWakeups,
         dailySent: dryRun ? data.state.dailySent : data.state.dailySent + 1,
         lastWakeupAt: data.state.lastWakeupAt,
         lastSentAt: dryRun ? data.state.lastSentAt : '2026-12-29T04:20:00.000+00:00',
         lastCheckAt: data.state.lastCheckAt,
         updatedAt: data.state.updatedAt,
         timezone: data.state.timezone,
-        currentHalf: data.state.currentHalf,
       ),
       recentLogs: [log, ...data.recentLogs],
     );
@@ -156,8 +151,7 @@ void main() {
     expect(data.config.cooldownHours, 3.0);
     expect(data.config.probability, 0.2);
     expect(data.state.dayKey, '2026-12-29');
-    expect(data.state.amWakeups, 1);
-    expect(data.state.pmWakeups, 2);
+    expect(data.state.dailyWakeups, 3);
     expect(data.state.dailySent, 3);
     expect(data.recentLogs, hasLength(2));
     expect(data.recentLogs.first.outcome, 'woken_sent');
@@ -176,8 +170,39 @@ void main() {
     final defaults = WakeupConfig.fromJson({});
     expect(defaults.enabled, isTrue);
     expect(defaults.quietEnd, '08:30');
-    expect(defaults.maxWakeupsPerHalfDay, 2);
+    expect(defaults.maxWakeupsPerDay, 4);
     expect(defaults.probability, 0.2);
+  });
+
+  test('Wakeup models migrate legacy half-day fields and label both limit outcomes', () {
+    final legacyConfig = WakeupConfig.fromJson({'max_wakeups_per_half_day': 7});
+    expect(legacyConfig.maxWakeupsPerDay, 14);
+    expect(legacyConfig.toJson()['max_wakeups_per_day'], 14);
+    expect(legacyConfig.toJson().containsKey('max_wakeups_per_half_day'), isFalse);
+
+    final capped = WakeupConfig.fromJson({'max_wakeups_per_half_day': 15});
+    expect(capped.maxWakeupsPerDay, 20);
+
+    final legacyState = WakeupState.fromJson({
+      'day_key': '2026-12-29',
+      'am_wakeups': 1,
+      'pm_wakeups': 2,
+      'daily_sent': 1,
+    });
+    expect(legacyState.dailyWakeups, 3);
+    expect(
+      WakeupState.fromJson({'daily_wakeups': 4}).dailyWakeups,
+      4,
+    );
+
+    expect(
+      const WakeupLogEntry(id: 1, outcome: 'skipped_daily_wakeup_limit').outcomeLabel,
+      '每日唤醒上限',
+    );
+    expect(
+      const WakeupLogEntry(id: 2, outcome: 'skipped_half_day_limit').outcomeLabel,
+      '半天上限',
+    );
   });
 
   test('TalariaApi wakeup GET/PATCH/trigger requests and parsing', () async {
@@ -391,7 +416,7 @@ void main() {
     expect(find.text('睡眠静默'), findsOneWidget);
     expect(find.text('23:00'), findsOneWidget);
     expect(find.text('08:30'), findsOneWidget);
-    expect(find.text('每半天唤醒上限'), findsOneWidget);
+    expect(find.text('每日唤醒上限'), findsOneWidget);
     expect(find.text('每日消息条数上限'), findsOneWidget);
     final switchFinder = find.byType(Switch);
     expect(tester.widget<Switch>(switchFinder).value, isTrue);
@@ -399,16 +424,15 @@ void main() {
     await tester.pump();
     expect(tester.widget<Switch>(switchFinder).value, isFalse);
 
-    await tester.tap(find.byTooltip('增加每半天唤醒上限'));
+    await tester.tap(find.byTooltip('增加每日唤醒上限'));
     await tester.pump();
     await tester.tap(find.byTooltip('增加每日消息条数上限'));
     await tester.pump();
 
     // Status & logs
     expect(find.text('今日状态与最近记录'), findsOneWidget);
-    expect(find.text('上午已唤醒'), findsOneWidget);
-    expect(find.text('1 次'), findsOneWidget);
-    expect(find.text('2 次'), findsOneWidget);
+    expect(find.text('今日已唤醒'), findsOneWidget);
+    expect(find.text('3 次'), findsOneWidget);
     expect(find.text('今日已发送'), findsOneWidget);
     expect(find.text('3 条'), findsOneWidget);
     expect(find.text('已发送'), findsOneWidget);
@@ -432,7 +456,7 @@ void main() {
     expect(api.patches, hasLength(1));
     final saved = api.patches.single;
     expect(saved['enabled'], isFalse);
-    expect(saved['max_wakeups_per_half_day'], 3);
+    expect(saved['max_wakeups_per_day'], 5);
     expect(saved['max_messages_per_day'], 5);
     expect(saved['custom_prompt'], '每天提醒喝水');
     expect(find.text('随机唤醒设置已保存'), findsOneWidget);

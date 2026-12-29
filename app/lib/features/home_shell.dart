@@ -6,7 +6,15 @@ import 'package:material_ui/material_ui.dart';
 
 import '../core/brand.dart';
 import '../core/config.dart';
-import '../core/models.dart' show Message, ProfileInfo, AttachmentInfo;
+import '../core/models.dart'
+    show
+        Message,
+        ProfileInfo,
+        AttachmentInfo,
+        ServerConnectionStatus,
+        ServerHealthStatus,
+        hermesHealthLabel,
+        serverConnectionLabel;
 import '../core/native_bridge.dart';
 import '../core/providers.dart';
 import '../core/realtime.dart';
@@ -78,12 +86,11 @@ class _HomeShellState extends ConsumerState<HomeShell> {
       NativeBridge.syncConfig(
         config,
         initialCursor: ref.read(apiProvider)?.cursor,
-        assistantName: config.assistantNameOverride.trim().isNotEmpty
-            ? config.assistantNameOverride.trim()
-            : profile?.assistantName,
+        assistantName: effectiveAssistantName(config, profile),
       ),
     );
     if (!config.isConfigured) {
+      ref.read(serverHealthProvider.notifier).reset();
       ref.read(chatControllerProvider.notifier).setOnline(false);
       return;
     }
@@ -105,6 +112,13 @@ class _HomeShellState extends ConsumerState<HomeShell> {
       unawaited(ref.read(feedControllerProvider.notifier).refresh(preserveError: true));
     } else if (type == 'profile.updated') {
       ref.invalidate(profileProvider);
+    } else if (type == 'server.health') {
+      final payload = envelope['payload'];
+      if (payload is Map) {
+        ref
+            .read(serverHealthProvider.notifier)
+            .applyEvent(payload.cast<String, dynamic>());
+      }
     }
   }
 
@@ -300,87 +314,119 @@ class _HomeShellState extends ConsumerState<HomeShell> {
     );
   }
 
-  void _openAssistantStatusSheet(AppConfig config, ChatState chat, ProfileInfo? profile) {
+  void _openAssistantStatusSheet() {
     _dismissKeyboard();
-    final p = context.talaria;
-    final name = config.assistantNameOverride.trim().isNotEmpty
-        ? config.assistantNameOverride.trim()
-        : (profile?.assistantName ?? 'Hermes');
-    final avatar = config.assistantAvatarOverride.trim().isNotEmpty
-        ? config.assistantAvatarOverride.trim()
-        : profile?.avatarUrl;
     showModalBottomSheet<void>(
       context: context,
       useSafeArea: true,
-      builder: (ctx) => Padding(
-        padding: const EdgeInsets.fromLTRB(20, 4, 20, 24),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Row(
+      builder: (ctx) => Consumer(
+        builder: (ctx, sheetRef, _) {
+          final p = ctx.talaria;
+          final config = sheetRef.watch(configProvider);
+          final chat = sheetRef.watch(chatControllerProvider);
+          final profile = sheetRef.watch(profileProvider).value;
+          final connection = sheetRef.watch(serverConnectionStatusProvider);
+          final health = sheetRef.watch(serverHealthProvider);
+          final name = effectiveAssistantName(config, profile);
+          final avatar = effectiveAssistantAvatar(config, profile);
+          final statusColor = switch (connection) {
+            ServerConnectionStatus.online => p.success,
+            ServerConnectionStatus.degraded => p.warning,
+            ServerConnectionStatus.offline => p.textSubtle,
+          };
+          final statusText = chat.streaming
+              ? (chat.activity.isNotEmpty ? chat.activity : '思考中…')
+              : switch (connection) {
+                  ServerConnectionStatus.online =>
+                    '在线 · ${hermesHealthLabel(health)}',
+                  ServerConnectionStatus.degraded => hermesHealthLabel(health),
+                  ServerConnectionStatus.offline => config.isConfigured
+                      ? 'Talaria Server 未连接'
+                      : '尚未配置服务器连接',
+                };
+          return SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(20, 4, 20, 24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                AssistantAvatar(avatarUrl: avatar, size: 52, thinking: chat.streaming),
-                const SizedBox(width: 14),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(name, style: Theme.of(ctx).textTheme.titleLarge),
-                      const SizedBox(height: 2),
-                      Row(
+                Row(
+                  children: [
+                    AssistantAvatar(avatarUrl: avatar, size: 52, thinking: chat.streaming),
+                    const SizedBox(width: 14),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          StatusDot(
-                            color: chat.online ? p.success : p.textSubtle,
-                            pulse: chat.streaming,
-                            useBrandGradient: chat.streaming,
-                          ),
-                          const SizedBox(width: 6),
-                          Flexible(
-                            child: Text(
-                              chat.streaming
-                                  ? (chat.activity.isNotEmpty ? chat.activity : '思考中…')
-                                  : (chat.online ? '实时连接已建立' : '当前离线'),
-                              style: Theme.of(ctx).textTheme.bodySmall,
-                            ),
+                          Text(name, style: Theme.of(ctx).textTheme.titleLarge),
+                          const SizedBox(height: 2),
+                          Row(
+                            children: [
+                              StatusDot(
+                                color: statusColor,
+                                pulse: chat.streaming ||
+                                    connection == ServerConnectionStatus.online,
+                                useBrandGradient: chat.streaming,
+                              ),
+                              const SizedBox(width: 6),
+                              Flexible(
+                                child: Text(
+                                  statusText,
+                                  style: Theme.of(ctx).textTheme.bodySmall,
+                                ),
+                              ),
+                            ],
                           ),
                         ],
                       ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 16),
+                Container(
+                  padding: const EdgeInsets.all(14),
+                  decoration: BoxDecoration(
+                    color: p.surfaceSoft,
+                    borderRadius: BorderRadius.circular(18),
+                  ),
+                  child: Column(
+                    children: [
+                      _InfoRow(
+                        label: '服务地址',
+                        value: config.isConfigured ? config.baseUrl : '未配置',
+                      ),
+                      const SizedBox(height: 8),
+                      _InfoRow(
+                        label: '连接状态',
+                        value: serverConnectionLabel(connection, health),
+                      ),
+                      if (profile != null || connection != ServerConnectionStatus.offline) ...[
+                        const SizedBox(height: 8),
+                        _InfoRow(label: '当前模型', value: profile?.model ?? 'hermes-agent'),
+                        const SizedBox(height: 8),
+                        _InfoRow(
+                          label: 'Hermes 状态',
+                          value: connection == ServerConnectionStatus.offline
+                              ? '等待重新连接'
+                              : health.hermesStatus,
+                        ),
+                      ],
                     ],
                   ),
                 ),
+                const SizedBox(height: 14),
+                FilledButton.icon(
+                  onPressed: () {
+                    Navigator.of(ctx).pop();
+                    unawaited(_openSettings());
+                  },
+                  icon: const Icon(Icons.tune_rounded, size: 18),
+                  label: const Text('前往设置'),
+                ),
               ],
             ),
-            const SizedBox(height: 16),
-            Container(
-              padding: const EdgeInsets.all(14),
-              decoration: BoxDecoration(
-                color: p.surfaceSoft,
-                borderRadius: BorderRadius.circular(18),
-              ),
-              child: Column(
-                children: [
-                  _InfoRow(label: '服务地址', value: config.isConfigured ? config.baseUrl : '未配置'),
-                  if (profile != null) ...[
-                    const SizedBox(height: 8),
-                    _InfoRow(label: '当前模型', value: profile.model),
-                    const SizedBox(height: 8),
-                    _InfoRow(label: 'Hermes 状态', value: profile.hermesStatus),
-                  ],
-                ],
-              ),
-            ),
-            const SizedBox(height: 14),
-            FilledButton.icon(
-              onPressed: () {
-                Navigator.of(ctx).pop();
-                unawaited(_openSettings());
-              },
-              icon: const Icon(Icons.tune_rounded, size: 18),
-              label: const Text('前往设置'),
-            ),
-          ],
-        ),
+          );
+        },
       ),
     );
   }
@@ -389,9 +435,7 @@ class _HomeShellState extends ConsumerState<HomeShell> {
     _dismissKeyboard();
     final config = ref.read(configProvider);
     final profile = ref.read(profileProvider).value;
-    final assistantName = config.assistantNameOverride.trim().isNotEmpty
-        ? config.assistantNameOverride.trim()
-        : (profile?.assistantName ?? 'Hermes');
+    final assistantName = effectiveAssistantName(config, profile);
     showDialog<void>(
       context: context,
       builder: (_) => _MessageSearchDialog(
@@ -432,6 +476,7 @@ class _HomeShellState extends ConsumerState<HomeShell> {
           previous.baseUrl != next.baseUrl || previous.token != next.token;
       if (connectionChanged) {
         _disposeRealtime();
+        ref.read(serverHealthProvider.notifier).reset();
         ref.read(pendingQuoteProvider.notifier).clear();
         ref.read(draftProvider.notifier).clear();
         unawaited(
@@ -448,9 +493,7 @@ class _HomeShellState extends ConsumerState<HomeShell> {
         unawaited(
           NativeBridge.syncConfig(
             next,
-            assistantName: next.assistantNameOverride.trim().isNotEmpty
-                ? next.assistantNameOverride.trim()
-                : profile?.assistantName,
+            assistantName: effectiveAssistantName(next, profile),
           ),
         );
       }
@@ -459,6 +502,8 @@ class _HomeShellState extends ConsumerState<HomeShell> {
     final unread = feed.unreadCount;
     final hasCompact = ref.watch(commandsProvider).value?.any((c) => c.name == 'compact') ?? false;
     final hasActiveSelection = ref.watch(activeTextSelectionProvider);
+    final connectionStatus = ref.watch(serverConnectionStatusProvider);
+    final health = ref.watch(serverHealthProvider);
 
     return Scaffold(
       key: _scaffoldKey,
@@ -468,7 +513,7 @@ class _HomeShellState extends ConsumerState<HomeShell> {
       onDrawerChanged: (opened) {
         if (opened) _dismissKeyboard();
       },
-      drawer: _buildDrawer(context, config, unread),
+      drawer: _buildDrawer(context, config, unread, connectionStatus, health),
       body: Column(
         children: [
           _FloatingTopBar(
@@ -479,7 +524,7 @@ class _HomeShellState extends ConsumerState<HomeShell> {
             unreadCount: unread,
             hasCompact: hasCompact,
             onOpenDrawer: _openDrawer,
-            onTapAssistant: () => _openAssistantStatusSheet(config, chat, profile),
+            onTapAssistant: _openAssistantStatusSheet,
             onChatMenu: _onChatMenu,
             onRefreshFeed: () => ref.read(feedControllerProvider.notifier).refresh(),
           ),
@@ -549,9 +594,27 @@ class _HomeShellState extends ConsumerState<HomeShell> {
     );
   }
 
-  Widget _buildDrawer(BuildContext context, AppConfig config, int unread) {
+  Widget _buildDrawer(
+    BuildContext context,
+    AppConfig config,
+    int unread,
+    ServerConnectionStatus connectionStatus,
+    ServerHealthStatus health,
+  ) {
     final p = context.talaria;
     final textTheme = Theme.of(context).textTheme;
+    final statusColor = switch (connectionStatus) {
+      ServerConnectionStatus.online => p.success,
+      ServerConnectionStatus.degraded => p.warning,
+      ServerConnectionStatus.offline => p.textSubtle,
+    };
+    final statusTitle = serverConnectionLabel(connectionStatus, health);
+    final statusDetail = switch (connectionStatus) {
+      ServerConnectionStatus.online => 'Talaria 与 Hermes 正常',
+      ServerConnectionStatus.degraded => 'Talaria 已连接，Hermes 不可用',
+      ServerConnectionStatus.offline =>
+        config.isConfigured ? 'Talaria Server 未连接' : '尚未配置服务器连接',
+    };
     void go(int index) {
       _dismissKeyboard();
       Navigator.of(context).pop();
@@ -635,17 +698,57 @@ class _HomeShellState extends ConsumerState<HomeShell> {
             ),
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
-              child: Align(
-                alignment: Alignment.centerLeft,
-                child: FloatingCircleButton(
-                  tooltip: '设置',
-                  size: 44,
-                  icon: const Icon(Icons.settings_outlined),
-                  onPressed: () {
-                    Navigator.of(context).pop();
-                    unawaited(_openSettings());
-                  },
-                ),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Row(
+                      children: [
+                        StatusDot(
+                          color: statusColor,
+                          size: 8,
+                          pulse: connectionStatus == ServerConnectionStatus.online,
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(
+                                statusTitle,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: textTheme.labelMedium?.copyWith(
+                                  color: p.textPrimary,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                              Text(
+                                statusDetail,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: textTheme.labelSmall?.copyWith(
+                                  color: p.textSubtle,
+                                  fontSize: 10.5,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  FloatingCircleButton(
+                    tooltip: '设置',
+                    size: 44,
+                    icon: const Icon(Icons.settings_outlined),
+                    onPressed: () {
+                      Navigator.of(context).pop();
+                      unawaited(_openSettings());
+                    },
+                  ),
+                ],
               ),
             ),
           ],
@@ -807,12 +910,8 @@ class _AssistantHeroIdentity extends StatelessWidget {
   Widget build(BuildContext context) {
     final p = context.talaria;
     final textTheme = Theme.of(context).textTheme;
-    final name = config.assistantNameOverride.trim().isNotEmpty
-        ? config.assistantNameOverride.trim()
-        : (profile?.assistantName ?? 'Hermes');
-    final avatar = config.assistantAvatarOverride.trim().isNotEmpty
-        ? config.assistantAvatarOverride.trim()
-        : profile?.avatarUrl;
+    final name = effectiveAssistantName(config, profile);
+    final avatar = effectiveAssistantAvatar(config, profile);
 
     final activeHint = chat.command.isNotEmpty
         ? '执行 ${chat.command}'

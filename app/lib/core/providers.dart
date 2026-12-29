@@ -34,11 +34,32 @@ final commandsProvider = FutureProvider<List<SlashCommand>>((ref) async {
   }
 });
 
+class ServerHealthNotifier extends Notifier<ServerHealthStatus> {
+  @override
+  ServerHealthStatus build() => const ServerHealthStatus();
+
+  void syncFromProfile(ProfileInfo? profile) {
+    if (profile == null) return;
+    state = ServerHealthStatus.fromProfile(profile);
+  }
+
+  void applyEvent(Map<String, dynamic> payload) {
+    state = ServerHealthStatus.fromJson(payload);
+  }
+
+  void reset() => state = const ServerHealthStatus();
+}
+
+final serverHealthProvider =
+    NotifierProvider<ServerHealthNotifier, ServerHealthStatus>(ServerHealthNotifier.new);
+
 final profileProvider = FutureProvider<ProfileInfo?>((ref) async {
   final api = ref.watch(apiProvider);
   if (api == null) return null;
   try {
-    return await api.getProfile();
+    final profile = await api.getProfile();
+    ref.read(serverHealthProvider.notifier).syncFromProfile(profile);
+    return profile;
   } on TalariaApiException {
     return null;
   }
@@ -902,6 +923,15 @@ class ChatController extends Notifier<ChatState> {
 }
 
 final chatControllerProvider = NotifierProvider<ChatController, ChatState>(ChatController.new);
+
+final serverConnectionStatusProvider = Provider<ServerConnectionStatus>((ref) {
+  final wsOnline = ref.watch(chatControllerProvider.select((state) => state.online));
+  final health = ref.watch(serverHealthProvider);
+  if (!wsOnline) return ServerConnectionStatus.offline;
+  return health.hermesReachable
+      ? ServerConnectionStatus.online
+      : ServerConnectionStatus.degraded;
+});
 
 String _connectionCacheKey(String baseUrl, String token) {
   final normalizedUrl = baseUrl.trim();

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import uuid
 from contextlib import suppress
@@ -17,6 +18,10 @@ from .db.repository import public_attachment
 from .interactions import build_interaction_receipt
 from .turns import ChatService, Conflict
 from .wakeup import WakeupService
+
+logger = logging.getLogger("talaria.services")
+
+HERMES_HEALTH_POLL_SECONDS = 25.0
 
 
 class NotFound(LookupError):
@@ -45,14 +50,91 @@ class Services:
         self.commands = commands
         self.chat = ChatService(self)
         self.wakeup = WakeupService(self)
+        self.health_poll_interval = HERMES_HEALTH_POLL_SECONDS
+        self._health_state: dict[str, Any] = {"status": "unknown", "reachable": False}
+        self._health_initialized = False
+        self._health_task: asyncio.Task | None = None
 
     async def close(self) -> None:
+        await self.stop_health_monitor()
         await self.wakeup.close()
         await self.chat.close()
         with suppress(Exception):
             await self.commands.close()
         with suppress(Exception):
             await self.hermes.close()
+
+    # --------------------------------------------------------------- hermes health
+    async def _read_hermes_health(self) -> dict[str, Any]:
+        health: dict[str, Any] = {"status": "unknown", "reachable": False}
+        if hasattr(self.hermes, "health"):
+            try:
+                result = await self.hermes.health()
+                if isinstance(result, dict):
+                    health = {
+                        "status": str(result.get("status") or "unknown"),
+                        "reachable": bool(result.get("reachable")),
+                    }
+                    if result.get("error"):
+                        health["error"] = str(result["error"])[:300]
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - health probe must stay lightweight
+                health = {
+                    "status": "unreachable",
+                    "reachable": False,
+                    "error": (str(exc) or type(exc).__name__)[:300],
+                }
+        return health
+
+    def server_health_payload(self, health: dict[str, Any] | None = None) -> dict[str, Any]:
+        current = health if health is not None else self._health_state
+        payload: dict[str, Any] = {
+            "hermes_reachable": bool(current.get("reachable")),
+            "hermes_status": str(current.get("status") or "unknown"),
+        }
+        if current.get("error"):
+            payload["error"] = str(current["error"])
+        return payload
+
+    async def probe_hermes_health(self) -> dict[str, Any]:
+        health = await self._read_hermes_health()
+        previous = self._health_state
+        self._health_state = health
+        changed = (
+            bool(previous.get("reachable")) != bool(health.get("reachable"))
+            or str(previous.get("status") or "unknown")
+            != str(health.get("status") or "unknown")
+        )
+        if self._health_initialized and changed:
+            await self.emit("server.health", self.server_health_payload(health))
+        self._health_initialized = True
+        return dict(health)
+
+    def start_health_monitor(self) -> None:
+        if self._health_task is not None and not self._health_task.done():
+            return
+        self._health_task = asyncio.create_task(
+            self._health_monitor_loop(), name="talaria-hermes-health"
+        )
+
+    async def stop_health_monitor(self) -> None:
+        task = self._health_task
+        self._health_task = None
+        if task is not None and not task.done():
+            task.cancel()
+            with suppress(asyncio.CancelledError, Exception):
+                await task
+
+    async def _health_monitor_loop(self) -> None:
+        while True:
+            try:
+                await asyncio.sleep(self.health_poll_interval)
+                await self.probe_hermes_health()
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 - keep monitor alive
+                logger.exception("Hermes health probe failed")
 
     async def emit(
         self,
@@ -236,6 +318,17 @@ class Services:
         meta = await self.repo.get_attachment(attachment_id)
         if meta is None:
             raise NotFound(attachment_id)
+        return meta
+
+    async def upload_profile_avatar(
+        self,
+        filename: str,
+        mime_type: str | None,
+        data: bytes,
+    ) -> dict[str, Any]:
+        meta = await self.save_attachment(filename, mime_type, data)
+        if meta.get("kind") != "image":
+            raise ValueError("头像必须为图片文件")
         return meta
 
     async def publish_feed(
@@ -504,10 +597,7 @@ class Services:
 
     async def profile_view(self) -> dict[str, Any]:
         profile = await self.repo.get_profile()
-        health: dict[str, Any] = {"status": "unknown", "reachable": False}
-        if hasattr(self.hermes, "health"):
-            with suppress(Exception):
-                health = await self.hermes.health()
+        health = await self.probe_hermes_health()
         return {
             **profile,
             "assistant": profile["assistant"],

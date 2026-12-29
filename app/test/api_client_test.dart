@@ -126,5 +126,8 @@ void main() {
     expect(config.baseUrl, 'https://lab.example.com:8765');
     expect(config.endpoint('/api/v1/messages', {'limit': '10'}).toString(), 'https://lab.example.com:8765/api/v1/messages?limit=10');
     expect(config.wsUri(since: 12).toString(), 'wss://lab.example.com:8765/api/v1/ws?since=12');
+    final healthUri = config.wsUri(since: 12, includeHealth: true);
+    expect(healthUri.queryParameters['since'], '12');
+    expect(healthUri.queryParameters['health'], '1');
   });
 }

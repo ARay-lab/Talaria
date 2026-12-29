@@ -37,6 +37,13 @@ class _IssueTestApi extends TalariaApi {
   final List<Message> initialMessages;
   final List<Map<String, dynamic>> sentTurns = [];
   final List<int?> stoppedTurns = [];
+  final List<Map<String, dynamic>> profilePatches = [];
+  ProfileInfo profileInfo = const ProfileInfo(
+    assistantName: 'ServerBot',
+    model: 'm',
+    hermesStatus: 'ok',
+    hermesReachable: true,
+  );
   final Map<int, StreamController<SseFrame>> controllers = {};
   int _nextTurnId = 100;
 
@@ -85,8 +92,32 @@ class _IssueTestApi extends TalariaApi {
   Future<FeedPage> getFeed({bool includeArchived = false}) async => const FeedPage(items: [], unreadCount: 0);
 
   @override
-  Future<ProfileInfo> getProfile() async =>
-      const ProfileInfo(assistantName: 'ServerBot', model: 'm', hermesStatus: 'ok');
+  Future<ProfileInfo> getProfile() async => profileInfo;
+
+  @override
+  Future<ProfileInfo> patchProfile({
+    String? name,
+    String? avatarUrl,
+    bool updateAvatar = false,
+    String? themeMode,
+  }) async {
+    profilePatches.add({
+      'name': name,
+      'avatar_url': avatarUrl,
+      'update_avatar': updateAvatar,
+    });
+    profileInfo = ProfileInfo(
+      assistantName:
+          name == null ? profileInfo.assistantName : (name.trim().isEmpty ? 'Hermes' : name.trim()),
+      avatarUrl: updateAvatar ? avatarUrl : profileInfo.avatarUrl,
+      themeMode: themeMode ?? profileInfo.themeMode,
+      unreadFeedCount: profileInfo.unreadFeedCount,
+      hermesStatus: profileInfo.hermesStatus,
+      hermesReachable: profileInfo.hermesReachable,
+      model: profileInfo.model,
+    );
+    return profileInfo;
+  }
 
   @override
   Future<List<SlashCommand>> getCommands() async => const [];
@@ -597,12 +628,20 @@ void main() {
     expect(controller.offset, closeTo(controller.position.maxScrollExtent, 2.0));
   });
 
-  testWidgets('#35: AssistantIdentitySettingsPage independently saves custom name', (tester) async {
-    SharedPreferences.setMockInitialValues({});
+  testWidgets('#35: AssistantIdentitySettingsPage persists custom name to server profile', (tester) async {
+    SharedPreferences.setMockInitialValues({
+      'talaria.server_url': 'http://fake.test',
+      'talaria.token': 'tok',
+    });
     final prefs = await SharedPreferences.getInstance();
+    final api = _IssueTestApi();
+    addTearDown(api.close);
     await tester.pumpWidget(
       ProviderScope(
-        overrides: [sharedPreferencesProvider.overrideWithValue(prefs)],
+        overrides: [
+          sharedPreferencesProvider.overrideWithValue(prefs),
+          apiProvider.overrideWithValue(api),
+        ],
         child: const TalariaApp(),
       ),
     );
@@ -616,8 +655,11 @@ void main() {
     await tester.pumpAndSettle();
 
     await tester.enterText(find.byType(TextField).first, '小飞鞋');
+    await tester.ensureVisible(find.text('保存形象设置'));
     await tester.tap(find.text('保存形象设置'));
     await tester.pumpAndSettle();
+    expect(api.profilePatches.last['name'], '小飞鞋');
+    expect(api.profileInfo.assistantName, '小飞鞋');
 
     // Pop subpage and settings home back to Chat.
     await tester.tap(find.byTooltip('返回'));

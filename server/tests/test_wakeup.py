@@ -12,7 +12,7 @@ import pytest
 from mcp.server.mcpserver.exceptions import ToolError
 
 from talaria_server.config import Settings
-from talaria_server.db import Database
+from talaria_server.db import Database, Repository
 from talaria_server.hermes import HermesClient
 from talaria_server.mcp.tools import send_message_tool
 from talaria_server.wakeup import (
@@ -79,7 +79,7 @@ async def _configure(services, **overrides):
         "timezone": "Asia/Shanghai",
         "quiet_start": "00:00",
         "quiet_end": "00:00",
-        "max_wakeups_per_half_day": 2,
+        "max_wakeups_per_day": 4,
         "max_messages_per_day": 4,
         "cooldown_hours": 0.5,
         "probability": 0.2,
@@ -115,11 +115,42 @@ async def test_wakeup_defaults_get_requires_auth_and_returns_default_config(
     assert data["configured"] is True
     assert data["config"] == DEFAULT_CONFIG
     assert data["recent_logs"] == []
-    assert data["state"]["am_wakeups"] == 0
-    assert data["state"]["pm_wakeups"] == 0
+    assert data["state"]["daily_wakeups"] == 0
+    assert "am_wakeups" not in data["state"]
+    assert "pm_wakeups" not in data["state"]
+    assert "current_half" not in data["state"]
     assert data["state"]["daily_sent"] == 0
     assert data["state"]["day_key"]
     assert data["state"]["timezone"] == "Asia/Shanghai"
+
+
+async def test_legacy_wakeup_config_migrates_to_daily_limit_and_removes_old_key(app):
+    services = app.state.services
+    legacy = {
+        **DEFAULT_CONFIG,
+        "max_wakeups_per_half_day": 7,
+    }
+    legacy.pop("max_wakeups_per_day", None)
+    await services.repo.set_app_setting("wakeup", legacy)
+
+    config = await services.wakeup.load_config()
+    assert config["max_wakeups_per_day"] == 14
+    assert "max_wakeups_per_half_day" not in config
+    stored = await services.repo.get_app_setting("wakeup")
+    assert stored["max_wakeups_per_day"] == 14
+    assert "max_wakeups_per_half_day" not in stored
+
+    # Values above the new range are capped at 20.
+    stored["max_wakeups_per_day"] = None
+    stored.pop("max_wakeups_per_day")
+    stored["max_wakeups_per_half_day"] = 15
+    await services.repo.set_app_setting("wakeup", stored)
+    assert (await services.wakeup.load_config())["max_wakeups_per_day"] == 20
+
+    # PATCH with the legacy key remains accepted for old clients.
+    patched = await services.wakeup.update_config({"max_wakeups_per_half_day": 3})
+    assert patched["max_wakeups_per_day"] == 6
+    assert "max_wakeups_per_half_day" not in patched
 
 
 def test_quiet_hours_cross_midnight_same_day_and_equal_bounds():
@@ -207,13 +238,13 @@ async def test_active_turn_and_recent_chat_grace_skip(app, settings):
     assert fake.calls == []
 
 
-async def test_half_day_limit_and_natural_day_reset_am_pm_split(app, settings):
+async def test_daily_wakeup_limit_and_natural_day_reset_without_am_pm_split(app, settings):
     services = app.state.services
-    now = datetime(2026, 12, 29, 4, 0, tzinfo=timezone.utc)  # 2026-12-29 12:00 pm
+    now = datetime(2026, 12, 29, 4, 0, tzinfo=timezone.utc)  # 2026-12-29 12:00 Shanghai
     fake = _setup(services, now, rng_value=0.0, mode="silent")
     await _configure(
         services,
-        max_wakeups_per_half_day=1,
+        max_wakeups_per_day=1,
         max_messages_per_day=10,
         cooldown_hours=0.5,
     )
@@ -222,42 +253,35 @@ async def test_half_day_limit_and_natural_day_reset_am_pm_split(app, settings):
     assert first["outcome"] == "woken_silent"
     state = await services.repo.get_wakeup_state()
     assert state["day_key"] == "2026-12-29"
-    assert state["am_wakeups"] == 0
-    assert state["pm_wakeups"] == 1
+    assert state["daily_wakeups"] == 1
     assert state["daily_sent"] == 0
 
-    # Cooldown elapsed but pm half-day slot is already full.
+    # Cooldown elapsed, but the natural-day wakeup slot is already full
+    # even in the other half of the day.
     services.wakeup.clock = lambda: now + timedelta(hours=3)
     limited = await services.wakeup.check_and_wake()
-    assert limited["outcome"] == "skipped_half_day_limit"
+    assert limited["outcome"] == "skipped_daily_wakeup_limit"
     assert "1" in limited["reason"]
+    assert "half" not in limited["details"]
 
-    # Cross local midnight -> counters reset; 00:30 is am.
+    # Cross local midnight -> counters reset while timestamps stay for cooldown.
     next_day = now + timedelta(hours=12, minutes=30)  # 2026-12-30 00:30 Shanghai
     services.wakeup.clock = lambda: next_day
     after_midnight = await services.wakeup.check_and_wake()
     assert after_midnight["outcome"] == "woken_silent"
     state = await services.repo.get_wakeup_state()
     assert state["day_key"] == "2026-12-30"
-    assert state["am_wakeups"] == 1
-    assert state["pm_wakeups"] == 0
+    assert state["daily_wakeups"] == 1
     assert state["daily_sent"] == 0
     # Last wake timestamp remains to prevent a midnight cooldown bypass.
     assert state["last_wakeup_at"] is not None
     assert len(fake.calls) == 2
 
-    # Half-day split: pm slot is independent from am.
+    # Same natural day afternoon still counts against the same daily limit.
     pm_time = next_day + timedelta(hours=12)  # 2026-12-30 12:30 Shanghai
     services.wakeup.clock = lambda: pm_time
-    pm_wake = await services.wakeup.check_and_wake()
-    assert pm_wake["outcome"] == "woken_silent"
-    state = await services.repo.get_wakeup_state()
-    assert state["am_wakeups"] == 1
-    assert state["pm_wakeups"] == 1
-
-    services.wakeup.clock = lambda: pm_time + timedelta(hours=3)
     pm_limited = await services.wakeup.check_and_wake()
-    assert pm_limited["outcome"] == "skipped_half_day_limit"
+    assert pm_limited["outcome"] == "skipped_daily_wakeup_limit"
 
 
 async def test_daily_limit_counts_sent_messages_only(app, settings):
@@ -265,7 +289,7 @@ async def test_daily_limit_counts_sent_messages_only(app, settings):
     now = datetime(2026, 12, 29, 4, 0, tzinfo=timezone.utc)
     fake = _setup(services, now, rng_value=0.0, mode="silent")
     await _configure(
-        services, max_messages_per_day=1, max_wakeups_per_half_day=5, cooldown_hours=0.5
+        services, max_messages_per_day=1, max_wakeups_per_day=5, cooldown_hours=0.5
     )
 
     silent = await services.wakeup.check_and_wake()
@@ -297,7 +321,7 @@ async def test_probability_cooldown_and_force_bypasses_gates(app, settings):
         services,
         probability=0.2,
         cooldown_hours=3.0,
-        max_wakeups_per_half_day=2,
+        max_wakeups_per_day=2,
         max_messages_per_day=4,
     )
 
@@ -326,7 +350,7 @@ async def test_probability_cooldown_and_force_bypasses_gates(app, settings):
         services,
         quiet_start="23:00",
         quiet_end="08:30",
-        max_wakeups_per_half_day=1,
+        max_wakeups_per_day=1,
         max_messages_per_day=1,
         cooldown_hours=24.0,
         probability=0.05,
@@ -334,8 +358,7 @@ async def test_probability_cooldown_and_force_bypasses_gates(app, settings):
     await services.repo.save_wakeup_state(
         {
             "day_key": "2026-12-29",
-            "am_wakeups": 1,
-            "pm_wakeups": 1,
+            "daily_wakeups": 2,
             "daily_sent": 1,
             "last_wakeup_at": _iso(quiet_night - timedelta(minutes=5)),
             "last_sent_at": _iso(quiet_night - timedelta(minutes=5)),
@@ -371,7 +394,7 @@ async def test_silent_wake_keeps_light_session_isolated_and_no_recent_chat_injec
     services = app.state.services
     now = datetime(2026, 12, 29, 4, 0, tzinfo=timezone.utc)  # 12:00 Shanghai, Tuesday
     fake = _setup(services, now, rng_value=0.0, mode="silent")
-    await _configure(services, recent_chat_grace_minutes=0, max_wakeups_per_half_day=3)
+    await _configure(services, recent_chat_grace_minutes=0, max_wakeups_per_day=3)
 
     segment = await services.repo.get_or_create_active_segment()
     recent = await services.repo.add_message(
@@ -402,7 +425,7 @@ async def test_silent_wake_keeps_light_session_isolated_and_no_recent_chat_injec
     assert call["conversation"].startswith("talaria-wakeup-2026-12-29-")
     assert call["session_key"] == f"{settings.hermes_session_key}:wakeup"
     state = await services.repo.get_wakeup_state()
-    assert state["am_wakeups"] == 0 and state["pm_wakeups"] == 1
+    assert state["daily_wakeups"] == 1
     assert state["daily_sent"] == 0
     assert state["last_wakeup_at"] == _iso(now)
     assert state["last_sent_at"] is None
@@ -411,7 +434,7 @@ async def test_silent_wake_keeps_light_session_isolated_and_no_recent_chat_injec
     await _configure(
         services,
         recent_chat_grace_minutes=0,
-        max_wakeups_per_half_day=3,
+        max_wakeups_per_day=3,
         custom_prompt="顺便看看天气。",
     )
     services.wakeup.clock = lambda: now + timedelta(hours=1)
@@ -426,7 +449,7 @@ async def test_woken_sent_and_woken_error_and_timeout(app, settings):
     services = app.state.services
     now = datetime(2026, 12, 29, 4, 0, tzinfo=timezone.utc)
     fake = _setup(services, now, rng_value=0.0, mode="send", text="新的主动消息")
-    await _configure(services, custom_prompt="", max_wakeups_per_half_day=5)
+    await _configure(services, custom_prompt="", max_wakeups_per_day=5)
 
     baseline = await services.repo.latest_proactive_message_id()
     sent = await services.wakeup.check_and_wake()
@@ -440,7 +463,7 @@ async def test_woken_sent_and_woken_error_and_timeout(app, settings):
     state = await services.repo.get_wakeup_state()
     assert state["daily_sent"] == 1
     assert state["last_sent_at"] is not None
-    assert state["pm_wakeups"] == 1
+    assert state["daily_wakeups"] == 1
 
     # Error from Hermes is logged as woken_error without raising.
     fake.mode = "error"
@@ -453,7 +476,7 @@ async def test_woken_sent_and_woken_error_and_timeout(app, settings):
     assert errored["details"]["error"] == "hermes exploded"
     state = await services.repo.get_wakeup_state()
     assert state["daily_sent"] == 1  # no message sent
-    assert state["pm_wakeups"] == 2
+    assert state["daily_wakeups"] == 2
 
     # Timeout is also caught as woken_error.
     fake.mode = "silent"
@@ -531,7 +554,7 @@ async def test_api_patch_validation_and_trigger_endpoints(
             "enabled": False,
             "quiet_start": "22:30",
             "quiet_end": "07:15",
-            "max_wakeups_per_half_day": 5,
+            "max_wakeups_per_day": 5,
             "max_messages_per_day": 9,
             "cooldown_hours": 1.5,
             "probability": 0.5,
@@ -544,7 +567,8 @@ async def test_api_patch_validation_and_trigger_endpoints(
     assert config["enabled"] is False
     assert config["quiet_start"] == "22:30"
     assert config["quiet_end"] == "07:15"
-    assert config["max_wakeups_per_half_day"] == 5
+    assert config["max_wakeups_per_day"] == 5
+    assert "max_wakeups_per_half_day" not in config
     assert config["max_messages_per_day"] == 9
     assert config["cooldown_hours"] == 1.5
     assert config["probability"] == 0.5
@@ -561,11 +585,24 @@ async def test_api_patch_validation_and_trigger_endpoints(
     assert partial.status_code == 200
     assert partial.json()["config"]["quiet_start"] == "22:30"
 
+    # Legacy PATCH key converts to the new natural-day field without error.
+    legacy = await client.patch(
+        "/api/v1/settings/wakeup",
+        headers=auth_headers,
+        json={"max_wakeups_per_half_day": 3},
+    )
+    assert legacy.status_code == 200, legacy.text
+    legacy_config = legacy.json()["config"]
+    assert legacy_config["max_wakeups_per_day"] == 6
+    assert "max_wakeups_per_half_day" not in legacy_config
+
     invalid_payloads = [
         {"quiet_start": "8:30"},
         {"quiet_end": "24:00"},
         {"timezone": "Mars/Olympus"},
         {"timezone": ""},
+        {"max_wakeups_per_day": 0},
+        {"max_wakeups_per_day": 21},
         {"max_wakeups_per_half_day": 0},
         {"max_wakeups_per_half_day": 11},
         {"max_messages_per_day": 21},
@@ -593,7 +630,7 @@ async def test_api_patch_validation_and_trigger_endpoints(
             "timezone": "Asia/Shanghai",
             "quiet_start": "00:00",
             "quiet_end": "00:00",
-            "max_wakeups_per_half_day": 3,
+            "max_wakeups_per_day": 3,
             "max_messages_per_day": 4,
             "cooldown_hours": 0.5,
             "probability": 0.2,
@@ -611,7 +648,7 @@ async def test_api_patch_validation_and_trigger_endpoints(
     dry_data = dry.json()
     assert dry_data["log"]["outcome"] == "dry_run_ready"
     assert dry_data["log"]["triggered"] is False
-    assert dry_data["state"]["am_wakeups"] == 0 and dry_data["state"]["pm_wakeups"] == 0
+    assert dry_data["state"]["daily_wakeups"] == 0
     assert fake.calls == []
     assert dry_data["recent_logs"][0]["outcome"] == "dry_run_ready"
 
@@ -697,8 +734,7 @@ async def test_wakeup_logs_trim_to_50_and_sqlite_migration_is_idempotent(
     assert state_cols == {
         "id",
         "day_key",
-        "am_wakeups",
-        "pm_wakeups",
+        "daily_wakeups",
         "daily_sent",
         "last_wakeup_at",
         "last_sent_at",
@@ -712,8 +748,7 @@ async def test_wakeup_logs_trim_to_50_and_sqlite_migration_is_idempotent(
     await repo.save_wakeup_state(
         {
             "day_key": "2026-12-29",
-            "am_wakeups": 1,
-            "pm_wakeups": 2,
+            "daily_wakeups": 3,
             "daily_sent": 3,
             "last_wakeup_at": "2026-12-29T04:00:00.000+00:00",
             "last_sent_at": "2026-12-29T04:01:00.000+00:00",
@@ -724,8 +759,7 @@ async def test_wakeup_logs_trim_to_50_and_sqlite_migration_is_idempotent(
     await repo.save_wakeup_state(
         {
             "day_key": "2026-12-29",
-            "am_wakeups": 4,
-            "pm_wakeups": 5,
+            "daily_wakeups": 9,
             "daily_sent": 6,
             "last_wakeup_at": None,
             "last_sent_at": None,
@@ -734,7 +768,7 @@ async def test_wakeup_logs_trim_to_50_and_sqlite_migration_is_idempotent(
         }
     )
     state = await repo.get_wakeup_state()
-    assert state is not None and state["am_wakeups"] == 4 and state["daily_sent"] == 6
+    assert state is not None and state["daily_wakeups"] == 9 and state["daily_sent"] == 6
     for index in range(60):
         await repo.add_wakeup_log(
             checked_at=f"2026-12-29T04:{index:02d}:00.000+00:00",
@@ -763,6 +797,58 @@ async def test_wakeup_logs_trim_to_50_and_sqlite_migration_is_idempotent(
         for row in await again.fetchall("SELECT content_md FROM messages")
     )
     await again.close()
+
+
+async def test_legacy_wakeup_state_migration_backfills_daily_wakeups(tmp_path: Path):
+    db_path = tmp_path / "legacy-state.db"
+    conn = sqlite3.connect(db_path)
+    conn.execute(
+        """
+        CREATE TABLE wakeup_state (
+            id INTEGER PRIMARY KEY CHECK(id = 1),
+            day_key TEXT NOT NULL,
+            am_wakeups INTEGER NOT NULL DEFAULT 0,
+            pm_wakeups INTEGER NOT NULL DEFAULT 0,
+            daily_sent INTEGER NOT NULL DEFAULT 0,
+            last_wakeup_at TEXT,
+            last_sent_at TEXT,
+            last_check_at TEXT,
+            updated_at TEXT NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        "INSERT INTO wakeup_state(id, day_key, am_wakeups, pm_wakeups, daily_sent, updated_at) "
+        "VALUES (1, '2026-12-29', 2, 3, 1, '2026-12-29T04:00:00.000+00:00')"
+    )
+    conn.commit()
+    conn.close()
+
+    db = Database(db_path)
+    await db.connect()
+    try:
+        row = await Repository(db).get_wakeup_state()
+        assert row is not None
+        assert row["daily_wakeups"] == 5
+        columns = {
+            r["name"] for r in await db.fetchall("PRAGMA table_info(wakeup_state)")
+        }
+        assert "daily_wakeups" in columns
+    finally:
+        await db.close()
+
+    # Re-running migration must not backfill/overwrite current daily_wakeups again.
+    conn = sqlite3.connect(db_path)
+    conn.execute("UPDATE wakeup_state SET daily_wakeups = 7 WHERE id = 1")
+    conn.commit()
+    conn.close()
+    db = Database(db_path)
+    await db.connect()
+    try:
+        row = await Repository(db).get_wakeup_state()
+        assert row is not None and row["daily_wakeups"] == 7
+    finally:
+        await db.close()
 
 
 def test_wakeup_scheduler_env_toggle(monkeypatch):
@@ -981,7 +1067,7 @@ async def test_chat_admitted_after_precheck_takes_priority(app, monkeypatch, bef
     state = await services.repo.get_wakeup_state()
     if before_launch:
         assert log["outcome"] == "skipped_active_chat"
-        assert not fake.calls and state["am_wakeups"] == 0
+        assert not fake.calls and state["daily_wakeups"] == 0
     else:
         assert "聊天活动" in log["reason"]
     assert state["daily_sent"] == 0
@@ -1157,7 +1243,7 @@ async def test_wakeup_works_out_of_the_box_via_main_hermes_and_main_mcp(tmp_path
         now = datetime(2026, 12, 29, 10, tzinfo=SHANGHAI)
         services.wakeup.clock = lambda: now
         services.wakeup.rng = lambda: 0.0
-        await _configure(services, max_messages_per_day=3, max_wakeups_per_half_day=3)
+        await _configure(services, max_messages_per_day=3, max_wakeups_per_day=3)
 
         headers = {"Authorization": "Bearer main-token"}
         async with httpx.AsyncClient(
@@ -1241,7 +1327,7 @@ async def test_manual_send_then_cancel_and_retry_after_restart(settings):
         assert not fake.calls
         assert await _message_count(services) == 1
         state = await services.repo.get_wakeup_state()
-        assert state["daily_sent"] == state["am_wakeups"] == 1
+        assert state["daily_sent"] == state["daily_wakeups"] == 1
 
 
 async def test_disable_after_precheck_prevents_reservation(app, monkeypatch):
@@ -1265,4 +1351,4 @@ async def test_disable_after_precheck_prevents_reservation(app, monkeypatch):
     assert (await task)["outcome"] == "skipped_disabled"
     assert not fake.calls
     state = await services.repo.get_wakeup_state()
-    assert state["last_wakeup_at"] is None and state["am_wakeups"] == 0
+    assert state["last_wakeup_at"] is None and state["daily_wakeups"] == 0

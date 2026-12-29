@@ -35,10 +35,8 @@ class MessageBubble extends ConsumerWidget {
 
   String _assistantName(WidgetRef ref) {
     final config = ref.read(configProvider);
-    if (config.assistantNameOverride.trim().isNotEmpty) {
-      return config.assistantNameOverride.trim();
-    }
-    return ref.read(profileProvider).value?.assistantName ?? 'Hermes';
+    final profile = ref.read(profileProvider).value;
+    return effectiveAssistantName(config, profile);
   }
 
   String _messagePlainText() {

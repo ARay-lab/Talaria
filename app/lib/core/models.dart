@@ -369,6 +369,7 @@ class ProfileInfo {
     this.unreadFeedCount = 0,
     this.hermesStatus = 'unknown',
     this.hermesReachable = false,
+    this.hermesError,
     this.model = 'hermes-agent',
   });
 
@@ -378,6 +379,7 @@ class ProfileInfo {
   final int unreadFeedCount;
   final String hermesStatus;
   final bool hermesReachable;
+  final String? hermesError;
   final String model;
 
   factory ProfileInfo.fromJson(Map<String, dynamic> json) {
@@ -387,11 +389,12 @@ class ProfileInfo {
     final health = _asMap(server['health']);
     return ProfileInfo(
       assistantName: '${assistant['name'] ?? 'Hermes'}',
-      avatarUrl: assistant['avatar_url']?.toString(),
+      avatarUrl: _parseOptionalString(assistant['avatar_url']),
       themeMode: '${theme['mode'] ?? 'system'}',
       unreadFeedCount: _asInt(json['unread_feed_count']),
       hermesStatus: '${health['status'] ?? 'unknown'}',
       hermesReachable: _asBool(health['reachable']),
+      hermesError: _parseOptionalString(health['error']),
       model: '${server['model'] ?? json['model'] ?? 'hermes-agent'}',
     );
   }
@@ -403,8 +406,60 @@ class ProfileInfo {
         'unread_feed_count': unreadFeedCount,
         'hermes_status': hermesStatus,
         'hermes_reachable': hermesReachable,
+        'hermes_error': hermesError,
         'model': model,
       };
+}
+
+class ServerHealthStatus {
+  const ServerHealthStatus({
+    this.hermesReachable = false,
+    this.hermesStatus = 'unknown',
+    this.error,
+  });
+
+  final bool hermesReachable;
+  final String hermesStatus;
+  final String? error;
+
+  factory ServerHealthStatus.fromJson(Map<String, dynamic> json) {
+    return ServerHealthStatus(
+      hermesReachable: _asBool(json['hermes_reachable'] ?? json['reachable']),
+      hermesStatus: '${json['hermes_status'] ?? json['status'] ?? 'unknown'}',
+      error: _parseOptionalString(json['error']),
+    );
+  }
+
+  factory ServerHealthStatus.fromProfile(ProfileInfo? profile) {
+    if (profile == null) return const ServerHealthStatus();
+    return ServerHealthStatus(
+      hermesReachable: profile.hermesReachable,
+      hermesStatus: profile.hermesStatus,
+      error: profile.hermesError,
+    );
+  }
+}
+
+enum ServerConnectionStatus { online, degraded, offline }
+
+String hermesHealthLabel(ServerHealthStatus health) {
+  if (health.hermesReachable) return 'Hermes 正常';
+  final status = health.hermesStatus.trim().toLowerCase();
+  if (status.isEmpty || status == 'unknown' || status == 'unreachable') {
+    return 'Hermes 未连接';
+  }
+  return 'Hermes 异常（${health.hermesStatus}）';
+}
+
+String serverConnectionLabel(
+  ServerConnectionStatus status,
+  ServerHealthStatus health,
+) {
+  return switch (status) {
+    ServerConnectionStatus.online => '在线',
+    ServerConnectionStatus.degraded => hermesHealthLabel(health),
+    ServerConnectionStatus.offline => '离线',
+  };
 }
 
 class WakeupConfig {
@@ -413,7 +468,7 @@ class WakeupConfig {
     this.timezone = 'Asia/Shanghai',
     this.quietStart = '23:00',
     this.quietEnd = '08:30',
-    this.maxWakeupsPerHalfDay = 2,
+    this.maxWakeupsPerDay = 4,
     this.maxMessagesPerDay = 4,
     this.cooldownHours = 3.0,
     this.probability = 0.2,
@@ -425,7 +480,7 @@ class WakeupConfig {
   final String timezone;
   final String quietStart;
   final String quietEnd;
-  final int maxWakeupsPerHalfDay;
+  final int maxWakeupsPerDay;
   final int maxMessagesPerDay;
   final double cooldownHours;
   final double probability;
@@ -435,13 +490,24 @@ class WakeupConfig {
   String get summaryLabel =>
       enabled ? '已开启 · $quietStart–$quietEnd 静默' : '已关闭';
 
+  static int _maxWakeupsFromJson(Map<String, dynamic> json) {
+    final direct = json['max_wakeups_per_day'];
+    if (direct != null) return _asInt(direct, 4);
+    final legacy = json['max_wakeups_per_half_day'];
+    if (legacy != null) {
+      final converted = _asInt(legacy, 2) * 2;
+      return converted.clamp(1, 20);
+    }
+    return 4;
+  }
+
   factory WakeupConfig.fromJson(Map<String, dynamic> json) {
     return WakeupConfig(
       enabled: json['enabled'] == null ? true : _asBool(json['enabled']),
       timezone: '${json['timezone'] ?? 'Asia/Shanghai'}',
       quietStart: '${json['quiet_start'] ?? '23:00'}',
       quietEnd: '${json['quiet_end'] ?? '08:30'}',
-      maxWakeupsPerHalfDay: _asInt(json['max_wakeups_per_half_day'], 2),
+      maxWakeupsPerDay: _maxWakeupsFromJson(json),
       maxMessagesPerDay: _asInt(json['max_messages_per_day'], 4),
       cooldownHours: _asDouble(json['cooldown_hours'], 3.0),
       probability: _asDouble(json['probability'], 0.2),
@@ -455,7 +521,7 @@ class WakeupConfig {
         'timezone': timezone,
         'quiet_start': quietStart,
         'quiet_end': quietEnd,
-        'max_wakeups_per_half_day': maxWakeupsPerHalfDay,
+        'max_wakeups_per_day': maxWakeupsPerDay,
         'max_messages_per_day': maxMessagesPerDay,
         'cooldown_hours': cooldownHours,
         'probability': probability,
@@ -468,7 +534,7 @@ class WakeupConfig {
     String? timezone,
     String? quietStart,
     String? quietEnd,
-    int? maxWakeupsPerHalfDay,
+    int? maxWakeupsPerDay,
     int? maxMessagesPerDay,
     double? cooldownHours,
     double? probability,
@@ -480,7 +546,7 @@ class WakeupConfig {
       timezone: timezone ?? this.timezone,
       quietStart: quietStart ?? this.quietStart,
       quietEnd: quietEnd ?? this.quietEnd,
-      maxWakeupsPerHalfDay: maxWakeupsPerHalfDay ?? this.maxWakeupsPerHalfDay,
+      maxWakeupsPerDay: maxWakeupsPerDay ?? this.maxWakeupsPerDay,
       maxMessagesPerDay: maxMessagesPerDay ?? this.maxMessagesPerDay,
       cooldownHours: cooldownHours ?? this.cooldownHours,
       probability: probability ?? this.probability,
@@ -493,40 +559,38 @@ class WakeupConfig {
 class WakeupState {
   const WakeupState({
     this.dayKey = '',
-    this.amWakeups = 0,
-    this.pmWakeups = 0,
+    this.dailyWakeups = 0,
     this.dailySent = 0,
     this.lastWakeupAt,
     this.lastSentAt,
     this.lastCheckAt,
     this.updatedAt,
     this.timezone,
-    this.currentHalf = 'am',
   });
 
   final String dayKey;
-  final int amWakeups;
-  final int pmWakeups;
+  final int dailyWakeups;
   final int dailySent;
   final String? lastWakeupAt;
   final String? lastSentAt;
   final String? lastCheckAt;
   final String? updatedAt;
   final String? timezone;
-  final String currentHalf;
 
   factory WakeupState.fromJson(Map<String, dynamic> json) {
+    final direct = json['daily_wakeups'];
+    final dailyWakeups = direct != null
+        ? _asInt(direct)
+        : _asInt(json['am_wakeups']) + _asInt(json['pm_wakeups']);
     return WakeupState(
       dayKey: '${json['day_key'] ?? ''}',
-      amWakeups: _asInt(json['am_wakeups']),
-      pmWakeups: _asInt(json['pm_wakeups']),
+      dailyWakeups: dailyWakeups,
       dailySent: _asInt(json['daily_sent']),
       lastWakeupAt: _parseOptionalString(json['last_wakeup_at']),
       lastSentAt: _parseOptionalString(json['last_sent_at']),
       lastCheckAt: _parseOptionalString(json['last_check_at']),
       updatedAt: _parseOptionalString(json['updated_at']),
       timezone: _parseOptionalString(json['timezone']),
-      currentHalf: '${json['current_half'] ?? 'am'}',
     );
   }
 }
@@ -560,6 +624,7 @@ class WakeupLogEntry {
         'skipped_active_chat' => '活跃对话避让',
         'skipped_quiet_hours' => '静默时段',
         'skipped_daily_limit' => '每日上限',
+        'skipped_daily_wakeup_limit' => '每日唤醒上限',
         'skipped_half_day_limit' => '半天上限',
         'skipped_cooldown' => '冷却中',
         'skipped_probability' => '概率未命中',

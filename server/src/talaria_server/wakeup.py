@@ -24,7 +24,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "timezone": "Asia/Shanghai",
     "quiet_start": "23:00",
     "quiet_end": "08:30",
-    "max_wakeups_per_half_day": 2,
+    "max_wakeups_per_day": 4,
     "max_messages_per_day": 4,
     "cooldown_hours": 3.0,
     "probability": 0.2,
@@ -32,11 +32,13 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "custom_prompt": "",
 }
 
+LEGACY_MAX_WAKEUPS_KEY = "max_wakeups_per_half_day"
+
 _WEEKDAYS = "一二三四五六日"
 _HHMM_RE = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
 
 _CONFIG_LIMITS = {
-    "max_wakeups_per_half_day": (1, 10),
+    "max_wakeups_per_day": (1, 20),
     "max_messages_per_day": (1, 20),
     "recent_chat_grace_minutes": (0, 240),
 }
@@ -124,8 +126,27 @@ def validate_config(config: dict[str, Any]) -> dict[str, Any]:
     return normalized
 
 
+def legacy_daily_wakeups(value: Any) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError("max_wakeups_per_half_day 必须为整数")
+    return min(20, value * 2)
+
+
+def _normalize_legacy_config(raw: Any) -> tuple[dict[str, Any], bool]:
+    if not isinstance(raw, dict):
+        return {}, False
+    stored = dict(raw)
+    changed = False
+    if LEGACY_MAX_WAKEUPS_KEY in stored:
+        legacy = stored.pop(LEGACY_MAX_WAKEUPS_KEY)
+        changed = True
+        if "max_wakeups_per_day" not in stored:
+            stored["max_wakeups_per_day"] = legacy_daily_wakeups(legacy)
+    return stored, changed
+
+
 def merge_config(raw: Any) -> dict[str, Any]:
-    stored = raw if isinstance(raw, dict) else {}
+    stored, _ = _normalize_legacy_config(raw)
     merged = {key: stored.get(key, value) for key, value in DEFAULT_CONFIG.items()}
     return validate_config(merged)
 
@@ -221,11 +242,22 @@ class WakeupService:
         return self._now().astimezone(ZoneInfo(config["timezone"]))
 
     async def load_config(self) -> dict[str, Any]:
-        return merge_config(await self.repo.get_app_setting(CONFIG_KEY))
+        raw = await self.repo.get_app_setting(CONFIG_KEY)
+        config = merge_config(raw)
+        if isinstance(raw, dict) and LEGACY_MAX_WAKEUPS_KEY in raw:
+            await self.repo.set_app_setting(CONFIG_KEY, config)
+        return config
 
     async def update_config(self, patch: dict[str, Any]) -> dict[str, Any]:
         if not isinstance(patch, dict):
             raise ValueError("配置必须为对象")
+        patch = dict(patch)
+        if LEGACY_MAX_WAKEUPS_KEY in patch:
+            legacy = patch.pop(LEGACY_MAX_WAKEUPS_KEY)
+            if legacy is None:
+                raise ValueError(f"{LEGACY_MAX_WAKEUPS_KEY} 不能为空")
+            if "max_wakeups_per_day" not in patch:
+                patch["max_wakeups_per_day"] = legacy_daily_wakeups(legacy)
         unknown = set(patch) - set(DEFAULT_CONFIG)
         if unknown:
             raise ValueError(f"未知配置项: {', '.join(sorted(unknown))}")
@@ -245,8 +277,7 @@ class WakeupService:
         if row is None:
             return {
                 "day_key": today,
-                "am_wakeups": 0,
-                "pm_wakeups": 0,
+                "daily_wakeups": 0,
                 "daily_sent": 0,
                 "last_wakeup_at": None,
                 "last_sent_at": None,
@@ -258,8 +289,7 @@ class WakeupService:
             # Natural-day rollover resets counters while keeping last timestamps
             # so cooldown still bridges midnight.
             state["day_key"] = today
-            state["am_wakeups"] = 0
-            state["pm_wakeups"] = 0
+            state["daily_wakeups"] = 0
             state["daily_sent"] = 0
         return state
 
@@ -269,15 +299,13 @@ class WakeupService:
     ) -> dict[str, Any]:
         return {
             "day_key": state["day_key"],
-            "am_wakeups": int(state.get("am_wakeups") or 0),
-            "pm_wakeups": int(state.get("pm_wakeups") or 0),
+            "daily_wakeups": int(state.get("daily_wakeups") or 0),
             "daily_sent": int(state.get("daily_sent") or 0),
             "last_wakeup_at": state.get("last_wakeup_at"),
             "last_sent_at": state.get("last_sent_at"),
             "last_check_at": state.get("last_check_at"),
             "updated_at": state.get("updated_at"),
             "timezone": timezone_name,
-            "current_half": "am" if local.hour < 12 else "pm",
         }
 
     async def get_payload(self) -> dict[str, Any]:
@@ -416,13 +444,11 @@ class WakeupService:
         config = await self.load_config()
         local = now.astimezone(ZoneInfo(config["timezone"]))
         today = local.date().isoformat()
-        half = "am" if local.hour < 12 else "pm"
         state = await self._effective_state(today)
         state["last_check_at"] = _iso(now)
         state["updated_at"] = _iso(now)
         details_base = {
             "day_key": today,
-            "half": half,
             "timezone": config["timezone"],
             "local_time": local.strftime("%Y-%m-%d %H:%M"),
             "force": bool(force),
@@ -464,13 +490,10 @@ class WakeupService:
                     "skipped_daily_limit",
                     f"今日主动消息已达上限 {config['max_messages_per_day']}",
                 )
-            half_count = (
-                state["am_wakeups"] if half == "am" else state["pm_wakeups"]
-            )
-            if half_count >= config["max_wakeups_per_half_day"]:
+            if state["daily_wakeups"] >= config["max_wakeups_per_day"]:
                 return await skip(
-                    "skipped_half_day_limit",
-                    f"当前半日唤醒已达上限 {config['max_wakeups_per_half_day']}",
+                    "skipped_daily_wakeup_limit",
+                    f"今日唤醒已达上限 {config['max_wakeups_per_day']}",
                 )
             last_wake = _parse_iso(state.get("last_wakeup_at"))
             if last_wake is not None:
@@ -515,7 +538,7 @@ class WakeupService:
             ):
                 raise WakeupConflict("请求已经执行")
             self._chat_count = chat_count
-            state[f"{half}_wakeups"] += 1
+            state["daily_wakeups"] = int(state.get("daily_wakeups") or 0) + 1
             state["last_wakeup_at"] = _iso(now)
             await self.repo.save_wakeup_state(state)
 

@@ -756,18 +756,17 @@ class Repository:
         async with self.db.transaction() as conn:
             await conn.execute(
                 "INSERT INTO wakeup_state("
-                "id, day_key, am_wakeups, pm_wakeups, daily_sent, last_wakeup_at, "
+                "id, day_key, daily_wakeups, daily_sent, last_wakeup_at, "
                 "last_sent_at, last_check_at, updated_at"
-                ") VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?) "
+                ") VALUES (1, ?, ?, ?, ?, ?, ?, ?) "
                 "ON CONFLICT(id) DO UPDATE SET "
-                "day_key = excluded.day_key, am_wakeups = excluded.am_wakeups, "
-                "pm_wakeups = excluded.pm_wakeups, daily_sent = excluded.daily_sent, "
+                "day_key = excluded.day_key, daily_wakeups = excluded.daily_wakeups, "
+                "daily_sent = excluded.daily_sent, "
                 "last_wakeup_at = excluded.last_wakeup_at, last_sent_at = excluded.last_sent_at, "
                 "last_check_at = excluded.last_check_at, updated_at = excluded.updated_at",
                 (
                     str(state["day_key"]),
-                    int(state.get("am_wakeups") or 0),
-                    int(state.get("pm_wakeups") or 0),
+                    int(state.get("daily_wakeups") or 0),
                     int(state.get("daily_sent") or 0),
                     state.get("last_wakeup_at"),
                     state.get("last_sent_at"),
