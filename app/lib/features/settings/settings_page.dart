@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../core/brand.dart';
 import '../../core/config.dart';
+import '../../core/models.dart';
 import '../../core/providers.dart';
 import '../../core/theme.dart';
 import '../../core/ui_primitives.dart';
@@ -30,16 +31,26 @@ class SettingsPage extends ConsumerWidget {
     final prefs = ref.watch(displayPrefs);
     final profile = ref.watch(profileProvider).value;
     final wakeup = ref.watch(wakeupSettingsProvider).value;
+    final connectionStatus = ref.watch(serverConnectionStatusProvider);
+    final health = ref.watch(serverHealthProvider);
 
-    final displayName = config.assistantNameOverride.trim().isNotEmpty
-        ? config.assistantNameOverride.trim()
-        : (profile?.assistantName ?? 'Hermes');
-    final displayAvatar = config.assistantAvatarOverride.trim().isNotEmpty
-        ? config.assistantAvatarOverride.trim()
-        : profile?.avatarUrl;
+    final displayName = effectiveAssistantName(config, profile);
+    final displayAvatar = effectiveAssistantAvatar(config, profile);
     final hostLabel = config.isConfigured
         ? config.baseUrl.replaceFirst(RegExp(r'^https?://'), '')
         : '未配置';
+    final statusColor = switch (connectionStatus) {
+      ServerConnectionStatus.online => p.success,
+      ServerConnectionStatus.degraded => p.warning,
+      ServerConnectionStatus.offline => p.textSubtle,
+    };
+    final model = profile?.model ?? 'hermes-agent';
+    final statusLine = switch (connectionStatus) {
+      ServerConnectionStatus.online => '$model · 在线 · ${hermesHealthLabel(health)}',
+      ServerConnectionStatus.degraded => '$model · ${hermesHealthLabel(health)}',
+      ServerConnectionStatus.offline =>
+        config.isConfigured ? 'Talaria Server 未连接' : '尚未配置服务器连接',
+    };
     final bottomInset = MediaQuery.viewPaddingOf(context).bottom;
 
     return SettingsScaffold(
@@ -79,17 +90,15 @@ class SettingsPage extends ConsumerWidget {
                           ),
                           const SizedBox(width: 8),
                           StatusDot(
-                            color: chat.online ? p.success : p.textSubtle,
+                            color: statusColor,
                             size: 7.5,
-                            pulse: chat.online,
+                            pulse: connectionStatus == ServerConnectionStatus.online,
                           ),
                         ],
                       ),
                       const SizedBox(height: 3),
                       Text(
-                        profile != null
-                            ? '${profile.model} · ${profile.hermesStatus}'
-                            : (config.isConfigured ? '等待服务端响应…' : '尚未配置服务器连接'),
+                        statusLine,
                         maxLines: 2,
                         overflow: TextOverflow.ellipsis,
                         style: textTheme.bodySmall?.copyWith(color: p.textMuted),

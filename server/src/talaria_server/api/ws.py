@@ -52,6 +52,16 @@ async def websocket_events(websocket: WebSocket) -> None:
             cursor = batch[-1].event_id
             if len(batch) < REPLAY_PAGE_SIZE:
                 break
+        health_mode = websocket.query_params.get("health", "")
+        if health_mode.lower() in {"1", "true", "yes"}:
+            services = websocket.app.state.services
+            await services.probe_hermes_health()
+            await send_json(
+                {
+                    "type": "server.health",
+                    "payload": services.server_health_payload(),
+                }
+            )
         while True:
             event = await queue.get()
             if event.event_id > last_event_id:

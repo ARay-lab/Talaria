@@ -230,9 +230,7 @@ class _ComposerState extends ConsumerState<Composer> with WidgetsBindingObserver
       });
     }
 
-    final assistantName = config.assistantNameOverride.trim().isNotEmpty
-        ? config.assistantNameOverride.trim()
-        : (profile?.assistantName ?? 'Hermes');
+    final assistantName = effectiveAssistantName(config, profile);
 
     final busy = chat.accepting || chat.command.isNotEmpty;
     final rawText = _controller.text.trimLeft();

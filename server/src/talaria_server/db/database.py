@@ -203,8 +203,7 @@ class Database:
             CREATE TABLE IF NOT EXISTS wakeup_state (
                 id INTEGER PRIMARY KEY CHECK(id = 1),
                 day_key TEXT NOT NULL,
-                am_wakeups INTEGER NOT NULL DEFAULT 0,
-                pm_wakeups INTEGER NOT NULL DEFAULT 0,
+                daily_wakeups INTEGER NOT NULL DEFAULT 0,
                 daily_sent INTEGER NOT NULL DEFAULT 0,
                 last_wakeup_at TEXT,
                 last_sent_at TEXT,
@@ -213,6 +212,16 @@ class Database:
             )
             """
         )
+        state_cols = await self._table_columns(conn, "wakeup_state")
+        if "daily_wakeups" not in state_cols:
+            await conn.execute(
+                "ALTER TABLE wakeup_state ADD COLUMN daily_wakeups INTEGER NOT NULL DEFAULT 0"
+            )
+            am_expr = "COALESCE(am_wakeups, 0)" if "am_wakeups" in state_cols else "0"
+            pm_expr = "COALESCE(pm_wakeups, 0)" if "pm_wakeups" in state_cols else "0"
+            await conn.execute(
+                f"UPDATE wakeup_state SET daily_wakeups = {am_expr} + {pm_expr}"
+            )
         await conn.execute(
             """
             CREATE TABLE IF NOT EXISTS wakeup_logs (

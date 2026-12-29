@@ -1,6 +1,9 @@
 import 'dart:io';
 
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
+
+import 'config.dart';
 
 /// Official Talaria brand palette (Nebula Violet-Cyan).
 abstract final class TalariaBrandColors {
@@ -280,9 +283,15 @@ class TalariaAppBadge extends StatelessWidget {
   }
 }
 
-/// Renders the user's custom assistant avatar (local file or URL) when provided,
-/// falling back smoothly to the official TalariaAppBadge.
-class AssistantAvatar extends StatelessWidget {
+bool isLegacyAvatarPath(String path, AppConfig config) =>
+    path == config.assistantAvatarOverride.trim() &&
+    path.startsWith('/') &&
+    RegExp(r'/assistant_avatar_[0-9]+\.[^/]+$').hasMatch(path);
+
+/// Renders the user's custom assistant avatar (server-managed URL, remote URL
+/// or legacy local file) when provided, falling back smoothly to the official
+/// TalariaAppBadge.
+class AssistantAvatar extends ConsumerWidget {
   const AssistantAvatar({
     super.key,
     this.avatarUrl,
@@ -297,12 +306,23 @@ class AssistantAvatar extends StatelessWidget {
   final bool elevated;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final source = avatarUrl?.trim() ?? '';
     if (source.isEmpty) {
       return TalariaAppBadge(size: size, animated: thinking, elevated: elevated);
     }
-    final isRemote = source.startsWith('http://') || source.startsWith('https://');
+    final config = ref.watch(configProvider);
+    final isLocal = isLegacyAvatarPath(source, config);
+    final isNetworkSource = source.startsWith('http://') ||
+        source.startsWith('https://') ||
+        (source.startsWith('/') && !isLocal);
+    final resolvedSource = config.resolveUrl(source) ?? source;
+    final isSameServer = source.startsWith('/') ||
+        (config.baseUrl.isNotEmpty &&
+            resolvedSource.startsWith('${config.baseUrl}/'));
+    final headers = isNetworkSource && isSameServer && config.token.trim().isNotEmpty
+        ? {'Authorization': 'Bearer ${config.token.trim()}'}
+        : null;
     final radius = size * 0.30;
     final dark = Theme.of(context).brightness == Brightness.dark;
     Widget fallback() => TalariaAppBadge(
@@ -310,9 +330,12 @@ class AssistantAvatar extends StatelessWidget {
           animated: thinking,
           elevated: false,
         );
-    final Widget imageWidget = isRemote
+    if (!isLocal && !isNetworkSource) return fallback();
+    final Widget imageWidget = isNetworkSource
         ? Image.network(
-            source,
+            resolvedSource,
+            key: ValueKey(resolvedSource),
+            headers: headers,
             width: size,
             height: size,
             fit: BoxFit.cover,
