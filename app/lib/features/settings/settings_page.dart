@@ -89,7 +89,7 @@ class SettingsPage extends ConsumerWidget {
                       Text(
                         profile != null
                             ? '${profile.model} · ${profile.hermesStatus}'
-                            : (config.isConfigured ? '等待服务端响应…' : '尚未配置服务器连接'),
+                            : (config.isConfigured ? '连接中…' : '未配置'),
                         maxLines: 2,
                         overflow: TextOverflow.ellipsis,
                         style: textTheme.bodySmall?.copyWith(color: p.textMuted),
@@ -158,7 +158,6 @@ class SettingsPage extends ConsumerWidget {
               _SettingsMenuEntry(
                 icon: Icons.info_outline_rounded,
                 title: '关于 Talaria',
-                value: 'Phase 1',
                 onTap: () => _open(context, const AboutSettingsPage()),
               ),
             ],

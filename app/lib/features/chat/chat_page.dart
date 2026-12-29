@@ -14,8 +14,14 @@ import 'composer.dart';
 import 'message_bubble.dart';
 
 class ChatPage extends ConsumerStatefulWidget {
-  const ChatPage({super.key, this.onOpenSettings, this.onOpenDrawer});
+  const ChatPage({
+    super.key,
+    this.topContentPadding = 0.0,
+    this.onOpenSettings,
+    this.onOpenDrawer,
+  });
 
+  final double topContentPadding;
   final VoidCallback? onOpenSettings;
   final VoidCallback? onOpenDrawer;
 
@@ -37,6 +43,7 @@ class _ChatPageState extends ConsumerState<ChatPage> with WidgetsBindingObserver
   double? _lastViewportDimension;
   double? _lastMaxScrollExtent;
   double _lastViewInsetBottom = 0;
+  double _composerHeight = 84.0;
   int? _highlightedMessageId;
   Timer? _highlightTimer;
 
@@ -474,6 +481,11 @@ class _ChatPageState extends ConsumerState<ChatPage> with WidgetsBindingObserver
     return '${dt.month}月${dt.day}日 $hm';
   }
 
+  void _onComposerHeightChanged(double height) {
+    if (!mounted || (height - _composerHeight).abs() < 0.5) return;
+    setState(() => _composerHeight = height);
+  }
+
   @override
   Widget build(BuildContext context) {
     final state = ref.watch(chatControllerProvider);
@@ -517,78 +529,87 @@ class _ChatPageState extends ConsumerState<ChatPage> with WidgetsBindingObserver
         ? config.assistantNameOverride.trim()
         : (profile?.assistantName ?? 'Hermes');
 
-    return Column(
-      children: [
-        if (!config.isConfigured)
-          Container(
-            width: double.infinity,
-            margin: const EdgeInsets.fromLTRB(16, 4, 16, 6),
-            padding: const EdgeInsets.fromLTRB(14, 10, 10, 10),
-            decoration: BoxDecoration(
-              color: p.accentSoft,
-              borderRadius: BorderRadius.circular(18),
-            ),
-            child: Row(
-              children: [
-                Icon(Icons.sensors_off_rounded, size: 18, color: p.accent),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Text(
-                    '尚未连接服务器，请在设置中填写地址与 Token。',
-                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                          color: p.textPrimary,
-                          fontWeight: FontWeight.w500,
-                        ),
-                  ),
-                ),
-                TextButton(
-                  onPressed: widget.onOpenSettings,
-                  style: TextButton.styleFrom(
-                    foregroundColor: p.accent,
-                    visualDensity: VisualDensity.compact,
-                  ),
-                  child: const Text('去设置'),
-                ),
-              ],
-            ),
+    final hasUnconfiguredBanner = !config.isConfigured;
+    final hasErrorBanner = state.error != null;
+    final bannerReserve =
+        (hasUnconfiguredBanner ? 58.0 : 0.0) + (hasErrorBanner ? 58.0 : 0.0);
+    final listTopPadding = widget.topContentPadding + bannerReserve + 12.0;
+    final listBottomPadding = _composerHeight + 16.0;
+
+    final banners = <Widget>[
+      if (hasUnconfiguredBanner)
+        Container(
+          width: double.infinity,
+          margin: const EdgeInsets.fromLTRB(16, 4, 16, 6),
+          padding: const EdgeInsets.fromLTRB(14, 10, 10, 10),
+          decoration: BoxDecoration(
+            color: p.accentSoft,
+            borderRadius: BorderRadius.circular(18),
           ),
-        if (state.error != null)
-          Container(
-            margin: const EdgeInsets.fromLTRB(16, 2, 16, 6),
-            padding: const EdgeInsets.fromLTRB(14, 9, 6, 9),
-            decoration: BoxDecoration(
-              color: p.dangerSoft,
-              borderRadius: BorderRadius.circular(18),
-            ),
-            child: Row(
-              children: [
-                Icon(Icons.error_outline_rounded, size: 17, color: p.danger),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    state.error!,
-                    maxLines: 3,
-                    overflow: TextOverflow.ellipsis,
-                    style: Theme.of(context).textTheme.bodySmall?.copyWith(color: p.danger),
-                  ),
+          child: Row(
+            children: [
+              Icon(Icons.sensors_off_rounded, size: 18, color: p.accent),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  '尚未连接服务器',
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                        color: p.textPrimary,
+                        fontWeight: FontWeight.w500,
+                      ),
                 ),
-                if (state.activity == '等待恢复')
-                  TextButton(
-                    onPressed: () => ref.read(chatControllerProvider.notifier).retryConnection(),
-                    style: TextButton.styleFrom(foregroundColor: p.danger),
-                    child: const Text('重连'),
-                  ),
-                IconButton(
-                  tooltip: '关闭提示',
+              ),
+              TextButton(
+                onPressed: widget.onOpenSettings,
+                style: TextButton.styleFrom(
+                  foregroundColor: p.accent,
                   visualDensity: VisualDensity.compact,
-                  onPressed: () => ref.read(chatControllerProvider.notifier).clearError(),
-                  icon: Icon(Icons.close_rounded, size: 17, color: p.danger),
                 ),
-              ],
-            ),
+                child: const Text('去设置'),
+              ),
+            ],
           ),
-        _timelineWithComposer(
-          timeline: SelectionArea(
+        ),
+      if (hasErrorBanner)
+        Container(
+          margin: const EdgeInsets.fromLTRB(16, 2, 16, 6),
+          padding: const EdgeInsets.fromLTRB(14, 9, 6, 9),
+          decoration: BoxDecoration(
+            color: p.dangerSoft,
+            borderRadius: BorderRadius.circular(18),
+          ),
+          child: Row(
+            children: [
+              Icon(Icons.error_outline_rounded, size: 17, color: p.danger),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  state.error!,
+                  maxLines: 3,
+                  overflow: TextOverflow.ellipsis,
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(color: p.danger),
+                ),
+              ),
+              if (state.activity == '等待恢复')
+                TextButton(
+                  onPressed: () => ref.read(chatControllerProvider.notifier).retryConnection(),
+                  style: TextButton.styleFrom(foregroundColor: p.danger),
+                  child: const Text('重连'),
+                ),
+              IconButton(
+                tooltip: '关闭提示',
+                visualDensity: VisualDensity.compact,
+                onPressed: () => ref.read(chatControllerProvider.notifier).clearError(),
+                icon: Icon(Icons.close_rounded, size: 17, color: p.danger),
+              ),
+            ],
+          ),
+        ),
+    ];
+
+    return _timelineWithComposer(
+      banners: banners,
+      timeline: SelectionArea(
             onSelectionChanged: (selected) => ref
                 .read(activeTextSelectionProvider.notifier)
                 .setActive(selected != null && selected.plainText.isNotEmpty),
@@ -647,29 +668,41 @@ class _ChatPageState extends ConsumerState<ChatPage> with WidgetsBindingObserver
               Positioned.fill(
                 child: state.loading && state.messages.isEmpty
                     ? SelectionContainer.disabled(
-                        child: Center(
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              const TalariaWingMark(size: 36, animated: true),
-                              const SizedBox(height: 12),
-                              Text(
-                                '同步时间线…',
-                                style: Theme.of(context).textTheme.bodySmall?.copyWith(color: p.textSubtle),
-                              ),
-                            ],
+                        child: Padding(
+                          padding: EdgeInsets.only(
+                            top: widget.topContentPadding,
+                            bottom: _composerHeight,
+                          ),
+                          child: Center(
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                const TalariaWingMark(size: 36, animated: true),
+                                const SizedBox(height: 12),
+                                Text(
+                                  '同步中…',
+                                  style: Theme.of(context).textTheme.bodySmall?.copyWith(color: p.textSubtle),
+                                ),
+                              ],
+                            ),
                           ),
                         ),
                       )
                     : state.isEmpty
                         ? SelectionContainer.disabled(
-                            child: _EmptyChat(
-                              assistantName: assistantName,
-                              configured: config.isConfigured,
-                              onOpenSettings: widget.onOpenSettings,
-                              onPickPrompt: (prompt) {
-                                ref.read(draftProvider.notifier).set(prompt);
-                              },
+                            child: Padding(
+                              padding: EdgeInsets.only(
+                                top: widget.topContentPadding + bannerReserve,
+                                bottom: _composerHeight,
+                              ),
+                              child: _EmptyChat(
+                                assistantName: assistantName,
+                                configured: config.isConfigured,
+                                onOpenSettings: widget.onOpenSettings,
+                                onPickPrompt: (prompt) {
+                                  ref.read(draftProvider.notifier).set(prompt);
+                                },
+                              ),
                             ),
                           )
                         : Builder(
@@ -687,7 +720,12 @@ class _ChatPageState extends ConsumerState<ChatPage> with WidgetsBindingObserver
                                   child: ListView.builder(
                                   controller: _scrollController,
                                   keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-                                  padding: const EdgeInsets.fromLTRB(16, 22, 16, 62),
+                                  padding: EdgeInsets.fromLTRB(
+                                    16,
+                                    listTopPadding,
+                                    16,
+                                    listBottomPadding,
+                                  ),
                                   itemCount: state.messages.length + (state.streaming ? 1 : 0),
                                   itemBuilder: (context, index) {
                                     if (state.streaming && index == streamIndex) {
@@ -747,60 +785,11 @@ class _ChatPageState extends ConsumerState<ChatPage> with WidgetsBindingObserver
                             },
                           ),
               ),
-              // Smooth extended top edge fade (meets _FloatingTopBar seamlessly)
-              Positioned(
-                top: 0,
-                left: 0,
-                right: 0,
-                height: 34,
-                child: IgnorePointer(
-                  child: DecoratedBox(
-                    decoration: BoxDecoration(
-                      gradient: LinearGradient(
-                        begin: Alignment.topCenter,
-                        end: Alignment.bottomCenter,
-                        colors: [
-                          p.canvas,
-                          p.canvas.withValues(alpha: 0.84),
-                          p.canvas.withValues(alpha: 0.44),
-                          p.canvas.withValues(alpha: 0.12),
-                          p.canvas.withValues(alpha: 0.0),
-                        ],
-                        stops: const [0.0, 0.28, 0.58, 0.82, 1.0],
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-              // Smooth extended bottom edge fade above Composer
-              Positioned(
-                bottom: 0,
-                left: 0,
-                right: 0,
-                height: 26,
-                child: IgnorePointer(
-                  child: DecoratedBox(
-                    decoration: BoxDecoration(
-                      gradient: LinearGradient(
-                        begin: Alignment.bottomCenter,
-                        end: Alignment.topCenter,
-                        colors: [
-                          p.canvas,
-                          p.canvas.withValues(alpha: 0.78),
-                          p.canvas.withValues(alpha: 0.34),
-                          p.canvas.withValues(alpha: 0.0),
-                        ],
-                        stops: const [0.0, 0.32, 0.68, 1.0],
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-              // Muse-inspired floating scroll-to-bottom pill
+              // Floating scroll-to-bottom pill above floating composer
               Positioned(
                 left: 0,
                 right: 0,
-                bottom: 10,
+                bottom: _composerHeight + 10,
                 child: IgnorePointer(
                   ignoring: !_showScrollToBottom,
                   child: Center(
@@ -856,24 +845,41 @@ class _ChatPageState extends ConsumerState<ChatPage> with WidgetsBindingObserver
               ),
             ),
           ),
-        ),
-      ],
     );
   }
 
-  // Use only the space left after banners and the keyboard inset.
-  Widget _timelineWithComposer({required Widget timeline}) {
-    return Expanded(
-      child: LayoutBuilder(
-        builder: (context, constraints) => Column(
-          children: [
-            Expanded(child: timeline),
-            ConstrainedBox(
-              constraints: BoxConstraints(maxHeight: constraints.maxHeight),
-              child: Composer(onOpenSettings: widget.onOpenSettings),
+  // Timeline extends edge-to-edge while the floating Composer hovers above it.
+  Widget _timelineWithComposer({
+    required Widget timeline,
+    required List<Widget> banners,
+  }) {
+    return LayoutBuilder(
+      builder: (context, constraints) => Stack(
+        children: [
+          Positioned.fill(child: timeline),
+          if (banners.isNotEmpty)
+            Positioned(
+              top: widget.topContentPadding,
+              left: 0,
+              right: 0,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: banners,
+              ),
             ),
-          ],
-        ),
+          Positioned(
+            left: 0,
+            right: 0,
+            bottom: 0,
+            child: ConstrainedBox(
+              constraints: BoxConstraints(maxHeight: constraints.maxHeight),
+              child: Composer(
+                onOpenSettings: widget.onOpenSettings,
+                onDockedHeightChanged: _onComposerHeightChanged,
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -935,7 +941,7 @@ class _EmptyChat extends StatelessWidget {
             ),
             const SizedBox(height: 8),
             Text(
-              '直接提问、发送链接或文件，输入 / 查看全部指令。\n长期记忆与上下文都由 $assistantName 保留在这条连续时间线里。',
+              '发消息、链接或输入 /',
               textAlign: TextAlign.center,
               style: textTheme.bodySmall?.copyWith(color: p.textMuted, height: 1.55),
             ),
@@ -964,7 +970,7 @@ class _EmptyChat extends StatelessWidget {
               FilledButton.icon(
                 onPressed: onOpenSettings,
                 icon: const Icon(Icons.tune_rounded, size: 17),
-                label: const Text('连接与个性化设置'),
+                label: const Text('配置服务器'),
               ),
           ],
         ),

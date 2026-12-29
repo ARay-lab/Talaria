@@ -126,9 +126,14 @@ void main() {
     await openPreview(tallBytes);
     final viewerFinder = find.byType(InteractiveViewer);
     expect(viewerFinder, findsOneWidget);
+    // Fullscreen canvas (no boxed 0.90x0.78 SizedBox or ClipRRect around InteractiveViewer).
     final viewerSize = tester.getSize(viewerFinder);
-    expect(viewerSize.width, closeTo(390 * 0.90, 1.0));
-    expect(viewerSize.height, closeTo(844 * 0.78, 1.0));
+    expect(viewerSize.width, closeTo(390.0, 1.0));
+    expect(viewerSize.height, closeTo(844.0, 1.0));
+    expect(
+      find.ancestor(of: viewerFinder, matching: find.byType(ClipRRect)),
+      findsNothing,
+    );
     final viewer = tester.widget<InteractiveViewer>(viewerFinder);
     expect(viewer.constrained, isFalse);
     final tallImageSize = tester.getSize(
@@ -164,7 +169,13 @@ void main() {
     expect(tester.widget<InteractiveViewer>(viewerFinder)
         .transformationController!.value.getTranslation().y, lessThan(-10));
 
+    // Single tap toggles overlay controls rather than dismissing; close button dismisses.
     await tester.tapAt(const Offset(5, 5));
+    await tester.pumpAndSettle();
+    expect(find.byType(InteractiveViewer), findsOneWidget);
+    await tester.tapAt(const Offset(5, 5));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('关闭预览'));
     await tester.pumpAndSettle();
     expect(find.byType(InteractiveViewer), findsNothing);
 
@@ -174,7 +185,13 @@ void main() {
       final image = find.descendant(of: viewerFinder, matching: find.byType(Image));
       final size = tester.getSize(image);
       expect(size.width, closeTo(viewerSize.width, 1));
-      expect(size.aspectRatio, closeTo(orientation == 6 ? 4 : 0.25, 0.01));
+      if (orientation == 8) {
+        expect(size.aspectRatio, closeTo(0.25, 0.01));
+      } else {
+        // Landscape image fills fullscreen InteractiveViewer with BoxFit.contain.
+        expect(size.height, closeTo(viewerSize.height, 1));
+        expect(tester.widget<Image>(image).fit, BoxFit.contain);
+      }
       final rotated = tester.widget<InteractiveViewer>(viewerFinder);
       expect(rotated.constrained, orientation == 6);
       if (orientation == 8) {
@@ -182,16 +199,16 @@ void main() {
         await tester.pumpAndSettle();
         expect(rotated.transformationController!.value.getTranslation().y, lessThan(-10));
       }
-      await tester.tapAt(const Offset(5, 5));
+      await tester.tap(find.byTooltip('关闭预览'));
       await tester.pumpAndSettle();
     }
 
-    // Square preview keeps its normal centered contain box and swipe-down dismissal.
+    // Square preview uses fullscreen contain canvas and swipe-down dismissal.
     await openPreview(squareBytes);
     final squareViewer = find.byType(InteractiveViewer);
     final squareSize = tester.getSize(squareViewer);
-    expect(squareSize.width, closeTo(squareSize.height, 1.0));
-    expect(squareSize.width, closeTo(390 * 0.90, 1.0));
+    expect(squareSize.width, closeTo(390.0, 1.0));
+    expect(squareSize.height, closeTo(844.0, 1.0));
     expect(tester.widget<InteractiveViewer>(squareViewer).constrained, isTrue);
     await tester.dragFrom(
       tester.getCenter(squareViewer),

@@ -715,44 +715,87 @@ class _QuoteBlock extends StatelessWidget {
   final Map<String, dynamic> quote;
   final bool alignEnd;
 
+  static String _cleanTitle(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return '引用';
+    return trimmed.replaceFirst(RegExp(r'^引用\s*[·・:：-]\s*'), '').trim().isEmpty
+        ? '引用'
+        : trimmed.replaceFirst(RegExp(r'^引用\s*[·・:：-]\s*'), '').trim();
+  }
+
   @override
   Widget build(BuildContext context) {
     final p = context.talaria;
-    final title = '${quote['title'] ?? quote['summary'] ?? '引用内容'}';
+    final textTheme = Theme.of(context).textTheme;
+    final rawTitle = '${quote['title'] ?? quote['summary'] ?? ''}'.trim();
+    final title = _cleanTitle(rawTitle);
     final content = '${quote['content_md'] ?? quote['text'] ?? quote['summary'] ?? ''}'.trim();
-    return Container(
-      width: double.infinity,
-      margin: const EdgeInsets.only(bottom: 6),
-      padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
-      decoration: BoxDecoration(
-        color: p.surfaceSoft,
-        borderRadius: BorderRadius.circular(14),
-        border: Border(left: BorderSide(color: p.accent, width: 3)),
-      ),
-      child: Column(
-        crossAxisAlignment: alignEnd ? CrossAxisAlignment.end : CrossAxisAlignment.start,
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Text(
-            '引用 · $title',
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                  fontWeight: FontWeight.w700,
-                  color: p.accent,
+    final showContent = content.isNotEmpty && content != rawTitle;
+
+    return ConstrainedBox(
+      constraints: BoxConstraints(maxWidth: MediaQuery.sizeOf(context).width * 0.82),
+      child: Container(
+        key: const ValueKey('quote-block'),
+        margin: const EdgeInsets.only(bottom: 5),
+        padding: const EdgeInsets.fromLTRB(10, 7, 12, 7),
+        decoration: BoxDecoration(
+          color: p.surfaceSoft.withValues(alpha: 0.78),
+          borderRadius: BorderRadius.circular(12),
+        ),
+        child: IntrinsicHeight(
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Container(
+                key: const ValueKey('quote-accent-bar'),
+                width: 2.5,
+                margin: const EdgeInsets.symmetric(vertical: 1.5),
+                decoration: BoxDecoration(
+                  color: p.accent.withValues(alpha: 0.65),
+                  borderRadius: BorderRadius.circular(999),
                 ),
-          ),
-          if (content.isNotEmpty)
-            Padding(
-              padding: const EdgeInsets.only(top: 2),
-              child: Text(
-                content,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: Theme.of(context).textTheme.labelSmall?.copyWith(color: p.textMuted),
               ),
-            ),
-        ],
+              const SizedBox(width: 8),
+              Flexible(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      textAlign: TextAlign.start,
+                      style: textTheme.labelSmall?.copyWith(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                        color: p.textSubtle,
+                        height: 1.25,
+                      ),
+                    ),
+                    if (showContent)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 2),
+                        child: Text(
+                          content,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          textAlign: TextAlign.start,
+                          style: textTheme.labelSmall?.copyWith(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w400,
+                            color: p.textMuted.withValues(alpha: 0.88),
+                            height: 1.35,
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }
@@ -1003,6 +1046,20 @@ final _imageBytes = FutureProvider.autoDispose.family<Uint8List, String>((ref, i
   return Uint8List.fromList(await api.downloadAttachment(id));
 }, retry: (_, _) => null);
 
+Future<File> _saveBytesToDownloads({
+  required List<int> bytes,
+  required String filename,
+}) async {
+  final docs = await getApplicationDocumentsDirectory();
+  final dir = Directory('${docs.path}/talaria_downloads');
+  await dir.create(recursive: true);
+  final rawName = filename.trim().isEmpty ? 'image_${DateTime.now().millisecondsSinceEpoch}.png' : filename.trim();
+  final safeName = rawName.replaceAll(RegExp(r'[\\/:*?"<>|]'), '_');
+  final file = File('${dir.path}/$safeName');
+  await file.writeAsBytes(bytes, flush: true);
+  return file;
+}
+
 class _AttachmentImage extends ConsumerWidget {
   const _AttachmentImage({required this.attachment, required this.onUserBubble});
   final AttachmentInfo attachment;
@@ -1012,7 +1069,7 @@ class _AttachmentImage extends ConsumerWidget {
     FocusManager.instance.primaryFocus?.unfocus();
     showGeneralDialog<void>(
       context: context,
-      barrierDismissible: true,
+      barrierDismissible: false,
       barrierLabel: '关闭图片预览',
       barrierColor: Colors.transparent,
       transitionDuration: const Duration(milliseconds: 200),
@@ -1022,6 +1079,7 @@ class _AttachmentImage extends ConsumerWidget {
           key: ValueKey(constraints.biggest),
           size: constraints.biggest,
           bytes: bytes,
+          filename: attachment.filename,
           semanticLabel: attachment.filename,
         ),
       ),
@@ -1090,10 +1148,12 @@ class _ImagePreviewOverlay extends StatefulWidget {
     super.key,
     required this.size,
     required this.bytes,
+    required this.filename,
     required this.semanticLabel,
   });
 
   final Uint8List bytes;
+  final String filename;
   final String semanticLabel;
 
   @override
@@ -1101,25 +1161,30 @@ class _ImagePreviewOverlay extends StatefulWidget {
 }
 
 class _ImagePreviewOverlayState extends State<_ImagePreviewOverlay>
-    with SingleTickerProviderStateMixin {
+    with TickerProviderStateMixin {
   final TransformationController _transform = TransformationController();
   late final AnimationController _snapController;
+  late final AnimationController _zoomController;
   Animation<double>? _snapAnimation;
+  Animation<Matrix4>? _zoomAnimation;
   double _dragY = 0.0;
   bool _zoomed = false;
-  bool _panned = false;
+  bool _pannedDown = false;
+  bool _showControls = true;
+  bool _saving = false;
+  Offset? _doubleTapLocalPosition;
   Size? _imageSize;
   late final ImageStream _imageStream;
   late final ImageStreamListener _sizeListener;
 
   void _onTransformChanged() {
     final matrix = _transform.value;
-    final nextZoomed = matrix.getMaxScaleOnAxis() > 1.05;
-    final nextPanned = matrix.getTranslation().y.abs() > 0.5;
-    if (nextZoomed != _zoomed || nextPanned != _panned) {
+    final nextZoomed = matrix.getMaxScaleOnAxis() > 1.01;
+    final nextPannedDown = matrix.getTranslation().y < -0.5;
+    if (nextZoomed != _zoomed || nextPannedDown != _pannedDown) {
       setState(() {
         _zoomed = nextZoomed;
-        _panned = nextPanned;
+        _pannedDown = nextPannedDown;
         if (_zoomed && _dragY != 0.0) {
           _snapController.stop();
           _dragY = 0.0;
@@ -1138,6 +1203,14 @@ class _ImagePreviewOverlayState extends State<_ImagePreviewOverlay>
     )..addListener(() {
         if (_snapAnimation != null && mounted) {
           setState(() => _dragY = _snapAnimation!.value);
+        }
+      });
+    _zoomController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 220),
+    )..addListener(() {
+        if (_zoomAnimation != null && mounted) {
+          _transform.value = _zoomAnimation!.value;
         }
       });
     // Resolve the same image as Image.memory so EXIF rotation and the
@@ -1162,8 +1235,80 @@ class _ImagePreviewOverlayState extends State<_ImagePreviewOverlay>
     _imageStream.removeListener(_sizeListener);
     _transform.removeListener(_onTransformChanged);
     _snapController.dispose();
+    _zoomController.dispose();
     _transform.dispose();
     super.dispose();
+  }
+
+  ({bool fitWidthTall, double contentWidth, double contentHeight}) _layoutMetrics() {
+    final screenW = widget.size.width;
+    final screenH = widget.size.height;
+    final imageSize = _imageSize;
+    if (imageSize != null && imageSize.width > 0 && imageSize.height > 0) {
+      final aspect = imageSize.width / imageSize.height;
+      final heightAtFullWidth = screenW / aspect;
+      if (heightAtFullWidth > screenH && aspect < 0.75) {
+        return (
+          fitWidthTall: true,
+          contentWidth: screenW,
+          contentHeight: heightAtFullWidth,
+        );
+      }
+    }
+    return (
+      fitWidthTall: false,
+      contentWidth: screenW,
+      contentHeight: screenH,
+    );
+  }
+
+  void _toggleControls() {
+    setState(() => _showControls = !_showControls);
+  }
+
+  void _handleDoubleTap() {
+    _zoomController.stop();
+    final current = _transform.value;
+    final currentScale = current.getMaxScaleOnAxis();
+    final Matrix4 target;
+    if (currentScale > 1.05) {
+      target = Matrix4.identity();
+    } else {
+      const targetScale = 2.5;
+      final metrics = _layoutMetrics();
+      final tap = _doubleTapLocalPosition ?? Offset(widget.size.width / 2, widget.size.height / 2);
+      final currentTx = current.getTranslation().x;
+      final currentTy = current.getTranslation().y;
+      final childX = (tap.dx - currentTx) / currentScale;
+      final childY = (tap.dy - currentTy) / currentScale;
+      final minTx = (widget.size.width - metrics.contentWidth * targetScale).clamp(-double.infinity, 0.0);
+      final minTy = (widget.size.height - metrics.contentHeight * targetScale).clamp(-double.infinity, 0.0);
+      final tx = (tap.dx - childX * targetScale).clamp(minTx, 0.0);
+      final ty = (tap.dy - childY * targetScale).clamp(minTy, 0.0);
+      target = Matrix4.diagonal3Values(targetScale, targetScale, 1.0)
+        ..setTranslationRaw(tx, ty, 0.0);
+    }
+    _zoomAnimation = Matrix4Tween(begin: current.clone(), end: target).animate(
+      CurvedAnimation(parent: _zoomController, curve: Curves.easeOutCubic),
+    );
+    _zoomController.forward(from: 0.0);
+  }
+
+  Future<void> _saveImage(BuildContext scaffoldContext) async {
+    if (_saving) return;
+    setState(() => _saving = true);
+    final messenger = ScaffoldMessenger.maybeOf(scaffoldContext);
+    try {
+      final file = await _saveBytesToDownloads(
+        bytes: widget.bytes,
+        filename: widget.filename,
+      );
+      messenger?.showSnackBar(SnackBar(content: Text('已保存到 ${file.path}')));
+    } catch (e) {
+      messenger?.showSnackBar(SnackBar(content: Text('保存失败：$e')));
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
   }
 
   void _onVerticalDragUpdate(DragUpdateDetails details) {
@@ -1199,108 +1344,193 @@ class _ImagePreviewOverlayState extends State<_ImagePreviewOverlay>
 
   @override
   Widget build(BuildContext context) {
-    final viewportWidth = widget.size.width * 0.90;
-    final viewportHeight = widget.size.height * 0.78;
-    final imageSize = _imageSize;
-
-    double displayWidth = viewportWidth;
-    double displayHeight = viewportHeight;
-    var fitWidthTall = false;
-    if (imageSize != null && imageSize.width > 0 && imageSize.height > 0) {
-      final aspect = imageSize.width / imageSize.height;
-      final heightAtFullWidth = viewportWidth / aspect;
-      if (heightAtFullWidth <= viewportHeight) {
-        // Landscape/square (or moderately tall) images fit normally.
-        displayWidth = viewportWidth;
-        displayHeight = heightAtFullWidth;
-      } else if (aspect < 0.75) {
-        // High-aspect portrait screenshots use fit-width so they fill the
-        // available horizontal area and can be panned vertically.
-        fitWidthTall = true;
-        displayWidth = viewportWidth;
-        displayHeight = heightAtFullWidth;
-      } else {
-        displayHeight = viewportHeight;
-        displayWidth = viewportHeight * aspect;
-      }
-    }
-
+    final metrics = _layoutMetrics();
+    final fitWidthTall = metrics.fitWidthTall;
     final dismissProgress = (_dragY / 260.0).clamp(0.0, 1.0);
-    final backdropAlpha = (0.72 * (1.0 - dismissProgress * 0.75)).clamp(0.12, 0.72);
-    final scale = 1.0 - dismissProgress * 0.12;
-    final dismissDragEnabled = !_zoomed && !(fitWidthTall && _panned);
+    final backdropAlpha = (0.90 * (1.0 - dismissProgress * 0.80)).clamp(0.10, 0.90);
+    final dragScale = 1.0 - dismissProgress * 0.16;
+    final dismissDragEnabled = !_zoomed && !(fitWidthTall && _pannedDown);
+    final safePadding = MediaQuery.paddingOf(context);
 
-    final previewBox = SizedBox(
-      width: fitWidthTall ? viewportWidth : displayWidth,
-      height: fitWidthTall ? viewportHeight : displayHeight,
-      child: DecoratedBox(
-        decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(20),
-          boxShadow: [
-            BoxShadow(
-              color: Colors.black.withValues(alpha: 0.38),
-              blurRadius: 28,
-              offset: const Offset(0, 10),
+    final imageChild = fitWidthTall
+        ? SizedBox(
+            width: metrics.contentWidth,
+            height: metrics.contentHeight,
+            child: Image.memory(
+              widget.bytes,
+              fit: BoxFit.contain,
+              semanticLabel: widget.semanticLabel,
+            ),
+          )
+        : SizedBox.expand(
+            child: Image.memory(
+              widget.bytes,
+              fit: BoxFit.contain,
+              alignment: Alignment.center,
+              semanticLabel: widget.semanticLabel,
+            ),
+          );
+
+    return Scaffold(
+      backgroundColor: Colors.transparent,
+      body: Builder(
+        builder: (scaffoldCtx) => Stack(
+          fit: StackFit.expand,
+          children: [
+            Positioned.fill(
+              child: ColoredBox(
+                key: const ValueKey('image-preview-backdrop'),
+                color: Colors.black.withValues(alpha: backdropAlpha),
+              ),
+            ),
+            Positioned.fill(
+              child: RawGestureDetector(
+                behavior: HitTestBehavior.opaque,
+                gestures: <Type, GestureRecognizerFactory>{
+                  TapGestureRecognizer:
+                      GestureRecognizerFactoryWithHandlers<TapGestureRecognizer>(
+                    () => TapGestureRecognizer(debugOwner: this),
+                    (TapGestureRecognizer instance) {
+                      instance.onTap = _toggleControls;
+                    },
+                  ),
+                  DoubleTapGestureRecognizer:
+                      GestureRecognizerFactoryWithHandlers<DoubleTapGestureRecognizer>(
+                    () => DoubleTapGestureRecognizer(debugOwner: this),
+                    (DoubleTapGestureRecognizer instance) {
+                      instance
+                        ..onDoubleTapDown = (details) {
+                          _doubleTapLocalPosition = details.localPosition;
+                        }
+                        ..onDoubleTap = _handleDoubleTap;
+                    },
+                  ),
+                  if (dismissDragEnabled)
+                    _DownOnlyVerticalDragGestureRecognizer:
+                        GestureRecognizerFactoryWithHandlers<
+                            _DownOnlyVerticalDragGestureRecognizer>(
+                      () => _DownOnlyVerticalDragGestureRecognizer(debugOwner: this),
+                      (_DownOnlyVerticalDragGestureRecognizer instance) {
+                        instance
+                          ..dragStartBehavior = DragStartBehavior.down
+                          ..onUpdate = _onVerticalDragUpdate
+                          ..onEnd = _onVerticalDragEnd
+                          ..onCancel = _onVerticalDragCancel;
+                      },
+                    ),
+                },
+                child: Transform.translate(
+                  offset: Offset(0, _dragY),
+                  child: Transform.scale(
+                    scale: dragScale,
+                    child: SizedBox.expand(
+                      child: InteractiveViewer(
+                        transformationController: _transform,
+                        constrained: !fitWidthTall,
+                        panEnabled: _zoomed || fitWidthTall,
+                        scaleEnabled: true,
+                        minScale: 1.0,
+                        maxScale: 6.0,
+                        child: imageChild,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            // Top-right close button (inside SafeArea)
+            Positioned(
+              top: safePadding.top + 12,
+              right: safePadding.right + 16,
+              child: IgnorePointer(
+                ignoring: !_showControls,
+                child: AnimatedOpacity(
+                  key: const ValueKey('image-preview-close-opacity'),
+                  duration: const Duration(milliseconds: 180),
+                  opacity: _showControls ? 1.0 : 0.0,
+                  child: _PreviewOverlayCircleButton(
+                    tooltip: '关闭预览',
+                    icon: const Icon(Icons.close_rounded, color: Colors.white, size: 22),
+                    onPressed: () => Navigator.of(context).maybePop(),
+                  ),
+                ),
+              ),
+            ),
+            // Bottom-right save/download button (above SafeArea)
+            Positioned(
+              right: safePadding.right + 16,
+              bottom: safePadding.bottom + 18,
+              child: IgnorePointer(
+                ignoring: !_showControls,
+                child: AnimatedOpacity(
+                  key: const ValueKey('image-preview-save-opacity'),
+                  duration: const Duration(milliseconds: 180),
+                  opacity: _showControls ? 1.0 : 0.0,
+                  child: _PreviewOverlayCircleButton(
+                    tooltip: '保存图片',
+                    icon: _saving
+                        ? const SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: Colors.white,
+                            ),
+                          )
+                        : const Icon(Icons.download_rounded, color: Colors.white, size: 22),
+                    onPressed: _saving ? null : () => unawaited(_saveImage(scaffoldCtx)),
+                  ),
+                ),
+              ),
             ),
           ],
         ),
-        child: ClipRRect(
-          borderRadius: BorderRadius.circular(20),
-          child: InteractiveViewer(
-            transformationController: _transform,
-            constrained: !fitWidthTall,
-            minScale: 1.0,
-            maxScale: 6.0,
-            child: SizedBox(
-              width: displayWidth,
-              height: displayHeight,
-              child: Image.memory(
-                widget.bytes,
-                fit: BoxFit.contain,
-                semanticLabel: widget.semanticLabel,
-              ),
-            ),
-          ),
-        ),
       ),
     );
+  }
+}
 
-    return Material(
-      color: Colors.transparent,
-      child: RawGestureDetector(
-        behavior: HitTestBehavior.opaque,
-        gestures: <Type, GestureRecognizerFactory>{
-          TapGestureRecognizer:
-              GestureRecognizerFactoryWithHandlers<TapGestureRecognizer>(
-            () => TapGestureRecognizer(debugOwner: this),
-            (TapGestureRecognizer instance) {
-              instance.onTap = () => Navigator.of(context).maybePop();
-            },
-          ),
-          if (dismissDragEnabled)
-            _DownOnlyVerticalDragGestureRecognizer:
-                GestureRecognizerFactoryWithHandlers<_DownOnlyVerticalDragGestureRecognizer>(
-              () => _DownOnlyVerticalDragGestureRecognizer(debugOwner: this),
-              (_DownOnlyVerticalDragGestureRecognizer instance) {
-                instance
-                  ..dragStartBehavior = DragStartBehavior.down
-                  ..onUpdate = _onVerticalDragUpdate
-                  ..onEnd = _onVerticalDragEnd
-                  ..onCancel = _onVerticalDragCancel;
-              },
-            ),
-        },
-        child: ColoredBox(
-          color: Colors.black.withValues(alpha: backdropAlpha),
-          child: Center(
-            child: Transform.translate(
-              offset: Offset(0, _dragY),
-              child: Transform.scale(
-                scale: scale,
-                child: GestureDetector(
-                  // Swallow taps on the image itself so tapping outside dismisses.
-                  onTap: () {},
-                  child: previewBox,
+class _PreviewOverlayCircleButton extends StatelessWidget {
+  const _PreviewOverlayCircleButton({
+    required this.tooltip,
+    required this.icon,
+    required this.onPressed,
+  });
+
+  final String tooltip;
+  final Widget icon;
+  final VoidCallback? onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    return Tooltip(
+      message: tooltip,
+      child: Semantics(
+        button: true,
+        enabled: onPressed != null,
+        label: tooltip,
+        child: SizedBox(
+          width: 48,
+          height: 48,
+          child: Material(
+            color: Colors.transparent,
+            shape: const CircleBorder(),
+            child: InkWell(
+              customBorder: const CircleBorder(),
+              onTap: onPressed,
+              child: Center(
+                child: Container(
+                  width: 42,
+                  height: 42,
+                  decoration: BoxDecoration(
+                    color: Colors.black.withValues(alpha: 0.54),
+                    shape: BoxShape.circle,
+                    border: Border.all(
+                      color: Colors.white.withValues(alpha: 0.16),
+                    ),
+                  ),
+                  alignment: Alignment.center,
+                  child: icon,
                 ),
               ),
             ),
@@ -1311,16 +1541,40 @@ class _ImagePreviewOverlayState extends State<_ImagePreviewOverlay>
   }
 }
 
-/// Accepts only downward vertical drags (for swipe-to-dismiss) and yields
-/// upward drags to InteractiveViewer so tall screenshots can pan vertically.
+/// Accepts only single-finger downward vertical drags (for swipe-to-dismiss)
+/// and yields upward drags or multi-touch gestures to InteractiveViewer.
 class _DownOnlyVerticalDragGestureRecognizer extends VerticalDragGestureRecognizer {
   _DownOnlyVerticalDragGestureRecognizer({super.debugOwner});
+
+  final Set<int> _pointers = <int>{};
+
+  @override
+  void addAllowedPointer(PointerDownEvent event) {
+    _pointers.add(event.pointer);
+    if (_pointers.length > 1) {
+      resolve(GestureDisposition.rejected);
+      return;
+    }
+    super.addAllowedPointer(event);
+  }
+
+  @override
+  void handleEvent(PointerEvent event) {
+    if (event is PointerUpEvent || event is PointerCancelEvent) {
+      _pointers.remove(event.pointer);
+    }
+    super.handleEvent(event);
+  }
 
   @override
   bool hasSufficientGlobalDistanceToAccept(
     PointerDeviceKind pointerDeviceKind,
     double? deviceTouchSlop,
   ) {
+    if (_pointers.length > 1) {
+      resolve(GestureDisposition.rejected);
+      return false;
+    }
     final slop = computeHitSlop(pointerDeviceKind, gestureSettings);
     if (globalDistanceMoved < -slop * 0.5) {
       resolve(GestureDisposition.rejected);
@@ -1387,12 +1641,10 @@ class _FileAttachmentTile extends ConsumerWidget {
               final messenger = ScaffoldMessenger.maybeOf(context);
               try {
                 final bytes = await api.downloadAttachment(attachment.id);
-                final docs = await getApplicationDocumentsDirectory();
-                final dir = Directory('${docs.path}/talaria_downloads');
-                await dir.create(recursive: true);
-                final safeName = attachment.filename.replaceAll(RegExp(r'[\\/:*?"<>|]'), '_');
-                final file = File('${dir.path}/$safeName');
-                await file.writeAsBytes(bytes, flush: true);
+                final file = await _saveBytesToDownloads(
+                  bytes: bytes,
+                  filename: attachment.filename,
+                );
                 messenger?.showSnackBar(SnackBar(content: Text('已保存到 ${file.path}')));
               } catch (e) {
                 messenger?.showSnackBar(SnackBar(content: Text('下载失败：$e')));

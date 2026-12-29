@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:ui' show FlutterView;
 
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -12,9 +13,14 @@ import '../../core/providers.dart';
 import '../../core/theme.dart';
 
 class Composer extends ConsumerStatefulWidget {
-  const Composer({super.key, this.onOpenSettings});
+  const Composer({
+    super.key,
+    this.onOpenSettings,
+    this.onDockedHeightChanged,
+  });
 
   final VoidCallback? onOpenSettings;
+  final ValueChanged<double>? onDockedHeightChanged;
 
   @override
   ConsumerState<Composer> createState() => _ComposerState();
@@ -27,6 +33,7 @@ class _ComposerState extends ConsumerState<Composer> with WidgetsBindingObserver
   final List<AttachmentInfo> _attachments = [];
   bool _uploading = false;
   bool _queueExpanded = false;
+  bool _expanded = false;
   String? _requestId;
   double _lastKeyboardInset = 0.0;
   bool _keyboardInsetInitialized = false;
@@ -132,6 +139,7 @@ class _ComposerState extends ConsumerState<Composer> with WidgetsBindingObserver
     setState(() {
       _attachments.clear();
       _requestId = null;
+      _expanded = false;
     });
     ref.read(pendingQuoteProvider.notifier).clear();
   }
@@ -204,10 +212,11 @@ class _ComposerState extends ConsumerState<Composer> with WidgetsBindingObserver
         );
 
     ref.listen<int>(chatControllerProvider.select((s) => s.generation), (_, __) {
-      if (_controller.text.isNotEmpty || _attachments.isNotEmpty || _requestId != null) {
+      if (_controller.text.isNotEmpty || _attachments.isNotEmpty || _requestId != null || _expanded) {
         _controller.clear();
         _attachments.clear();
         _requestId = null;
+        _expanded = false;
         if (mounted) setState(() {});
       }
     });
@@ -246,7 +255,7 @@ class _ComposerState extends ConsumerState<Composer> with WidgetsBindingObserver
     final stopping = chat.activity == '正在停止';
 
     final hintText = !config.isConfigured
-        ? '先配置服务器，再开始对话'
+        ? '先配置服务器'
         : (_focusNode.hasFocus ? null : '发消息给 $assistantName…');
 
     final addButton = SizedBox(
@@ -286,7 +295,7 @@ class _ComposerState extends ConsumerState<Composer> with WidgetsBindingObserver
           : (canSend ? _send : null),
     );
 
-    Widget buildInputField(EdgeInsets contentPadding) => TextField(
+    Widget buildInputField(EdgeInsets contentPadding, {required bool expanded}) => TextField(
           key: _inputFieldKey,
           cursorWidth: _cursorWidth,
           controller: _controller,
@@ -295,11 +304,13 @@ class _ComposerState extends ConsumerState<Composer> with WidgetsBindingObserver
           onChanged: (_) => setState(() {
             _requestId = null;
           }),
-          onSubmitted: (_) => unawaited(_send()),
-          minLines: 1,
-          maxLines: 5,
-          keyboardType: TextInputType.text,
-          textInputAction: TextInputAction.send,
+          onSubmitted: expanded ? null : (_) => unawaited(_send()),
+          expands: expanded,
+          minLines: expanded ? null : 1,
+          maxLines: expanded ? null : 5,
+          textAlignVertical: expanded ? TextAlignVertical.top : null,
+          keyboardType: expanded ? TextInputType.multiline : TextInputType.text,
+          textInputAction: expanded ? TextInputAction.newline : TextInputAction.send,
           style: textTheme.bodyMedium,
           decoration: InputDecoration(
             hintText: hintText,
@@ -314,24 +325,12 @@ class _ComposerState extends ConsumerState<Composer> with WidgetsBindingObserver
           ),
         );
 
-    return Container(
-      decoration: BoxDecoration(
-        gradient: LinearGradient(
-          begin: Alignment.bottomCenter,
-          end: Alignment.topCenter,
-          colors: [
-            p.canvas,
-            p.canvas.withValues(alpha: 0.96),
-            p.canvas.withValues(alpha: 0.72),
-            p.canvas.withValues(alpha: 0.25),
-            p.canvas.withValues(alpha: 0.0),
-          ],
-          stops: const [0.0, 0.45, 0.72, 0.88, 1.0],
-        ),
-      ),
+    return _HeightReporter(
+      enabled: !_expanded,
+      onHeightChanged: widget.onDockedHeightChanged,
       child: SafeArea(
         top: false,
-        minimum: const EdgeInsets.fromLTRB(14, 14, 14, 12),
+        minimum: const EdgeInsets.fromLTRB(14, 6, 14, 12),
         child: LayoutBuilder(
           builder: (context, constraints) {
             final extras = <Widget>[
@@ -622,55 +621,88 @@ class _ComposerState extends ConsumerState<Composer> with WidgetsBindingObserver
             ],
             ];
             final multiline = _needsMultilineLayout(context, constraints.maxWidth);
+            final useTwoRow = _expanded || multiline;
+            final showExpandButton = useTwoRow;
+            const expandBarHeight = 42.0; // 36px button + 6px bottom gap.
             // Keep space for a scrollable quote, queue or attachment strip.
             const minEditorHeight = 104.0; // One line, action row and padding.
+            final reservedExpandHeight = showExpandButton ? expandBarHeight : 0.0;
             final extrasHeight = extras.isEmpty
                 ? 0.0
-                : (constraints.maxHeight - minEditorHeight).clamp(0.0, 56.0);
-            final maxHeight = constraints.maxHeight - extrasHeight;
-            final capsule = Container(
-              constraints: BoxConstraints(maxHeight: maxHeight),
-              padding: multiline
-                  ? const EdgeInsets.fromLTRB(6, 6, 6, 4)
-                  : _compactPadding,
-              decoration: BoxDecoration(
-                color: p.elevated,
-                borderRadius: BorderRadius.circular(multiline ? 26 : 30),
-                border: Border.all(color: p.hairline, width: _borderWidth),
-                boxShadow: p.pillShadow,
-              ),
-              child: multiline
-                  ? Column(
-                      mainAxisSize: MainAxisSize.min,
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        Flexible(
-                          child: Padding(
-                            padding: const EdgeInsets.symmetric(horizontal: 4),
-                            child: buildInputField(
-                              const EdgeInsets.fromLTRB(6, 8, 6, 4),
+                : (constraints.maxHeight - minEditorHeight - reservedExpandHeight)
+                    .clamp(0.0, 56.0);
+            final maxHeight =
+                (constraints.maxHeight - extrasHeight - reservedExpandHeight)
+                    .clamp(0.0, constraints.maxHeight);
+            final keyboardInset = MediaQuery.viewInsetsOf(context).bottom;
+            final availableHeight = constraints.maxHeight.isFinite
+                ? constraints.maxHeight
+                : (MediaQuery.sizeOf(context).height - keyboardInset).clamp(0.0, double.infinity);
+            final targetExpandedHeight =
+                keyboardInset > 0 ? (availableHeight * 0.55) : (availableHeight * 0.50);
+            final expandedHeight = targetExpandedHeight.clamp(0.0, maxHeight);
+
+            final capsule = AnimatedSize(
+              duration: const Duration(milliseconds: 220),
+              curve: Curves.easeOutCubic,
+              alignment: Alignment.bottomCenter,
+              child: Container(
+                height: _expanded ? expandedHeight : null,
+                constraints: BoxConstraints(maxHeight: maxHeight),
+                padding: useTwoRow
+                    ? const EdgeInsets.fromLTRB(6, 6, 6, 4)
+                    : _compactPadding,
+                decoration: BoxDecoration(
+                  color: p.elevated,
+                  borderRadius: BorderRadius.circular(useTwoRow ? 26 : 30),
+                  border: Border.all(color: p.hairline, width: _borderWidth),
+                  boxShadow: p.pillShadow,
+                ),
+                child: useTwoRow
+                    ? Column(
+                        mainAxisSize: _expanded ? MainAxisSize.max : MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          if (_expanded)
+                            Expanded(
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(horizontal: 4),
+                                child: buildInputField(
+                                  const EdgeInsets.fromLTRB(6, 8, 6, 4),
+                                  expanded: true,
+                                ),
+                              ),
+                            )
+                          else
+                            Flexible(
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(horizontal: 4),
+                                child: buildInputField(
+                                  const EdgeInsets.fromLTRB(6, 8, 6, 4),
+                                  expanded: false,
+                                ),
+                              ),
                             ),
+                          Row(
+                            children: [
+                              addButton,
+                              const Spacer(),
+                              actionButton,
+                            ],
                           ),
-                        ),
-                        Row(
-                          children: [
-                            addButton,
-                            const Spacer(),
-                            actionButton,
-                          ],
-                        ),
-                      ],
-                    )
-                  : Row(
-                      crossAxisAlignment: CrossAxisAlignment.end,
-                      children: [
-                        addButton,
-                        Expanded(
-                          child: buildInputField(_fieldPadding),
-                        ),
-                        actionButton,
-                      ],
-                    ),
+                        ],
+                      )
+                    : Row(
+                        crossAxisAlignment: CrossAxisAlignment.end,
+                        children: [
+                          addButton,
+                          Expanded(
+                            child: buildInputField(_fieldPadding, expanded: false),
+                          ),
+                          actionButton,
+                        ],
+                      ),
+              ),
             );
             return Column(
               mainAxisSize: MainAxisSize.min,
@@ -686,6 +718,17 @@ class _ComposerState extends ConsumerState<Composer> with WidgetsBindingObserver
                       ),
                     ),
                   ),
+                if (showExpandButton)
+                  Padding(
+                    padding: const EdgeInsets.only(right: 4, bottom: 6),
+                    child: Align(
+                      alignment: Alignment.centerRight,
+                      child: _ExpandComposerButton(
+                        expanded: _expanded,
+                        onPressed: () => setState(() => _expanded = !_expanded),
+                      ),
+                    ),
+                  ),
                 capsule,
               ],
             );
@@ -693,6 +736,103 @@ class _ComposerState extends ConsumerState<Composer> with WidgetsBindingObserver
         ),
       ),
     );
+  }
+}
+
+class _ExpandComposerButton extends StatelessWidget {
+  const _ExpandComposerButton({
+    required this.expanded,
+    required this.onPressed,
+  });
+
+  final bool expanded;
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.talaria;
+    final tooltip = expanded ? '缩小输入框' : '放大输入框';
+    return Tooltip(
+      message: tooltip,
+      child: Semantics(
+        button: true,
+        label: tooltip,
+        child: SizedBox(
+          width: 36,
+          height: 36,
+          child: Material(
+            color: Colors.transparent,
+            shape: const CircleBorder(),
+            child: InkWell(
+              customBorder: const CircleBorder(),
+              onTap: onPressed,
+              child: Center(
+                child: Container(
+                  width: 32,
+                  height: 32,
+                  decoration: BoxDecoration(
+                    color: p.elevated,
+                    shape: BoxShape.circle,
+                    border: Border.all(color: p.hairline),
+                    boxShadow: p.cardShadow,
+                  ),
+                  child: Icon(
+                    expanded ? Icons.close_fullscreen_rounded : Icons.open_in_full_rounded,
+                    size: 15,
+                    color: p.textMuted,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _HeightReporter extends SingleChildRenderObjectWidget {
+  const _HeightReporter({
+    required this.enabled,
+    required this.onHeightChanged,
+    required super.child,
+  });
+
+  final bool enabled;
+  final ValueChanged<double>? onHeightChanged;
+
+  @override
+  RenderObject createRenderObject(BuildContext context) =>
+      _RenderHeightReporter(enabled: enabled, onHeightChanged: onHeightChanged);
+
+  @override
+  void updateRenderObject(BuildContext context, _RenderHeightReporter renderObject) {
+    renderObject
+      ..enabled = enabled
+      ..onHeightChanged = onHeightChanged;
+  }
+}
+
+class _RenderHeightReporter extends RenderProxyBox {
+  _RenderHeightReporter({
+    required this.enabled,
+    required this.onHeightChanged,
+  });
+
+  bool enabled;
+  ValueChanged<double>? onHeightChanged;
+  double? _lastReported;
+
+  @override
+  void performLayout() {
+    super.performLayout();
+    if (!enabled || onHeightChanged == null) return;
+    final height = size.height;
+    if (_lastReported == null || (height - _lastReported!).abs() >= 0.5) {
+      _lastReported = height;
+      final cb = onHeightChanged;
+      WidgetsBinding.instance.addPostFrameCallback((_) => cb?.call(height));
+    }
   }
 }
 

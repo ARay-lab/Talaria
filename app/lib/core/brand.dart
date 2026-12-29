@@ -233,18 +233,20 @@ class _TalariaWingPainter extends CustomPainter {
       oldDelegate.color != color || oldDelegate.phase != phase;
 }
 
-/// Official Talaria squircle icon badge (deep midnight indigo + luminous wing).
+/// Official Talaria squircle (or circular) icon badge (deep midnight indigo + luminous wing).
 class TalariaAppBadge extends StatelessWidget {
   const TalariaAppBadge({
     super.key,
     this.size = 44,
     this.animated = false,
     this.elevated = true,
+    this.circular = false,
   });
 
   final double size;
   final bool animated;
   final bool elevated;
+  final bool circular;
 
   @override
   Widget build(BuildContext context) {
@@ -255,27 +257,28 @@ class TalariaAppBadge extends StatelessWidget {
       height: size,
       decoration: BoxDecoration(
         gradient: TalariaBrandColors.badgeBackground,
-        borderRadius: BorderRadius.circular(radius),
+        shape: circular ? BoxShape.circle : BoxShape.rectangle,
+        borderRadius: circular ? null : BorderRadius.circular(radius),
         border: Border.all(
           color: dark
-              ? const Color(0xFF7088FF).withValues(alpha: 0.24)
-              : Colors.white.withValues(alpha: 0.14),
-          width: 0.9,
+              ? const Color(0xFF7088FF).withValues(alpha: circular ? 0.28 : 0.24)
+              : Colors.white.withValues(alpha: circular ? 0.24 : 0.14),
+          width: circular ? 1.0 : 0.9,
         ),
         boxShadow: elevated
             ? [
                 BoxShadow(
                   color: dark
-                      ? Colors.black.withValues(alpha: 0.45)
-                      : const Color(0xFF1E2866).withValues(alpha: 0.22),
-                  blurRadius: size * 0.42,
-                  offset: Offset(0, size * 0.14),
+                      ? Colors.black.withValues(alpha: circular ? 0.34 : 0.45)
+                      : const Color(0xFF1E2866).withValues(alpha: circular ? 0.14 : 0.22),
+                  blurRadius: size * (circular ? 0.28 : 0.42),
+                  offset: Offset(0, size * (circular ? 0.08 : 0.14)),
                 ),
               ]
             : null,
       ),
       alignment: Alignment.center,
-      child: TalariaWingMark(size: size * 0.72, animated: animated),
+      child: TalariaWingMark(size: size * (circular ? 0.64 : 0.72), animated: animated),
     );
   }
 }
@@ -289,18 +292,25 @@ class AssistantAvatar extends StatelessWidget {
     this.size = 48,
     this.thinking = false,
     this.elevated = true,
+    this.circular = false,
   });
 
   final String? avatarUrl;
   final double size;
   final bool thinking;
   final bool elevated;
+  final bool circular;
 
   @override
   Widget build(BuildContext context) {
     final source = avatarUrl?.trim() ?? '';
     if (source.isEmpty) {
-      return TalariaAppBadge(size: size, animated: thinking, elevated: elevated);
+      return TalariaAppBadge(
+        size: size,
+        animated: thinking,
+        elevated: elevated,
+        circular: circular,
+      );
     }
     final isRemote = source.startsWith('http://') || source.startsWith('https://');
     final radius = size * 0.30;
@@ -309,6 +319,7 @@ class AssistantAvatar extends StatelessWidget {
           size: size,
           animated: thinking,
           elevated: false,
+          circular: circular,
         );
     final Widget imageWidget = isRemote
         ? Image.network(
@@ -329,23 +340,37 @@ class AssistantAvatar extends StatelessWidget {
       width: size,
       height: size,
       decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(radius),
+        shape: circular ? BoxShape.circle : BoxShape.rectangle,
+        borderRadius: circular ? null : BorderRadius.circular(radius),
         boxShadow: elevated
             ? [
                 BoxShadow(
                   color: dark
-                      ? Colors.black.withValues(alpha: 0.45)
-                      : const Color(0xFF1E2866).withValues(alpha: 0.18),
-                  blurRadius: size * 0.42,
-                  offset: Offset(0, size * 0.14),
+                      ? Colors.black.withValues(alpha: circular ? 0.32 : 0.45)
+                      : const Color(0xFF1E2866).withValues(alpha: circular ? 0.12 : 0.18),
+                  blurRadius: size * (circular ? 0.28 : 0.42),
+                  offset: Offset(0, size * (circular ? 0.08 : 0.14)),
                 ),
               ]
             : null,
       ),
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(radius),
-        child: imageWidget,
-      ),
+      foregroundDecoration: circular
+          ? BoxDecoration(
+              shape: BoxShape.circle,
+              border: Border.all(
+                color: dark
+                    ? Colors.white.withValues(alpha: 0.16)
+                    : Colors.black.withValues(alpha: 0.07),
+                width: 1.0,
+              ),
+            )
+          : null,
+      child: circular
+          ? ClipOval(child: imageWidget)
+          : ClipRRect(
+              borderRadius: BorderRadius.circular(radius),
+              child: imageWidget,
+            ),
     );
   }
 }
