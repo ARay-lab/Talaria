@@ -16,10 +16,22 @@ messages and structured Feed cards. Use the Talaria MCP server registered in
 
 Use for everything that belongs in the single main chat timeline or needs
 immediate user attention: urgent alerts, monitor threshold breaches, due
-reminders, completed long-running task reports, and direct proactive check-ins.
+reminders, and completed long-running task reports. Do **not** use this for
+autonomous check-in windows — use `talaria_send_wakeup_message` instead.
 
 Arguments:
 - `text` (string, required): Markdown message.
+- `notify_level` (string, default `normal`): `silent`, `normal`, `important`, or `urgent`.
+- `openui_dsl` (string, optional): an OpenUI Lang card rendered natively by Talaria.
+
+### `talaria_send_wakeup_message`
+
+Use **only** during autonomous check-in windows (prompt starts with
+`[自主查看窗口 · ...]`), via the same main `talaria` MCP server (`/mcp`).
+
+Arguments:
+- `text` (string, required): Markdown message.
+- `wakeup_id` (string, required): the exact `wakeup_id` provided in the wakeup prompt.
 - `notify_level` (string, default `normal`): `silent`, `normal`, `important`, or `urgent`.
 - `openui_dsl` (string, optional): an OpenUI Lang card rendered natively by Talaria.
 
@@ -109,10 +121,12 @@ Conventions for actions:
 
 ## Autonomous check-in windows
 
-Talaria Server can periodically open a silent, one-off session for you (prompt
-starts with `[自主查看窗口 · ...]`) outside the configured quiet hours.
-Recent main-chat messages are intentionally **not** injected — judge on your own
-whether there is something worth sharing right now.
+Talaria Server reuses your main Hermes instance and main `talaria` MCP (`/mcp`)
+to periodically open a silent, one-off session (`store: false`, isolated
+conversation ID) outside the configured quiet hours (prompt starts with
+`[自主查看窗口 · ...]`). Recent main-chat messages are intentionally **not**
+injected — judge on your own (using your memory, persona, and skills) whether
+there is something worth sharing right now.
 
 - Ordinary replies in that session are not shown to the user and are discarded.
 - To reach the user, call only `talaria_send_wakeup_message` once with the exact `wakeup_id`

@@ -43,14 +43,18 @@ mcp_servers:
 Hermes exposes these tools to the agent as:
 
 - `mcp__talaria__talaria_send_message`
+- `mcp__talaria__talaria_send_wakeup_message`
 - `mcp__talaria__talaria_publish_feed`
 - `mcp__talaria__talaria_list_feed_feedback`
 
-For autonomous check-ins use [a separate profile](../server/README.md#optional-autonomous-wakeups) with [its own MCP config](wakeup.config.example.yaml). Never merge the two configurations.
+Autonomous check-ins reuse this same main Hermes instance and `/mcp` endpoint
+with zero extra setup — just ensure Hermes has loaded the `talaria` MCP server
+(including `talaria_send_wakeup_message`).
 
 Reload MCP after config changes with `/reload mcp` in Hermes (or restart the gateway).
-If you previously copied `tools.include` from an older `config.example.yaml`, add
-`talaria_list_feed_feedback` to `tools.include` and run `/reload mcp` so Hermes can read Feed preference feedback.
+If you previously copied `tools.include` from an older `config.example.yaml`, make
+sure `talaria_send_wakeup_message` and `talaria_list_feed_feedback` are listed in
+`tools.include` and run `/reload mcp`.
 
 ## 3. Optional command bridge / manifest
 

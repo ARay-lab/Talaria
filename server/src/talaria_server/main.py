@@ -22,7 +22,7 @@ from talaria_server.config import Settings
 from talaria_server.db import Database, Repository
 from talaria_server.events import EventBus
 from talaria_server.hermes import CommandService, HermesClient
-from talaria_server.mcp import create_mcp_server, create_wakeup_mcp_server
+from talaria_server.mcp import create_mcp_server
 from talaria_server.services import Services
 from talaria_server.turns import Conflict
 
@@ -64,14 +64,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         host="0.0.0.0",
     )
 
-    wakeup_mcp = create_wakeup_mcp_server(services_ref)
-    wakeup_asgi = wakeup_mcp.streamable_http_app(
-        streamable_http_path="/mcp/wakeup",
-        stateless_http=True,
-        json_response=True,
-        host="0.0.0.0",
-    )
-
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         db = Database(settings.database_path)
@@ -99,8 +91,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.services = services
         app.state.wakeup = services.wakeup
         app.state.mcp = mcp
-        app.state.wakeup_mcp = wakeup_mcp
-        if settings.wakeup_scheduler_enabled and settings.wakeup_configured:
+        if settings.wakeup_scheduler_enabled:
             services.wakeup.start_scheduler()
 
         mcp_started = asyncio.Event()
@@ -109,10 +100,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
         async def run_mcp_lifespan() -> None:
             try:
-                async with (
-                    mcp_asgi.router.lifespan_context(mcp_asgi),
-                    wakeup_asgi.router.lifespan_context(wakeup_asgi),
-                ):
+                async with mcp_asgi.router.lifespan_context(mcp_asgi):
                     mcp_started.set()
                     await mcp_stop.wait()
             except BaseException as exc:  # noqa: BLE001
@@ -142,14 +130,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app = FastAPI(title="Talaria Server", version=__version__, lifespan=lifespan)
     app.state.settings = settings
     # Bind authentication to the matched route, including behind a URL prefix.
-    def register_mcp(asgi, token: str) -> None:
-        for route in asgi.routes:
-            route.app = McpBearerMiddleware(route.app, token)
-            app.router.routes.append(route)
-
-    register_mcp(mcp_asgi, settings.talaria_token)
-    if settings.wakeup_configured:
-        register_mcp(wakeup_asgi, settings.wakeup_mcp_token)
+    for route in mcp_asgi.routes:
+        route.app = McpBearerMiddleware(route.app, settings.talaria_token)
+        app.router.routes.append(route)
 
     for router in (
         messages_api.router,

@@ -375,7 +375,12 @@ async def test_mcp_tool_registry_and_descriptions(app):
     from talaria_server.mcp.tools import publish_feed_tool, send_message_tool
 
     tools = {t.name: t for t in await app.state.mcp.list_tools()}
-    expected_tools = {"talaria_send_message", "talaria_publish_feed", "talaria_list_feed_feedback"}
+    expected_tools = {
+        "talaria_send_message",
+        "talaria_send_wakeup_message",
+        "talaria_publish_feed",
+        "talaria_list_feed_feedback",
+    }
     assert expected_tools <= set(tools)
     feed_desc = (tools["talaria_publish_feed"].description or "").lower()
     assert "silent" in feed_desc
