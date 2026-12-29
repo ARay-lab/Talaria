@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/gestures.dart';
@@ -996,9 +997,14 @@ class _AttachmentImage extends ConsumerWidget {
       barrierLabel: '关闭图片预览',
       barrierColor: Colors.transparent,
       transitionDuration: const Duration(milliseconds: 200),
-      pageBuilder: (ctx, animation, secondaryAnimation) => _ImagePreviewOverlay(
-        bytes: bytes,
-        semanticLabel: attachment.filename,
+      pageBuilder: (ctx, animation, secondaryAnimation) => LayoutBuilder(
+        // A transform in the old viewport can place the whole image offscreen.
+        builder: (context, constraints) => _ImagePreviewOverlay(
+          key: ValueKey(constraints.biggest),
+          size: constraints.biggest,
+          bytes: bytes,
+          semanticLabel: attachment.filename,
+        ),
       ),
       transitionBuilder: (ctx, animation, secondaryAnimation, child) => FadeTransition(
         opacity: CurvedAnimation(parent: animation, curve: Curves.easeOut),
@@ -1059,7 +1065,11 @@ class _AttachmentImage extends ConsumerWidget {
 }
 
 class _ImagePreviewOverlay extends StatefulWidget {
+  final Size size;
+
   const _ImagePreviewOverlay({
+    super.key,
+    required this.size,
     required this.bytes,
     required this.semanticLabel,
   });
@@ -1078,12 +1088,19 @@ class _ImagePreviewOverlayState extends State<_ImagePreviewOverlay>
   Animation<double>? _snapAnimation;
   double _dragY = 0.0;
   bool _zoomed = false;
+  bool _panned = false;
+  Size? _imageSize;
+  late final ImageStream _imageStream;
+  late final ImageStreamListener _sizeListener;
 
   void _onTransformChanged() {
-    final nextZoomed = _transform.value.getMaxScaleOnAxis() > 1.05;
-    if (nextZoomed != _zoomed && mounted) {
+    final matrix = _transform.value;
+    final nextZoomed = matrix.getMaxScaleOnAxis() > 1.05;
+    final nextPanned = matrix.getTranslation().y.abs() > 0.5;
+    if (nextZoomed != _zoomed || nextPanned != _panned) {
       setState(() {
         _zoomed = nextZoomed;
+        _panned = nextPanned;
         if (_zoomed && _dragY != 0.0) {
           _snapController.stop();
           _dragY = 0.0;
@@ -1104,10 +1121,26 @@ class _ImagePreviewOverlayState extends State<_ImagePreviewOverlay>
           setState(() => _dragY = _snapAnimation!.value);
         }
       });
+    // Resolve the same image as Image.memory so EXIF rotation and the
+    // preview dimensions agree without decoding a second full-size frame.
+    _imageStream = MemoryImage(widget.bytes).resolve(ImageConfiguration.empty);
+    _sizeListener = ImageStreamListener((info, synchronous) {
+      final size = Size(info.image.width.toDouble(), info.image.height.toDouble());
+      info.dispose();
+      if (synchronous) {
+        _imageSize = size;
+      } else if (mounted && size != _imageSize) {
+        setState(() => _imageSize = size);
+      }
+    }, onError: (_, __) {
+      // Image.memory handles display errors.
+    });
+    _imageStream.addListener(_sizeListener);
   }
 
   @override
   void dispose() {
+    _imageStream.removeListener(_sizeListener);
     _transform.removeListener(_onTransformChanged);
     _snapController.dispose();
     _transform.dispose();
@@ -1147,19 +1180,97 @@ class _ImagePreviewOverlayState extends State<_ImagePreviewOverlay>
 
   @override
   Widget build(BuildContext context) {
-    final size = MediaQuery.sizeOf(context);
+    final viewportWidth = widget.size.width * 0.90;
+    final viewportHeight = widget.size.height * 0.78;
+    final imageSize = _imageSize;
+
+    double displayWidth = viewportWidth;
+    double displayHeight = viewportHeight;
+    var fitWidthTall = false;
+    if (imageSize != null && imageSize.width > 0 && imageSize.height > 0) {
+      final aspect = imageSize.width / imageSize.height;
+      final heightAtFullWidth = viewportWidth / aspect;
+      if (heightAtFullWidth <= viewportHeight) {
+        // Landscape/square (or moderately tall) images fit normally.
+        displayWidth = viewportWidth;
+        displayHeight = heightAtFullWidth;
+      } else if (aspect < 0.75) {
+        // High-aspect portrait screenshots use fit-width so they fill the
+        // available horizontal area and can be panned vertically.
+        fitWidthTall = true;
+        displayWidth = viewportWidth;
+        displayHeight = heightAtFullWidth;
+      } else {
+        displayHeight = viewportHeight;
+        displayWidth = viewportHeight * aspect;
+      }
+    }
+
     final dismissProgress = (_dragY / 260.0).clamp(0.0, 1.0);
     final backdropAlpha = (0.72 * (1.0 - dismissProgress * 0.75)).clamp(0.12, 0.72);
     final scale = 1.0 - dismissProgress * 0.12;
+    final dismissDragEnabled = !_zoomed && !(fitWidthTall && _panned);
+
+    final previewBox = SizedBox(
+      width: fitWidthTall ? viewportWidth : displayWidth,
+      height: fitWidthTall ? viewportHeight : displayHeight,
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(20),
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withValues(alpha: 0.38),
+              blurRadius: 28,
+              offset: const Offset(0, 10),
+            ),
+          ],
+        ),
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(20),
+          child: InteractiveViewer(
+            transformationController: _transform,
+            constrained: !fitWidthTall,
+            minScale: 1.0,
+            maxScale: 6.0,
+            child: SizedBox(
+              width: displayWidth,
+              height: displayHeight,
+              child: Image.memory(
+                widget.bytes,
+                fit: BoxFit.contain,
+                semanticLabel: widget.semanticLabel,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
 
     return Material(
       color: Colors.transparent,
-      child: GestureDetector(
+      child: RawGestureDetector(
         behavior: HitTestBehavior.opaque,
-        onTap: () => Navigator.of(context).pop(),
-        onVerticalDragUpdate: _zoomed ? null : _onVerticalDragUpdate,
-        onVerticalDragEnd: _zoomed ? null : _onVerticalDragEnd,
-        onVerticalDragCancel: _zoomed ? null : _onVerticalDragCancel,
+        gestures: <Type, GestureRecognizerFactory>{
+          TapGestureRecognizer:
+              GestureRecognizerFactoryWithHandlers<TapGestureRecognizer>(
+            () => TapGestureRecognizer(debugOwner: this),
+            (TapGestureRecognizer instance) {
+              instance.onTap = () => Navigator.of(context).maybePop();
+            },
+          ),
+          if (dismissDragEnabled)
+            _DownOnlyVerticalDragGestureRecognizer:
+                GestureRecognizerFactoryWithHandlers<_DownOnlyVerticalDragGestureRecognizer>(
+              () => _DownOnlyVerticalDragGestureRecognizer(debugOwner: this),
+              (_DownOnlyVerticalDragGestureRecognizer instance) {
+                instance
+                  ..dragStartBehavior = DragStartBehavior.down
+                  ..onUpdate = _onVerticalDragUpdate
+                  ..onEnd = _onVerticalDragEnd
+                  ..onCancel = _onVerticalDragCancel;
+              },
+            ),
+        },
         child: ColoredBox(
           color: Colors.black.withValues(alpha: backdropAlpha),
           child: Center(
@@ -1170,37 +1281,7 @@ class _ImagePreviewOverlayState extends State<_ImagePreviewOverlay>
                 child: GestureDetector(
                   // Swallow taps on the image itself so tapping outside dismisses.
                   onTap: () {},
-                  child: ConstrainedBox(
-                    constraints: BoxConstraints(
-                      maxWidth: size.width * 0.90,
-                      maxHeight: size.height * 0.78,
-                    ),
-                    child: DecoratedBox(
-                      decoration: BoxDecoration(
-                        borderRadius: BorderRadius.circular(20),
-                        boxShadow: [
-                          BoxShadow(
-                            color: Colors.black.withValues(alpha: 0.38),
-                            blurRadius: 28,
-                            offset: const Offset(0, 10),
-                          ),
-                        ],
-                      ),
-                      child: ClipRRect(
-                        borderRadius: BorderRadius.circular(20),
-                        child: InteractiveViewer(
-                          transformationController: _transform,
-                          minScale: 1.0,
-                          maxScale: 6.0,
-                          child: Image.memory(
-                            widget.bytes,
-                            fit: BoxFit.contain,
-                            semanticLabel: widget.semanticLabel,
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
+                  child: previewBox,
                 ),
               ),
             ),
@@ -1208,6 +1289,25 @@ class _ImagePreviewOverlayState extends State<_ImagePreviewOverlay>
         ),
       ),
     );
+  }
+}
+
+/// Accepts only downward vertical drags (for swipe-to-dismiss) and yields
+/// upward drags to InteractiveViewer so tall screenshots can pan vertically.
+class _DownOnlyVerticalDragGestureRecognizer extends VerticalDragGestureRecognizer {
+  _DownOnlyVerticalDragGestureRecognizer({super.debugOwner});
+
+  @override
+  bool hasSufficientGlobalDistanceToAccept(
+    PointerDeviceKind pointerDeviceKind,
+    double? deviceTouchSlop,
+  ) {
+    final slop = computeHitSlop(pointerDeviceKind, gestureSettings);
+    if (globalDistanceMoved < -slop * 0.5) {
+      resolve(GestureDisposition.rejected);
+      return false;
+    }
+    return globalDistanceMoved > slop;
   }
 }
 

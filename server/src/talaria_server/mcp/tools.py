@@ -43,10 +43,13 @@ async def publish_feed_tool(
     openui_dsl: str | None = None,
     source_tag: str = "agent",
     priority: str = "normal",
+    topic: str | None = None,
     notify_level: str = "silent",
 ) -> dict[str, Any]:
     if not isinstance(title, str) or not title.strip():
         raise ValueError("title must not be blank")
+    if topic is not None and not isinstance(topic, str):
+        raise ValueError("topic must be a string or omitted")
     level = _validate_notify_level(notify_level)
     item, event = await services.publish_feed(
         title=title.strip(),
@@ -55,6 +58,7 @@ async def publish_feed_tool(
         openui_dsl=openui_dsl,
         source_tag=source_tag,
         priority=priority,
+        topic=topic.strip() if isinstance(topic, str) and topic.strip() else None,
         notify_level=level,
     )
     return {**item, "event_id": event.event_id}
@@ -70,4 +74,5 @@ async def list_feed_feedback_tool(
     if normalized is not None and normalized not in {"like", "dislike"}:
         raise ValueError("feedback must be 'like', 'dislike', or omitted")
     items = await services.list_feed_feedback(limit=limit, feedback=normalized)
-    return {"items": items, "count": len(items)}
+    by_topic = await services.feedback_by_topic()
+    return {"items": items, "count": len(items), "by_topic": by_topic}

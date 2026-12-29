@@ -8,6 +8,12 @@ int _asInt(dynamic v, [int fallback = 0]) {
 
 bool _asBool(dynamic v) => v == true || v == 1 || v == '1' || v == 'true';
 
+String? _parseOptionalString(dynamic v) {
+  if (v == null) return null;
+  final value = '$v'.trim();
+  return value.isEmpty ? null : value;
+}
+
 Map<String, dynamic> _asMap(dynamic v) {
   if (v is Map<String, dynamic>) return v;
   if (v is Map) return v.cast<String, dynamic>();
@@ -205,6 +211,7 @@ class FeedItem {
     this.media = const [],
     this.sourceTag = 'agent',
     this.priority = 'normal',
+    this.topic,
     this.isRead = false,
     this.isStarred = false,
     this.feedback,
@@ -222,6 +229,7 @@ class FeedItem {
   final List<Map<String, dynamic>> media;
   final String sourceTag;
   final String priority;
+  final String? topic;
   final bool isRead;
   final bool isStarred;
   final String? feedback;
@@ -249,6 +257,7 @@ class FeedItem {
       media: _asMapList(json['media']),
       sourceTag: '${json['source_tag'] ?? 'agent'}',
       priority: '${json['priority'] ?? 'normal'}',
+      topic: _parseOptionalString(json['topic']),
       isRead: _asBool(json['is_read']),
       isStarred: _asBool(json['is_starred']),
       feedback: _parseFeedback(json['feedback']),
@@ -268,6 +277,7 @@ class FeedItem {
     'media': media,
     'source_tag': sourceTag,
     'priority': priority,
+    'topic': topic,
     'is_read': isRead,
     'is_starred': isStarred,
     'feedback': feedback,
@@ -295,6 +305,7 @@ class FeedItem {
       media: media,
       sourceTag: sourceTag,
       priority: priority,
+      topic: topic,
       isRead: isRead ?? this.isRead,
       isStarred: isStarred ?? this.isStarred,
       feedback: clearFeedback ? null : (feedback ?? this.feedback),

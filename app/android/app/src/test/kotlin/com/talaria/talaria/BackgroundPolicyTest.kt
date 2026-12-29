@@ -2,6 +2,7 @@ package com.talaria.talaria
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class BackgroundPolicyTest {
@@ -46,6 +47,31 @@ class BackgroundPolicyTest {
         assertEquals("ws://192.168.1.10:8765/api/v1/ws?since=0", BackgroundPolicy.wsUrl("http://192.168.1.10:8765/", 0))
         assertEquals("wss://lab.example.com/api/v1/ws?since=42", BackgroundPolicy.wsUrl("https://lab.example.com/", 42))
         assertEquals("ws://lab.local:8765/api/v1/ws?since=7", BackgroundPolicy.wsUrl("http://lab.local:8765///", 7))
+    }
+
+    @Test
+    fun keepaliveReusesExistingChannelsIncludingBlockedOnes() {
+        val legacy = BackgroundPolicy.LEGACY_CHANNEL_CONNECTION
+        val current = BackgroundPolicy.CHANNEL_CONNECTION
+        assertEquals(legacy, BackgroundPolicy.connectionChannelId(hasLegacy = true, hasCurrent = false))
+        assertEquals(current, BackgroundPolicy.connectionChannelId(hasLegacy = false, hasCurrent = false))
+        assertEquals(current, BackgroundPolicy.connectionChannelId(hasLegacy = false, hasCurrent = true))
+        assertEquals(current, BackgroundPolicy.connectionChannelId(hasLegacy = true, hasCurrent = true))
+    }
+
+    @Test
+    fun keepaliveSettingsWaitForForegroundNotificationAndAllowReenabling() {
+        assertEquals(false, BackgroundPolicy.canOpenConnectionSettings(blocked = false, foregroundPosted = false))
+        assertEquals(true, BackgroundPolicy.canOpenConnectionSettings(blocked = false, foregroundPosted = true))
+        assertEquals(true, BackgroundPolicy.canOpenConnectionSettings(blocked = true, foregroundPosted = false))
+    }
+
+    @Test
+    fun connectionKeepaliveChannelUsesDedicatedLowInterferenceIdAndDedupesUpdates() {
+        assertTrue(BackgroundPolicy.CHANNEL_CONNECTION != BackgroundPolicy.LEGACY_CHANNEL_CONNECTION)
+        assertEquals(true, BackgroundPolicy.shouldUpdateConnectionNotification(null, "后台静默运行中"))
+        assertEquals(false, BackgroundPolicy.shouldUpdateConnectionNotification("后台静默运行中", "后台静默运行中"))
+        assertEquals(true, BackgroundPolicy.shouldUpdateConnectionNotification("后台静默运行中", "正在重新连接…"))
     }
 
     @Test

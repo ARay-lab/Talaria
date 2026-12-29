@@ -21,9 +21,21 @@ object BackgroundPolicy {
     const val CHANNEL_URGENT = "urgent_alerts"
     const val CHANNEL_PROACTIVE = "proactive_chat"
     const val CHANNEL_FEED = "feed_updates"
-    const val CHANNEL_CONNECTION = "connection_service"
+    const val CHANNEL_CONNECTION = "background_keepalive_v2"
+    const val LEGACY_CHANNEL_CONNECTION = "connection_service"
+
+    // Reuse the installed channel so Android retains user overrides, including a block.
+    fun connectionChannelId(hasLegacy: Boolean, hasCurrent: Boolean): String =
+        if (hasLegacy && !hasCurrent) LEGACY_CHANNEL_CONNECTION else CHANNEL_CONNECTION
+
+    // A blocked channel remains reachable so the user can enable it again.
+    fun canOpenConnectionSettings(blocked: Boolean, foregroundPosted: Boolean): Boolean =
+        blocked || foregroundPosted
 
     private val backoff = longArrayOf(1, 2, 4, 8, 16, 30)
+
+    fun shouldUpdateConnectionNotification(previousStatus: String?, nextStatus: String): Boolean =
+        previousStatus != nextStatus
 
     fun backoffSeconds(attempt: Int): Long = backoff[attempt.coerceIn(0, backoff.size - 1)]
 

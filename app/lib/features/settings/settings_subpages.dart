@@ -717,6 +717,7 @@ class _NotificationSettingsPageState extends ConsumerState<NotificationSettingsP
     with WidgetsBindingObserver {
   bool? _notificationGranted;
   bool? _batteryIgnored;
+  bool _canOpenConnectionSettings = false;
 
   @override
   void initState() {
@@ -742,11 +743,13 @@ class _NotificationSettingsPageState extends ConsumerState<NotificationSettingsP
     final results = await Future.wait([
       NativeBridge.isNotificationPermissionGranted(),
       NativeBridge.isBatteryOptimizationIgnored(),
+      NativeBridge.canOpenConnectionSettings(),
     ]);
     if (!mounted) return;
     setState(() {
       _notificationGranted = results[0];
       _batteryIgnored = results[1];
+      _canOpenConnectionSettings = results[2] == true;
     });
   }
 
@@ -766,6 +769,15 @@ class _NotificationSettingsPageState extends ConsumerState<NotificationSettingsP
     if (mounted) {
       ScaffoldMessenger.maybeOf(context)?.showSnackBar(
         SnackBar(content: Text(ok ? '已引导加入电池优化白名单' : '请在系统电池设置中将 Talaria 设为不限制')),
+      );
+    }
+  }
+
+  Future<void> _openConnectionNotificationSettings() async {
+    final ok = await NativeBridge.openConnectionNotificationSettings();
+    if (!ok && mounted) {
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        const SnackBar(content: Text('暂时无法打开保活通知设置，请在保活通知出现后重试')),
       );
     }
   }
@@ -814,9 +826,21 @@ class _NotificationSettingsPageState extends ConsumerState<NotificationSettingsP
                 granted: _batteryIgnored,
                 onTap: _requestBattery,
               ),
+              if (_canOpenConnectionSettings) ...[
+                Divider(height: 20, color: p.hairline),
+                _PermissionRow(
+                  icon: Icons.notifications_paused_outlined,
+                  title: '后台保活通知',
+                  subtitle: '在系统设置中单独管理「后台保活连接」通知',
+                  granted: null,
+                  onTap: _openConnectionNotificationSettings,
+                ),
+              ],
               const SizedBox(height: 12),
               Text(
-                '后台连接已在配置服务器后自动静默运行，无需手动开关。',
+                '配置服务器后，后台连接会自动启动并请求低优先级静默通知。'
+                'Android 8 及以上系统首次显示保活通知后，可返回本页单独管理该渠道。'
+                '关闭该渠道不会影响重要提醒与助手主动消息通知，系统仍可能显示前台服务状态。',
                 style: textTheme.labelSmall?.copyWith(color: p.textSubtle, height: 1.45),
               ),
             ],
