@@ -102,6 +102,57 @@ class _IssueTestApi extends TalariaApi {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  for (final title in ['项目 A', '项目 B']) {
+    testWidgets('#67: copy and send a quoted confirmation for $title', (tester) async {
+      String? copied;
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        if (call.method == 'Clipboard.setData') copied = call.arguments['text'] as String;
+        return null;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(SystemChannels.platform, null));
+      SharedPreferences.setMockInitialValues({
+        'talaria.server_url': 'http://fake.test',
+        'talaria.token': 'tok',
+      });
+      final prefs = await SharedPreferences.getInstance();
+      final api = _IssueTestApi(initialMessages: [
+        Message(
+          id: 53,
+          segmentId: 1,
+          role: 'user',
+          sourceType: 'interaction',
+          contentMd: '确认',
+          interaction: {'context_summary': title, 'action_label': '确认'},
+        ),
+      ]);
+      addTearDown(api.close);
+      final container = ProviderContainer(overrides: [
+        sharedPreferencesProvider.overrideWithValue(prefs),
+        apiProvider.overrideWithValue(api),
+        cacheEnabledProvider.overrideWithValue(false),
+        databaseProvider.overrideWithValue(null),
+      ]);
+      addTearDown(container.dispose);
+      await container.read(chatControllerProvider.notifier).initialize();
+      await tester.pumpWidget(UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(theme: TalariaTheme.light(), home: const Scaffold(body: ChatPage())),
+      ));
+      await tester.pumpAndSettle();
+      final expected = '卡片回复 · $title\n确认';
+      await tester.tap(find.byTooltip('复制消息内容'));
+      await tester.pump();
+      expect(copied, expected);
+      await tester.tap(find.byTooltip('引用并回复'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField), '继续');
+      await tester.testTextInput.receiveAction(TextInputAction.send);
+      await tester.pump();
+      expect(api.sentTurns.single['quote_ref']['content_md'], expected);
+    });
+  }
+
   testWidgets('#23 & #25: short dynamic hint, single send/stop button, enter sends while streaming',
       (tester) async {
     SharedPreferences.setMockInitialValues({

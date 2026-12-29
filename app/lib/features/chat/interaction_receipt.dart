@@ -139,60 +139,52 @@ class InteractionReceiptData {
     final seenIds = <String>{};
     final rawChoicesMap = payload['choices'];
 
+    // Never trim identifiers. An empty string can be a selected option.
     List<String> submittedValues(dynamic raw) =>
-        (raw is List ? raw : [raw]).map(_trimText).where((v) => v.isNotEmpty).toSet().toList();
+        (raw is List ? raw : [raw]).whereType<Object>().map((v) => v.toString()).toSet().toList();
+
+    String fallbackLabel(String value) => value.trim().isEmpty ? '（空值）' : value.trim();
 
     void parseList(dynamic rawList) {
       if (rawList is! List) return;
       for (final raw in rawList) {
         if (raw is! Map) continue;
         final item = raw.cast<String, dynamic>();
-        final id = _trimText(item['id']);
-        if (id.isEmpty || seenIds.contains(id)) continue;
-        final labels = <String>[];
-        final values = <String>[];
+        final id = item['id'];
+        if (id is! String || seenIds.contains(id)) continue;
+        final hints = <String, String>{};
+
+        void addOption(dynamic value, dynamic label) {
+          final text = _trimText(label);
+          if (value == null && text.isEmpty) return;
+          final key = value?.toString() ?? text;
+          hints[key] = text.isEmpty ? fallbackLabel(key) : text;
+        }
+
         if (item['selected'] is List) {
           for (final sel in item['selected'] as List) {
             if (sel is Map) {
-              final v = _trimText(sel['value']);
-              final l = _trimText(sel['label']);
-              if (l.isNotEmpty || v.isNotEmpty) {
-                values.add(v.isNotEmpty ? v : l);
-                labels.add(l.isNotEmpty ? l : v);
-              }
+              addOption(sel['value'], sel['label']);
             } else {
-              final s = _trimText(sel);
-              if (s.isNotEmpty) {
-                values.add(s);
-                labels.add(s);
-              }
+              addOption(sel, null);
             }
           }
         } else {
           final rawLabels = item['labels'] is List ? item['labels'] as List : const [];
           final rawValues = item['values'] is List ? item['values'] as List : const [];
-          final count = rawLabels.length > rawValues.length ? rawLabels.length : rawValues.length;
-          for (var i = 0; i < count; i++) {
-            final l = i < rawLabels.length ? _trimText(rawLabels[i]) : '';
-            final v = i < rawValues.length ? _trimText(rawValues[i]) : '';
-            if (l.isNotEmpty || v.isNotEmpty) {
-              labels.add(l.isNotEmpty ? l : v);
-              values.add(v.isNotEmpty ? v : l);
-            }
+          for (var i = 0; i < rawLabels.length || i < rawValues.length; i++) {
+            addOption(i < rawValues.length ? rawValues[i] : null,
+                i < rawLabels.length ? rawLabels[i] : null);
           }
         }
+        var values = hints.keys.toList();
         if (rawChoicesMap is Map) {
           final submitted = submittedValues(rawChoicesMap[id]);
           if (submitted.isEmpty) continue;
-          final hints = Map<String, String>.fromIterables(values, labels);
-          values
-            ..clear()
-            ..addAll({...hints.keys.where(submitted.contains), ...submitted});
-          labels
-            ..clear()
-            ..addAll(values.map((v) => hints[v] ?? v));
+          values = {...hints.keys.where(submitted.contains), ...submitted}.toList();
         }
-        if (labels.isEmpty) continue;
+        if (values.isEmpty) continue;
+        final labels = [for (final value in values) hints[value] ?? fallbackLabel(value)];
         final title = _trimText(item['title']);
         groups.add(
           InteractionChoiceGroup(
@@ -211,11 +203,11 @@ class InteractionReceiptData {
 
     if (rawChoicesMap is Map) {
       for (final entry in rawChoicesMap.entries) {
-        final id = _trimText(entry.key);
-        if (id.isEmpty || seenIds.contains(id)) continue;
+        final id = entry.key;
+        if (id is! String || seenIds.contains(id)) continue;
         final vals = submittedValues(entry.value);
         if (vals.isEmpty) continue;
-        groups.add(InteractionChoiceGroup(id: id, labels: vals, values: vals));
+        groups.add(InteractionChoiceGroup(id: id, labels: vals.map(fallbackLabel).toList(), values: vals));
         seenIds.add(id);
       }
     }
@@ -346,6 +338,9 @@ class InteractionReceiptData {
       summaryLines.add('操作：$actionText');
     }
 
+    if (contextSummary != null && contextSummary.isNotEmpty) {
+      summaryLines.insert(0, '卡片回复 · $contextSummary');
+    }
     final copyText = summaryLines.join('\n');
 
     return InteractionReceiptData(

@@ -36,7 +36,22 @@ class OpenUIMetadata:
     choice_order: list[str] = field(default_factory=list)
     fields: dict[str, str] = field(default_factory=dict)
     field_order: list[str] = field(default_factory=list)
-    submit_label: str | None = None
+    forms: list[tuple[set[str], str]] = field(default_factory=list)
+
+    def action_label(self, action_id: str, payload: dict[str, Any]) -> str | None:
+        button = self.actions.get(action_id)
+        if action_id != "submit" or not self.forms:
+            return button or ("提交" if action_id == "submit" else None)
+        # Legacy ActionButtons repeat the action ID inside the payload.
+        # QuickForm submits the shared form values without that marker.
+        if payload.get("action_id") == action_id:
+            return button or "提交"
+        values = payload.get("values")
+        if not isinstance(values, dict) and button:
+            return "提交"
+        keys = set(values) if isinstance(values, dict) else set()
+        matches = [label for names, label in self.forms if keys <= names]
+        return matches[0] if len(matches) == 1 else "提交"
 
 
 def _scan_statements(source: str) -> list[str]:
@@ -473,7 +488,8 @@ def parse_openui_metadata(dsl: str | None) -> OpenUIMetadata:
                         meta.actions[aid] = aid
             return
         if call.name == "ChoiceList":
-            cid = _as_str(_arg(call, 0, "id"), defs, visiting).strip() or "decision"
+            raw_id = _arg(call, 0, "id")
+            cid = _as_str(raw_id, defs, visiting) if raw_id is not None else "decision"
             multi = _as_bool(_arg(call, 2, "multi"), defs, visiting)
             explicit_title = (
                 _as_str(call.named.get("title"), defs, visiting).strip()
@@ -488,32 +504,32 @@ def parse_openui_metadata(dsl: str | None) -> OpenUIMetadata:
             for raw_choice in _as_list(_arg(call, 1, "choices"), defs, visiting):
                 resolved = _resolve(raw_choice, defs, visiting)
                 if isinstance(resolved, _Call) and resolved.name == "Choice":
-                    val = _as_str(_arg(resolved, 0, "value"), defs, visiting).strip()
+                    val = _as_str(_arg(resolved, 0, "value"), defs, visiting)
                     label = _as_str(_arg(resolved, 1, "label"), defs, visiting).strip() or val
                 else:
-                    val = _as_str(raw_choice, defs, visiting).strip()
+                    val = _as_str(raw_choice, defs, visiting)
                     label = val
-                if val:
-                    group.options[val] = label
-                    if val not in group.option_order:
-                        group.option_order.append(val)
+                group.options[val] = label.strip()
+                if val not in group.option_order:
+                    group.option_order.append(val)
             meta.choices[cid] = group
             if cid not in meta.choice_order:
                 meta.choice_order.append(cid)
             return
         if call.name == "QuickForm":
             submit_label = _as_str(_arg(call, 1, "submit_label"), defs, visiting).strip()
-            if submit_label:
-                meta.submit_label = submit_label
+            names = set()
             for raw_field in _as_list(_arg(call, 0, "fields"), defs, visiting):
                 resolved = _resolve(raw_field, defs, visiting)
                 if not isinstance(resolved, _Call):
                     continue
                 fname = _as_str(_arg(resolved, 0, "name"), defs, visiting).strip() or "field"
                 flabel = _as_str(_arg(resolved, 1, "label"), defs, visiting).strip() or fname
+                names.add(fname)
                 meta.fields[fname] = flabel
                 if fname not in meta.field_order:
                     meta.field_order.append(fname)
+            meta.forms.append((names, submit_label or "提交"))
             return
 
     if "root" in defs:
@@ -565,23 +581,22 @@ def _normalize_choices(
     for entry in raw_details if isinstance(raw_details, list) else []:
         if not isinstance(entry, dict):
             continue
-        gid = _clean_text(entry.get("id"))
-        if not gid or gid in details:
+        gid = entry.get("id")
+        if not isinstance(gid, str) or gid in details:
             continue
         options = {}
         selected = entry.get("selected")
         if isinstance(selected, list):
             for item in selected:
-                value = _clean_text(item.get("value") if isinstance(item, dict) else item)
+                value = item.get("value") if isinstance(item, dict) else item
                 label = _clean_text(item.get("label")) if isinstance(item, dict) else ""
-                if value or label:
-                    options[value or label] = label
+                if value is not None or label:
+                    options[str(value) if value is not None else label] = label
         elif isinstance(entry.get("values"), list):
             names = entry.get("labels")
             for index, item in enumerate(entry["values"]):
-                value = _clean_text(item)
-                if value:
-                    options[value] = (
+                if item is not None:
+                    options[str(item)] = (
                         _clean_text(names[index])
                         if isinstance(names, list) and index < len(names) else ""
                     )
@@ -596,8 +611,9 @@ def _normalize_choices(
         if gid not in choices:
             continue
         raw = choices[gid]
-        values = [_clean_text(v) for v in (raw if isinstance(raw, list) else [raw])]
-        values = list(dict.fromkeys(v for v in values if v))
+        # Choice keys are opaque. [""] is a selection, [] is not.
+        items = raw if isinstance(raw, list) else [raw]
+        values = list(dict.fromkeys(str(v) for v in items if v is not None))
         if not values:
             continue
         group = dsl_meta.choices.get(gid)
@@ -609,7 +625,8 @@ def _normalize_choices(
         selected = [
             {
                 "value": value,
-                "label": (group.options.get(value) if group else None) or hints.get(value) or value,
+                "label": (group.options.get(value) if group else None) or hints.get(value)
+                or value.strip() or "（空值）",
             }
             for value in values
         ]
@@ -675,9 +692,7 @@ def build_interaction_receipt(
     action_id = _clean_text(action.get("action_id")) or None
     action_label = _clean_text(raw_payload.get("action_label")) or None
     if not action_label and action_id:
-        action_label = dsl_meta.actions.get(action_id)
-    if not action_label and action_id == "submit":
-        action_label = dsl_meta.submit_label or "提交"
+        action_label = dsl_meta.action_label(action_id, raw_payload)
 
     choices = _normalize_choices(raw_payload, dsl_meta, card_title)
     fields = _normalize_fields(raw_payload, dsl_meta)

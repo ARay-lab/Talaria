@@ -250,6 +250,38 @@ void main() {
     expect(InteractionReceiptData.fromMessage(msg).copyText, '米饭\n鸡蛋\n备注：少盐\n操作：确认下单');
   });
 
+  testWidgets('Receipt preserves exact group IDs, spaced values and selected empty strings', (tester) async {
+    final msg = Message.fromJson({
+      'id': 32,
+      'role': 'user',
+      'source_type': 'interaction',
+      'interaction': {
+        'action_id': 'submit',
+        'payload': {
+          'choices': {
+            'taste': ['a', ' a ', 'a'],
+            ' taste ': [''],
+            'none': [],
+          },
+          'choice_details': [
+            {'id': 'taste', 'values': ['a', ' a '], 'labels': ['清淡', '浓郁']},
+            {'id': ' taste ', 'selected': [{'value': '', 'label': '不指定'}]},
+            {'id': 'none', 'selected': [{'value': '', 'label': '未选择'}]},
+          ],
+        },
+      },
+    });
+    final receipt = InteractionReceiptData.fromMessage(msg);
+    expect(receipt.choices.map((group) => group.id), ['taste', ' taste ']);
+    expect(receipt.choices.first.values, ['a', ' a ']);
+    expect(receipt.choices.last.values, ['']);
+    await tester.pumpWidget(_bubbleHarness(msg));
+    for (final label in ['清淡', '浓郁', '不指定']) {
+      expect(find.text(label), findsOneWidget);
+    }
+    expect(find.text('未选择'), findsNothing);
+  });
+
   testWidgets('MessageBubble gracefully renders legacy raw-JSON interaction messages without flat JSON', (
     tester,
   ) async {
@@ -264,7 +296,7 @@ void main() {
 
     final parsed = InteractionReceiptData.fromMessage(legacyMsg);
     expect(parsed.contextSummary, '请选择要清理的条目');
-    expect(parsed.copyText, 'm1、m3\n操作：del_c');
+    expect(parsed.copyText, '卡片回复 · 请选择要清理的条目\nm1、m3\n操作：del_c');
     expect(parsed.copyText.contains('{'), isFalse);
 
     await tester.pumpWidget(_bubbleHarness(legacyMsg));

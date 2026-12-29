@@ -411,3 +411,59 @@ def test_receipt_and_hermes_use_submitted_values_over_stale_details():
     assert build_interaction_receipt(action, source)[0] == "提交"
     del payload["choices"], payload["values"]
     assert "例汤" in build_interaction_receipt(action, source)[0]
+
+
+@pytest.mark.parametrize(("values", "summary"), [
+    (["a"], "清淡"),
+    ([" a "], "浓郁"),
+    (["a", " a ", "a"], "清淡、浓郁"),
+    ([""], "不指定"),
+    ([], "提交"),
+])
+def test_choice_identity_is_exact(values, summary):
+    source = {"openui_dsl": (
+        'root = Card([ChoiceList(" taste ", [Choice("a","清淡"), Choice(" a ","浓郁"), '
+        'Choice("","不指定")], multi:true), ChoiceList("taste", [Choice("a","其他")])])'
+    )}
+    payload = {"choices": {" taste ": values, "taste": []}}
+    text, hermes, meta = build_interaction_receipt({"action_id": "submit", "payload": payload}, source)
+    assert text == summary
+    assert f"用户选择摘要:\n{summary}\n\n" in hermes
+    assert [group["id"] for group in meta["choices"]] == ([" taste "] if values else [])
+    if values:
+        assert meta["choices"][0]["values"] == list(dict.fromkeys(values))
+
+
+def test_empty_choice_label_without_source():
+    payload = {
+        "choices": {"": [""]},
+        "choice_details": [{"id": "", "selected": [{"value": "", "label": "不指定"}]}],
+    }
+    text, _, meta = build_interaction_receipt({"action_id": "submit", "payload": payload})
+    assert text == "不指定"
+    assert meta["choices"][0]["values"] == [""]
+
+
+@pytest.mark.parametrize(("payload", "expected"), [
+    ({"values": {"address": "上海"}}, "保存地址"),
+    ({"values": {"note": "明天"}}, "发送备注"),
+    ({"values": {"shared": "明天"}}, "提交"),
+    ({"values": {"address": "上海", "note": "明天"}}, "提交"),
+    ({"values": {}}, "提交"),
+    ({}, "提交"),
+    ({"action_id": "submit", "values": {"address": "上海"}}, "发送通知"),
+    ({"action_label": "发送备注", "values": {"shared": "明天"}}, "发送备注"),
+])
+def test_legacy_submit_resolves_only_unambiguous_sources(payload, expected):
+    source = {"openui_dsl": (
+        'root = Card([QuickForm([Field("address","地址"), Field("shared","时间")],"保存地址"), '
+        'QuickForm([Field("note","备注"), Field("shared","时间")],"发送备注"), '
+        'ActionButtons([Action("submit","发送通知")])])'
+    )}
+    text, hermes, meta = build_interaction_receipt({"action_id": "submit", "payload": payload}, source)
+    assert meta["action_label"] == expected
+    assert f"用户选择摘要:\n{text}\n\n" in hermes
+    if expected == "提交":
+        assert "操作：" not in text
+    else:
+        assert expected in text
