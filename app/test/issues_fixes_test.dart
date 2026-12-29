@@ -171,6 +171,74 @@ void main() {
     expect(api.stoppedTurns, [100]);
   });
 
+  testWidgets('#65: composer switches to a two-row layout for multiline drafts without gaps or overflow',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({
+      'talaria.server_url': 'http://fake.test',
+      'talaria.token': 'tok',
+    });
+    final prefs = await SharedPreferences.getInstance();
+    final api = _IssueTestApi()..turns = true;
+    addTearDown(api.close);
+    final container = ProviderContainer(
+      overrides: [
+        sharedPreferencesProvider.overrideWithValue(prefs),
+        apiProvider.overrideWithValue(api),
+        cacheEnabledProvider.overrideWithValue(false),
+        databaseProvider.overrideWithValue(null),
+      ],
+    );
+    addTearDown(container.dispose);
+    await container.read(chatControllerProvider.notifier).initialize();
+
+    await tester.binding.setSurfaceSize(const Size(390, 800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          theme: TalariaTheme.light(),
+          home: const Scaffold(body: ChatPage()),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final fieldFinder = find.byType(TextField);
+    final addFinder = find.byTooltip('添加图片或文件');
+    final sendFinder = find.byTooltip('发送');
+
+    // Single-line draft keeps the compact inline capsule row.
+    final singleField = tester.getRect(fieldFinder);
+    final singleAdd = tester.getRect(addFinder);
+    final singleSend = tester.getRect(sendFinder);
+    expect((singleAdd.top - singleSend.top).abs(), lessThan(1.5));
+    expect(singleAdd.top, lessThan(singleField.bottom));
+
+    // Multiline draft (up to maxLines=5) uses full-width field + dedicated action row.
+    const multiline = '第一行\n第二行\n第三行\n第四行\n第五行';
+    await tester.enterText(fieldFinder, multiline);
+    await tester.pump();
+
+    final multiField = tester.getRect(fieldFinder);
+    final multiAdd = tester.getRect(addFinder);
+    final multiSend = tester.getRect(sendFinder);
+    expect(multiField.width, greaterThan(singleField.width + 40));
+    expect(multiField.height, greaterThan(singleField.height + 40));
+    expect(multiAdd.top, greaterThanOrEqualTo(multiField.bottom - 0.5));
+    expect(multiSend.top, greaterThanOrEqualTo(multiField.bottom - 0.5));
+    expect((multiAdd.top - multiSend.top).abs(), lessThan(1.5));
+    expect(multiAdd.left, lessThan(multiSend.left));
+    expect(tester.takeException(), isNull);
+
+    // Keyboard Enter still sends multiline content unchanged.
+    await tester.testTextInput.receiveAction(TextInputAction.send);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(api.sentTurns.single['text'], multiline);
+  });
+
   testWidgets('#29, #30 & #35: left-edge swipe opens drawer, no 开启新段落 menu, no status dot on hero name pill',
       (tester) async {
     SharedPreferences.setMockInitialValues({

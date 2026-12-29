@@ -22,6 +22,7 @@ class Composer extends ConsumerStatefulWidget {
 
 class _ComposerState extends ConsumerState<Composer> with WidgetsBindingObserver {
   final TextEditingController _controller = TextEditingController();
+  final GlobalKey _inputFieldKey = GlobalKey();
   final FocusNode _focusNode = FocusNode();
   final List<AttachmentInfo> _attachments = [];
   bool _uploading = false;
@@ -154,6 +155,28 @@ class _ComposerState extends ConsumerState<Composer> with WidgetsBindingObserver
     return '等待发送';
   }
 
+  /// True when the draft wraps beyond one line in the compact capsule row.
+  /// The composer then switches to a two-row layout: full-width field above,
+  /// attachment/send actions below, so tall inputs never leave button gaps.
+  bool _needsMultilineLayout(BuildContext context, double capsuleWidth) {
+    final text = _controller.text;
+    if (text.isEmpty) return false;
+    if (text.contains('\n')) return true;
+    final style = Theme.of(context).textTheme.bodyMedium ?? const TextStyle();
+    const horizontalChrome = 8 + 48 + 48 + 12; // capsule padding + buttons + field padding
+    final maxTextWidth = capsuleWidth - horizontalChrome;
+    if (maxTextWidth <= 0) return true;
+    final painter = TextPainter(
+      text: TextSpan(text: text, style: style),
+      maxLines: 1,
+      textDirection: Directionality.of(context),
+      textScaler: MediaQuery.textScalerOf(context),
+    )..layout(maxWidth: maxTextWidth);
+    final wraps = painter.didExceedMaxLines;
+    painter.dispose();
+    return wraps;
+  }
+
   @override
   Widget build(BuildContext context) {
     final p = context.talaria;
@@ -213,6 +236,70 @@ class _ComposerState extends ConsumerState<Composer> with WidgetsBindingObserver
     final hintText = !config.isConfigured
         ? '先配置服务器，再开始对话'
         : (_focusNode.hasFocus ? null : '发消息给 $assistantName…');
+
+    final addButton = SizedBox(
+      width: 48,
+      height: 48,
+      child: IconButton(
+        tooltip: '添加图片或文件',
+        padding: EdgeInsets.zero,
+        onPressed: _uploading || busy ? null : _pickFiles,
+        icon: Container(
+          width: 38,
+          height: 38,
+          decoration: BoxDecoration(
+            color: p.surfaceSoft,
+            shape: BoxShape.circle,
+          ),
+          alignment: Alignment.center,
+          child: _uploading
+              ? const SizedBox(
+                  width: 17,
+                  height: 17,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
+              : Icon(Icons.add_rounded, color: p.textPrimary, size: 22),
+        ),
+      ),
+    );
+
+    final actionButton = _ComposerActionButton(
+      streaming: chat.streaming,
+      stopping: stopping,
+      tooltip: chat.streaming ? '停止生成' : '发送',
+      enabled: chat.streaming ? !stopping : canSend,
+      busy: !chat.streaming && busy,
+      onPressed: chat.streaming
+          ? (stopping ? null : () => ref.read(chatControllerProvider.notifier).stop())
+          : (canSend ? _send : null),
+    );
+
+    Widget buildInputField(EdgeInsets contentPadding) => TextField(
+          key: _inputFieldKey,
+          controller: _controller,
+          focusNode: _focusNode,
+          readOnly: busy,
+          onChanged: (_) => setState(() {
+            _requestId = null;
+          }),
+          onSubmitted: (_) => unawaited(_send()),
+          minLines: 1,
+          maxLines: 5,
+          keyboardType: TextInputType.text,
+          textInputAction: TextInputAction.send,
+          style: textTheme.bodyMedium,
+          decoration: InputDecoration(
+            hintText: hintText,
+            hintMaxLines: 1,
+            hintStyle: textTheme.bodyMedium?.copyWith(color: p.textSubtle),
+            filled: false,
+            isDense: true,
+            border: InputBorder.none,
+            enabledBorder: InputBorder.none,
+            focusedBorder: InputBorder.none,
+            contentPadding: contentPadding,
+          ),
+        );
 
     return Container(
       decoration: BoxDecoration(
@@ -521,82 +608,56 @@ class _ComposerState extends ConsumerState<Composer> with WidgetsBindingObserver
               ),
               const SizedBox(height: 8),
             ],
-            // Muse-inspired floating soft-capsule composer
-            Container(
-              padding: const EdgeInsets.fromLTRB(4, 2, 4, 2),
-              decoration: BoxDecoration(
-                color: p.elevated,
-                borderRadius: BorderRadius.circular(30),
-                border: Border.all(color: p.hairline),
-                boxShadow: p.pillShadow,
-              ),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.end,
-                children: [
-                  SizedBox(
-                    width: 48,
-                    height: 48,
-                    child: IconButton(
-                      tooltip: '添加图片或文件',
-                      padding: EdgeInsets.zero,
-                      onPressed: _uploading || busy ? null : _pickFiles,
-                      icon: Container(
-                        width: 38,
-                        height: 38,
-                        decoration: BoxDecoration(
-                          color: p.surfaceSoft,
-                          shape: BoxShape.circle,
+            // Muse-inspired floating soft-capsule composer. Single-line drafts keep
+            // the compact inline row; multiline drafts switch to a full-width field
+            // with a dedicated action row below so tall text never leaves gaps.
+            LayoutBuilder(
+              builder: (context, constraints) {
+                final multiline = _needsMultilineLayout(context, constraints.maxWidth);
+                return Container(
+                  padding: multiline
+                      ? const EdgeInsets.fromLTRB(6, 6, 6, 4)
+                      : const EdgeInsets.fromLTRB(4, 2, 4, 2),
+                  decoration: BoxDecoration(
+                    color: p.elevated,
+                    borderRadius: BorderRadius.circular(multiline ? 26 : 30),
+                    border: Border.all(color: p.hairline),
+                    boxShadow: p.pillShadow,
+                  ),
+                  child: multiline
+                      ? Column(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            Padding(
+                              padding: const EdgeInsets.symmetric(horizontal: 4),
+                              child: buildInputField(
+                                const EdgeInsets.fromLTRB(6, 8, 6, 4),
+                              ),
+                            ),
+                            Row(
+                              children: [
+                                addButton,
+                                const Spacer(),
+                                actionButton,
+                              ],
+                            ),
+                          ],
+                        )
+                      : Row(
+                          crossAxisAlignment: CrossAxisAlignment.end,
+                          children: [
+                            addButton,
+                            Expanded(
+                              child: buildInputField(
+                                const EdgeInsets.symmetric(horizontal: 6, vertical: 13),
+                              ),
+                            ),
+                            actionButton,
+                          ],
                         ),
-                        alignment: Alignment.center,
-                        child: _uploading
-                            ? const SizedBox(
-                                width: 17,
-                                height: 17,
-                                child: CircularProgressIndicator(strokeWidth: 2),
-                              )
-                            : Icon(Icons.add_rounded, color: p.textPrimary, size: 22),
-                      ),
-                    ),
-                  ),
-                  Expanded(
-                    child: TextField(
-                      controller: _controller,
-                      focusNode: _focusNode,
-                      readOnly: busy,
-                      onChanged: (_) => setState(() {
-                        _requestId = null;
-                      }),
-                      onSubmitted: (_) => unawaited(_send()),
-                      minLines: 1,
-                      maxLines: 5,
-                      keyboardType: TextInputType.text,
-                      textInputAction: TextInputAction.send,
-                      style: textTheme.bodyMedium,
-                      decoration: InputDecoration(
-                        hintText: hintText,
-                        hintMaxLines: 1,
-                        hintStyle: textTheme.bodyMedium?.copyWith(color: p.textSubtle),
-                        filled: false,
-                        isDense: true,
-                        border: InputBorder.none,
-                        enabledBorder: InputBorder.none,
-                        focusedBorder: InputBorder.none,
-                        contentPadding: const EdgeInsets.symmetric(horizontal: 6, vertical: 13),
-                      ),
-                    ),
-                  ),
-                  _ComposerActionButton(
-                    streaming: chat.streaming,
-                    stopping: stopping,
-                    tooltip: chat.streaming ? '停止生成' : '发送',
-                    enabled: chat.streaming ? !stopping : canSend,
-                    busy: !chat.streaming && busy,
-                    onPressed: chat.streaming
-                        ? (stopping ? null : () => ref.read(chatControllerProvider.notifier).stop())
-                        : (canSend ? _send : null),
-                  ),
-                ],
-              ),
+                );
+              },
             ),
           ],
         ),
