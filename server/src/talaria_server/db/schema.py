@@ -180,6 +180,13 @@ CREATE TABLE IF NOT EXISTS wakeup_state (
     updated_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS wakeup_requests (
+    request_id TEXT PRIMARY KEY,
+    checked_at TEXT NOT NULL,
+    forced INTEGER NOT NULL,
+    sent_message_id INTEGER
+);
+
 CREATE TABLE IF NOT EXISTS wakeup_logs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     checked_at TEXT NOT NULL,

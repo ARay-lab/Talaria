@@ -11,6 +11,5 @@ mcp_servers:
       prompts: false
       include:
         - talaria_send_message
-        - talaria_send_wakeup_message
         - talaria_publish_feed
         - talaria_list_feed_feedback

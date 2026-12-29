@@ -475,6 +475,7 @@ async def test_hermes_wakeup_turn_payload_and_headers(settings):
     captured = {}
 
     def handler(request: httpx.Request) -> httpx.Response:
+        captured["host"] = request.url.host
         captured["path"] = request.url.path
         captured["headers"] = {k.lower(): v for k, v in request.headers.items()}
         captured["json"] = json.loads(request.content)
@@ -494,6 +495,8 @@ async def test_hermes_wakeup_turn_payload_and_headers(settings):
         session_key="talaria-test:wakeup",
     )
     assert result == "done"
+    assert captured["host"] == "wakeup.test"
+    assert captured["headers"]["authorization"] == "Bearer wakeup-key"
     assert captured["path"] == "/v1/responses"
     assert captured["json"]["input"] == "prompt text"
     assert captured["json"]["store"] is False
@@ -653,6 +656,7 @@ async def test_wakeup_logs_trim_to_50_and_sqlite_migration_is_idempotent(
     # Simulate an existing database created before issue #66.
     conn = sqlite3.connect(db_path)
     conn.execute("DROP TABLE wakeup_logs")
+    conn.execute("DROP TABLE wakeup_requests")
     conn.execute("DROP TABLE wakeup_state")
     conn.execute("DROP TABLE app_settings")
     conn.commit()
@@ -673,7 +677,7 @@ async def test_wakeup_logs_trim_to_50_and_sqlite_migration_is_idempotent(
             "SELECT name FROM sqlite_master WHERE type = 'table'"
         )
     }
-    assert {"app_settings", "wakeup_state", "wakeup_logs"} <= tables
+    assert {"app_settings", "wakeup_state", "wakeup_logs", "wakeup_requests"} <= tables
     log_cols = {
         row["name"] for row in await migrated.fetchall("PRAGMA table_info(wakeup_logs)")
     }
@@ -784,6 +788,9 @@ async def test_scheduler_task_starts_only_when_enabled(settings):
         hermes_api_key=settings.hermes_api_key,
         hermes_session_key=settings.hermes_session_key,
         wakeup_scheduler_enabled=True,
+        wakeup_hermes_url=settings.wakeup_hermes_url,
+        wakeup_hermes_key=settings.wakeup_hermes_key,
+        wakeup_mcp_token=settings.wakeup_mcp_token,
     )
     enabled = create_app(enabled_settings)
     async with enabled.router.lifespan_context(enabled):
@@ -899,7 +906,7 @@ async def test_registered_wakeup_tool_and_failed_insert_rollback(app):
         # The failed insert must return the only slot to this wakeup.
         with pytest.raises(sqlite3.IntegrityError):
             await services.wakeup.add_message(conversation, -1, "invalid segment", None)
-        result = await app.state.mcp.call_tool(
+        result = await app.state.wakeup_mcp.call_tool(
             "talaria_send_wakeup_message", {"text": "registered tool", "wakeup_id": conversation}
         )
         assert not result.is_error
@@ -915,7 +922,7 @@ async def test_wakeup_tool_requires_current_id_and_ordinary_reminders_are_indepe
     services = app.state.services
     fake = _setup(services, datetime(2026, 12, 29, 10, tzinfo=SHANGHAI))
     await _configure(services)
-    mcp = app.state.mcp
+    mcp = app.state.wakeup_mcp
     name = "talaria_send_wakeup_message"
     ids = []
 
@@ -927,7 +934,9 @@ async def test_wakeup_tool_requires_current_id_and_ordinary_reminders_are_indepe
                 await mcp.call_tool(name, {"text": "missing", **args})
         with pytest.raises(ToolError):
             await mcp.call_tool("talaria_send_message", {"text": "legacy", "wakeup_id": conversation})
-        result = await mcp.call_tool("talaria_send_message", {"text": "ordinary"})
+        with pytest.raises(ToolError):
+            await mcp.call_tool("talaria_send_message", {"text": "legacy without id"})
+        result = await app.state.mcp.call_tool("talaria_send_message", {"text": "ordinary"})
         assert not result.is_error
 
     fake.wakeup_turn = turn
@@ -1027,3 +1036,112 @@ async def test_busy_manual_wakeup_rejected_and_lost_response_replayed(app, clien
     assert first.json()["log"] == retry.json()["log"]
     assert len(fake.calls) == 2 and await _message_count(services) == 1
     assert retry.json()["state"]["daily_sent"] == 1
+
+
+async def test_wakeup_and_ordinary_mcp_are_separate_http_capabilities(client, settings):
+    async def rpc(path, token, method="tools/list", params=None):
+        return await client.post(
+            path,
+            headers={"Authorization": f"Bearer {token}", "Accept": "application/json, text/event-stream",
+                     "Host": "127.0.0.1:8765"},
+            json={"jsonrpc": "2.0", "id": 1, "method": method, "params": params or {}},
+        )
+
+    main, wake = settings.talaria_token, settings.wakeup_mcp_token
+    assert (await rpc("/mcp", wake)).status_code == 401
+    assert (await rpc("/mcp/wakeup", main)).status_code == 401
+    ordinary = await rpc("/mcp", main)
+    isolated = await rpc("/mcp/wakeup", wake)
+    assert ordinary.status_code == 200, ordinary.text
+    assert isolated.status_code == 200, isolated.text
+    assert {t["name"] for t in isolated.json()["result"]["tools"]} == {"talaria_send_wakeup_message"}
+    assert "talaria_send_wakeup_message" not in {t["name"] for t in ordinary.json()["result"]["tools"]}
+    legacy = await rpc("/mcp/wakeup", wake, "tools/call", {
+        "name": "talaria_send_message", "arguments": {"text": "legacy"}
+    })
+    assert "error" in legacy.json() or legacy.json()["result"]["isError"]
+
+
+@pytest.mark.parametrize("missing", ["url", "token", "key"])
+async def test_no_fallback_to_ordinary_hermes(settings, missing):
+    from talaria_server.main import create_app
+
+    if missing == "url":
+        settings.wakeup_hermes_url = settings.hermes_base_url + "/"
+    elif missing == "token":
+        settings.wakeup_mcp_token = settings.talaria_token
+    else:
+        settings.wakeup_hermes_key = None
+    settings.wakeup_scheduler_enabled = True
+    app = create_app(settings)
+    async with app.router.lifespan_context(app):
+        services = app.state.services
+        fake = _setup(services, datetime(2026, 12, 29, 10, tzinfo=SHANGHAI))
+        assert not (await services.wakeup.get_payload())["configured"]
+        assert services.wakeup._scheduler_task is None
+        log = await services.wakeup.check_and_wake(force=True)
+        assert log["outcome"] == "skipped_unconfigured"
+        assert not fake.calls
+        assert (await services.repo.get_wakeup_state())["am_wakeups"] == 0
+
+
+async def test_manual_send_then_cancel_and_retry_after_restart(settings):
+    from talaria_server.main import create_app
+
+    now = datetime(2026, 12, 29, 10, tzinfo=SHANGHAI)
+    args = dict(source="manual", force=True, client_request_id="lost-response")
+    first = create_app(settings)
+    async with first.router.lifespan_context(first):
+        services = first.state.services
+        fake = _setup(services, now)
+        await _configure(services, max_messages_per_day=1)
+        sent = asyncio.Event()
+
+        async def turn(prompt, *, conversation, session_key):
+            await send_message_tool(services, text="only once", wakeup_id=conversation)
+            sent.set()
+            await asyncio.Event().wait()
+
+        fake.wakeup_turn = turn
+        task = asyncio.create_task(services.wakeup.check_and_wake(**args))
+        await asyncio.wait_for(sent.wait(), 2)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert not await services.repo.list_wakeup_logs()
+
+    second = create_app(settings)
+    async with second.router.lifespan_context(second):
+        services = second.state.services
+        fake = _setup(services, now, mode="send")
+        replay = await services.wakeup.check_and_wake(**args)
+        assert replay["outcome"] == "woken_sent"
+        assert replay["sent_message_id"] == await services.repo.latest_proactive_message_id()
+        assert not fake.calls
+        assert await _message_count(services) == 1
+        state = await services.repo.get_wakeup_state()
+        assert state["daily_sent"] == state["am_wakeups"] == 1
+
+
+async def test_disable_after_precheck_prevents_reservation(app, monkeypatch):
+    services = app.state.services
+    fake = _setup(services, datetime(2026, 12, 29, 10, tzinfo=SHANGHAI))
+    await _configure(services)
+    entered, resume = asyncio.Event(), asyncio.Event()
+
+    async def wait_for_settings(now, grace):
+        entered.set()
+        await resume.wait()
+        return False
+
+    monkeypatch.setattr(services.wakeup, "_recent_chat", wait_for_settings)
+    task = asyncio.create_task(services.wakeup.check_and_wake(force=True))
+    try:
+        await asyncio.wait_for(entered.wait(), 2)
+        await services.wakeup.update_config({"enabled": False})
+    finally:
+        resume.set()
+    assert (await task)["outcome"] == "skipped_disabled"
+    assert not fake.calls
+    state = await services.repo.get_wakeup_state()
+    assert state["last_wakeup_at"] is None and state["am_wakeups"] == 0

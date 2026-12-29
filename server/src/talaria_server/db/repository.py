@@ -725,6 +725,28 @@ class Repository:
             )
 
     # ------------------------------------------------------------------ wakeup
+    async def get_wakeup_request(self, request_id: str) -> dict[str, Any] | None:
+        row = await self.db.fetchone(
+            "SELECT * FROM wakeup_requests WHERE request_id = ?", (request_id,)
+        )
+        return dict(row) if row else None
+
+    async def reserve_wakeup_request(self, request_id: str, checked_at: str, force: bool) -> bool:
+        async with self.db.transaction() as conn:
+            cur = await conn.execute(
+                "INSERT INTO wakeup_requests(request_id, checked_at, forced) VALUES (?, ?, ?) "
+                "ON CONFLICT(request_id) DO NOTHING",
+                (request_id, checked_at, int(force)),
+            )
+            return cur.rowcount == 1
+
+    async def record_wakeup_send(self, request_id: str, message_id: int) -> None:
+        async with self.db.transaction() as conn:
+            await conn.execute(
+                "UPDATE wakeup_requests SET sent_message_id = ? WHERE request_id = ?",
+                (message_id, request_id),
+            )
+
     async def get_wakeup_state(self) -> dict[str, Any] | None:
         row = await self.db.fetchone("SELECT * FROM wakeup_state WHERE id = 1")
         return dict(row) if row else None

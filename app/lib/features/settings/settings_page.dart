@@ -145,7 +145,7 @@ class SettingsPage extends ConsumerWidget {
               _SettingsMenuEntry(
                 icon: Icons.wb_twilight_rounded,
                 title: '随机唤醒',
-                value: wakeup?.config.summaryLabel ?? '—',
+                value: wakeup?.configured == false ? '服务端未配置' : wakeup?.config.summaryLabel ?? '—',
                 onTap: () => _open(context, const WakeupSettingsPage()),
               ),
             ],

@@ -23,6 +23,9 @@ def settings(tmp_path: Path) -> Settings:
         hermes_command_bridge_url=None,
         commands_file=None,
         wakeup_scheduler_enabled=False,
+        wakeup_hermes_url="http://wakeup.test",
+        wakeup_hermes_key="wakeup-key",
+        wakeup_mcp_token="wakeup-token",
     )
 
 

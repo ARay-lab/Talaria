@@ -322,7 +322,7 @@ void main() {
     expect(ids[2], isNot(ids[1]));
   });
 
-  Future<_WakeupTestApi> openWakeupSettings(WidgetTester tester) async {
+  Future<_WakeupTestApi> openWakeupSettings(WidgetTester tester, {bool configured = true}) async {
     await tester.binding.setSurfaceSize(const Size(420, 1900));
     addTearDown(() => tester.binding.setSurfaceSize(null));
     SharedPreferences.setMockInitialValues({
@@ -330,7 +330,10 @@ void main() {
       'talaria.token': 'tok',
     });
     final prefs = await SharedPreferences.getInstance();
-    final api = _WakeupTestApi(WakeupSettingsData.fromJson(_samplePayload()));
+    final api = _WakeupTestApi(WakeupSettingsData.fromJson({
+      ..._samplePayload(),
+      'configured': configured,
+    }));
     addTearDown(api.close);
     final container = ProviderContainer(
       overrides: [
@@ -352,6 +355,17 @@ void main() {
     await tester.pumpAndSettle();
     return api;
   }
+
+  testWidgets('missing wakeup profile allows preflight but disables force', (tester) async {
+    final api = await openWakeupSettings(tester, configured: false);
+    expect(find.textContaining('服务端未配置独立唤醒入口'), findsOneWidget);
+    await tester.tap(find.text('强制试唤醒一次'));
+    await tester.pumpAndSettle();
+    expect(api.triggers, isEmpty);
+    await tester.tap(find.text('试跑预检'));
+    await tester.pumpAndSettle();
+    expect(api.triggers, [(true, false)]);
+  });
 
   testWidgets('stale settings page saves only edited fields', (tester) async {
     final api = await openWakeupSettings(tester);

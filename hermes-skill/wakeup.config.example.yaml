@@ -1,0 +1,12 @@
+# Dedicated wakeup profile only. Do not load the main profile's MCP servers or token.
+mcp_servers:
+  talaria:
+    url: "http://127.0.0.1:8765/mcp/wakeup"
+    headers:
+      Authorization: "Bearer ${TALARIA_WAKEUP_MCP_TOKEN}"
+    timeout: 120
+    tools:
+      resources: false
+      prompts: false
+      include:
+        - talaria_send_wakeup_message

@@ -190,6 +190,7 @@ class HermesClient:
         headers = {}
         if settings.hermes_api_key:
             headers["Authorization"] = f"Bearer {settings.hermes_api_key}"
+        self._wakeup_transport = transport
         self._owns_client = client is None
         self._client = client or httpx.AsyncClient(
             base_url=settings.hermes_base_url.rstrip("/"),
@@ -357,6 +358,8 @@ class HermesClient:
         This never writes to Talaria's chat history; Hermes may still call the
         Talaria MCP tools (e.g. ``talaria_send_wakeup_message``) during the run.
         """
+        if not self.settings.wakeup_configured:
+            raise HermesError("未配置独立的唤醒服务")
         payload = {
             "model": self.settings.hermes_model,
             "input": prompt,
@@ -369,7 +372,14 @@ class HermesClient:
             "X-Hermes-Session-Key": session_key,
         }
         text = ""
-        async with self._client.stream(
+        # Do not inherit the main client's bearer token, cookies or base URL.
+        headers["Authorization"] = f"Bearer {self.settings.wakeup_hermes_key}"
+        async with httpx.AsyncClient(
+            base_url=self.settings.wakeup_hermes_url,
+            timeout=httpx.Timeout(self.settings.hermes_timeout_seconds, connect=10.0),
+            transport=self._wakeup_transport,
+            trust_env=False,
+        ) as client, client.stream(
             "POST", "/v1/responses", json=payload, headers=headers
         ) as response:
             if response.status_code >= 400:

@@ -197,6 +197,7 @@ class WakeupService:
         # MCP callbacks run in separate tasks while check_and_wake holds _lock.
         self._send_lock = asyncio.Lock()
         self._active_id: str | None = None
+        self._request_id: str | None = None
         self._sent_ids: list[int] = []
         self._forced = False
         self._chat_count = 0
@@ -287,6 +288,7 @@ class WakeupService:
         public_state = self._public_state(state, local, config["timezone"])
         logs = await self.repo.list_wakeup_logs(LOG_RETENTION)
         return {
+            "configured": self.settings.wakeup_configured,
             "config": config,
             "state": public_state,
             "recent_logs": logs,
@@ -329,7 +331,7 @@ class WakeupService:
     async def add_message(
         self, wakeup_id: str, segment_id: int, text: str, openui_dsl: str | None
     ) -> dict[str, Any]:
-        async with self._send_lock, self.services.chat.admission:
+        async with self._send_lock, self.services.chat.admission, self.repo.db.transaction():
             if not wakeup_id or wakeup_id != self._active_id:
                 raise ValueError("无效或已过期的 wakeup_id")
             config = await self.load_config()
@@ -359,6 +361,8 @@ class WakeupService:
                 segment_id, "assistant", text, openui_dsl=openui_dsl,
                 source_type="proactive", wakeup_quota=WakeupQuota(day, _iso(now), limit),
             )
+            if self._request_id:
+                await self.repo.record_wakeup_send(self._request_id, message["id"])
             self._sent_ids.append(message["id"])
             return message
 
@@ -380,6 +384,20 @@ class WakeupService:
                         if details["force"] != force or details["dry_run"] != dry_run:
                             raise WakeupConflict("请求编号已用于其他操作")
                         return log
+                # The request outlives the 50-entry log and interrupted streams.
+                prior = await self.repo.get_wakeup_request(client_request_id)
+                if prior:
+                    if dry_run or bool(prior["forced"]) != force:
+                        raise WakeupConflict("请求编号已用于其他操作")
+                    sent_id = prior["sent_message_id"]
+                    return await self._write_log(
+                        prior["checked_at"], triggered=True,
+                        outcome="woken_sent" if sent_id else "woken_error",
+                        reason="已发送，未重复执行" if sent_id else "上次执行结果不可用，未重复执行",
+                        sent_message_id=sent_id,
+                        details={"client_request_id": client_request_id, "source": source,
+                                 "force": force, "dry_run": False, "replayed": True},
+                    )
             return await self._check_and_wake_locked(
                 dry_run=dry_run, force=force, source=source, client_request_id=client_request_id
             )
@@ -427,6 +445,8 @@ class WakeupService:
 
         if not config["enabled"]:
             return await skip("skipped_disabled", "随机唤醒已关闭")
+        if not dry_run and not self.settings.wakeup_configured:
+            return await skip("skipped_unconfigured", "服务端未配置独立的 Hermes 唤醒入口")
         if self._has_active_turn():
             return await skip("skipped_active_chat", "当前有活跃生成回合")
         if await self._recent_chat(now, config["recent_chat_grace_minutes"]):
@@ -480,13 +500,22 @@ class WakeupService:
 
         # Serialize the final check and reservation with ChatService.submit.
         # Never hold admission while waiting for Hermes.
-        async with chat.admission:
+        async with chat.admission, self.repo.db.transaction():
+            current = await self.load_config()
+            if not current["enabled"]:
+                return await skip("skipped_disabled", "随机唤醒已关闭")
+            if current != config:
+                return await skip("skipped_config_changed", "预检期间配置已变更，请重新预检")
             if (
                 self._has_active_turn()
                 or chat.admission_count != chat_count
                 or await self._recent_chat(self._now(), config["recent_chat_grace_minutes"])
             ):
                 return await skip("skipped_active_chat", "预检期间有聊天活动")
+            if client_request_id and not await self.repo.reserve_wakeup_request(
+                client_request_id, _iso(now), force
+            ):
+                raise WakeupConflict("请求已经执行")
             self._chat_count = chat_count
             state[f"{half}_wakeups"] += 1
             state["last_wakeup_at"] = _iso(now)
@@ -496,6 +525,7 @@ class WakeupService:
         prompt = build_wakeup_prompt(local, config.get("custom_prompt", ""), wakeup_id=conversation)
         session_key = f"{self.settings.hermes_session_key}:wakeup"
         self._active_id = conversation
+        self._request_id = client_request_id
         self._sent_ids = []
         self._forced = force
         error: str | None = None
@@ -520,6 +550,7 @@ class WakeupService:
             # Drain any insert that started before the stream ended.
             async with self._send_lock:
                 sent_ids = list(self._sent_ids)
+                self._request_id = None
 
         details = {**details_base, "conversation": conversation, "sent_message_ids": sent_ids}
         if error is not None:

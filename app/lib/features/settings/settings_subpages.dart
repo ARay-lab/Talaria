@@ -1013,6 +1013,7 @@ class _WakeupSettingsPageState extends ConsumerState<WakeupSettingsPage> {
         _data = data;
       } else {
         _data = WakeupSettingsData(
+          configured: data.configured,
           config: _data?.config ?? data.config,
           state: data.state,
           recentLogs: data.recentLogs,
@@ -1177,7 +1178,9 @@ class _WakeupSettingsPageState extends ConsumerState<WakeupSettingsPage> {
                       ),
                       const SizedBox(height: 2),
                       Text(
-                        config.enabled ? '已开启 · 到期后按概率放行' : '已关闭 · 不会触发后台预检',
+                        !data.configured
+                            ? '服务端未配置独立唤醒入口，仅可保存设置和试跑预检'
+                            : config.enabled ? '已开启 · 到期后按概率放行' : '已关闭 · 不会触发后台预检',
                         style: textTheme.labelSmall?.copyWith(color: p.textSubtle),
                       ),
                     ],
@@ -1332,7 +1335,7 @@ class _WakeupSettingsPageState extends ConsumerState<WakeupSettingsPage> {
                 backgroundColor: p.surfaceSoft,
                 foregroundColor: p.textPrimary,
               ),
-              onPressed: _triggering ? null : () => _trigger(dryRun: false, force: true),
+              onPressed: _triggering || !data.configured ? null : () => _trigger(dryRun: false, force: true),
               icon: const Icon(Icons.bolt_rounded, size: 17),
               label: const Text('强制试唤醒一次'),
             ),

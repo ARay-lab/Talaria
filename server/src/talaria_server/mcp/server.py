@@ -46,29 +46,6 @@ def create_mcp_server(services_ref: dict[str, Services]) -> MCPServer:
         )
 
     @mcp.tool(
-        name="talaria_send_wakeup_message",
-        description=(
-            "Only for autonomous check-ins. Pass the exact wakeup_id from the prompt. "
-            "If unavailable or rejected, stay silent and never fall back to ordinary messages."
-        ),
-    )
-    async def talaria_send_wakeup_message(
-        text: str,
-        wakeup_id: str,
-        notify_level: str = "normal",
-        openui_dsl: str | None = None,
-    ) -> dict:
-        if not wakeup_id:
-            raise ValueError("缺少 wakeup_id")
-        return await send_message_tool(
-            services_ref["services"],
-            text=text,
-            notify_level=notify_level,
-            openui_dsl=openui_dsl,
-            wakeup_id=wakeup_id,
-        )
-
-    @mcp.tool(
         name="talaria_publish_feed",
         description=(
             "Publish a quiet asynchronous card to Talaria's Feed timeline (scheduled "
@@ -119,6 +96,38 @@ def create_mcp_server(services_ref: dict[str, Services]) -> MCPServer:
             services_ref["services"],
             limit=limit,
             feedback=feedback,
+        )
+
+    return mcp
+
+
+def create_wakeup_mcp_server(services_ref: dict[str, Services]) -> MCPServer:
+    mcp = MCPServer(
+        name="talaria-wakeup",
+        instructions="Only send a check-in for the current wakeup_id. Never use ordinary tools.",
+    )
+
+    @mcp.tool(
+        name="talaria_send_wakeup_message",
+        description=(
+            "Only for autonomous check-ins. Pass the exact wakeup_id from the prompt. "
+            "If unavailable or rejected, stay silent and never fall back to ordinary messages."
+        ),
+    )
+    async def talaria_send_wakeup_message(
+        text: str,
+        wakeup_id: str,
+        notify_level: str = "normal",
+        openui_dsl: str | None = None,
+    ) -> dict:
+        if not wakeup_id:
+            raise ValueError("缺少 wakeup_id")
+        return await send_message_tool(
+            services_ref["services"],
+            text=text,
+            notify_level=notify_level,
+            openui_dsl=openui_dsl,
+            wakeup_id=wakeup_id,
         )
 
     return mcp

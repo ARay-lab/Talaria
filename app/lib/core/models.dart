@@ -555,6 +555,8 @@ class WakeupLogEntry {
         'woken_silent' => '保持静默',
         'woken_error' => '唤醒异常',
         'skipped_disabled' => '已关闭',
+        'skipped_unconfigured' => '唤醒服务未配置',
+        'skipped_config_changed' => '配置已变更',
         'skipped_active_chat' => '活跃对话避让',
         'skipped_quiet_hours' => '静默时段',
         'skipped_daily_limit' => '每日上限',
@@ -596,11 +598,13 @@ class WakeupLogEntry {
 
 class WakeupSettingsData {
   const WakeupSettingsData({
+    this.configured = true,
     this.config = const WakeupConfig(),
     this.state = const WakeupState(),
     this.recentLogs = const [],
   });
 
+  final bool configured;
   final WakeupConfig config;
   final WakeupState state;
   final List<WakeupLogEntry> recentLogs;
@@ -608,6 +612,7 @@ class WakeupSettingsData {
   factory WakeupSettingsData.fromJson(Map<String, dynamic> json) {
     final rawConfig = _asMap(json['config']);
     return WakeupSettingsData(
+      configured: json['configured'] != false,
       config: rawConfig.isEmpty ? const WakeupConfig() : WakeupConfig.fromJson(rawConfig),
       state: WakeupState.fromJson(_asMap(json['state'])),
       recentLogs:
