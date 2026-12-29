@@ -159,6 +159,8 @@ class WakeupConfigPatch(BaseModel):
     timezone: str | None = None
     quiet_start: str | None = None
     quiet_end: str | None = None
+    max_wakeups_per_day: int | None = Field(default=None, ge=1, le=20)
+    # Legacy client compatibility; translated by WakeupService.update_config.
     max_wakeups_per_half_day: int | None = Field(default=None, ge=1, le=10)
     max_messages_per_day: int | None = Field(default=None, ge=1, le=20)
     cooldown_hours: float | None = Field(default=None, ge=0.5, le=24.0)

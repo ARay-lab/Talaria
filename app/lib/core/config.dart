@@ -1,6 +1,8 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'models.dart' show ProfileInfo;
+
 class AppConfig {
   const AppConfig({
     this.serverUrl = 'http://10.0.2.2:8765',
@@ -27,17 +29,32 @@ class AppConfig {
     return base.replace(queryParameters: {...base.queryParameters, ...query});
   }
 
-  Uri wsUri({int since = 0, String? tokenOverride}) {
+  Uri wsUri({int since = 0, String? tokenOverride, bool includeHealth = false}) {
     final base = Uri.parse('$baseUrl/api/v1/ws');
     final scheme = base.scheme == 'https' ? 'wss' : 'ws';
     return base.replace(
       scheme: scheme,
       queryParameters: {
         'since': '$since',
+        if (includeHealth) 'health': '1',
         if (tokenOverride != null && tokenOverride.isNotEmpty)
           'token': tokenOverride,
       },
     );
+  }
+
+  /// Resolves server-relative paths (e.g. `/api/v1/attachments/...`) against
+  /// the configured server URL while leaving external URLs untouched.
+  String? resolveUrl(String? raw) {
+    final value = raw?.trim() ?? '';
+    if (value.isEmpty) return null;
+    if (value.startsWith('http://') || value.startsWith('https://')) {
+      return value;
+    }
+    if (value.startsWith('/')) {
+      return baseUrl.isEmpty ? value : '$baseUrl$value';
+    }
+    return value;
   }
 
   AppConfig copyWith({
@@ -80,6 +97,20 @@ class AppConfig {
     await prefs.setString(_kAvatar, assistantAvatarOverride.trim());
     await prefs.setString(_kTheme, themeMode);
   }
+}
+
+String effectiveAssistantName(AppConfig config, ProfileInfo? profile) {
+  final override = config.assistantNameOverride.trim();
+  if (override.isNotEmpty) return override;
+  final server = profile?.assistantName.trim() ?? '';
+  return server.isNotEmpty ? server : 'Hermes';
+}
+
+String? effectiveAssistantAvatar(AppConfig config, ProfileInfo? profile) {
+  final override = config.assistantAvatarOverride.trim();
+  if (override.isNotEmpty) return override;
+  final server = profile?.avatarUrl?.trim() ?? '';
+  return server.isEmpty ? null : server;
 }
 
 final sharedPreferencesProvider = Provider<SharedPreferences>((ref) {

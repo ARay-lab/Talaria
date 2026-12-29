@@ -525,9 +525,7 @@ class _ChatPageState extends ConsumerState<ChatPage> with WidgetsBindingObserver
       }
     });
 
-    final assistantName = config.assistantNameOverride.trim().isNotEmpty
-        ? config.assistantNameOverride.trim()
-        : (profile?.assistantName ?? 'Hermes');
+    final assistantName = effectiveAssistantName(config, profile);
 
     final hasUnconfiguredBanner = !config.isConfigured;
     final hasErrorBanner = state.error != null;

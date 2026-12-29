@@ -387,6 +387,25 @@ class TalariaApi {
     return ProfileInfo.fromJson((data as Map).cast<String, dynamic>());
   }
 
+  Future<AttachmentInfo> uploadProfileAvatar({
+    required String filename,
+    required List<int> bytes,
+    String? mimeType,
+  }) async {
+    final request = http.MultipartRequest('POST', config.endpoint('/api/v1/profile/avatar'));
+    request.headers.addAll(_auth);
+    request.files.add(http.MultipartFile.fromBytes(
+      'file',
+      Uint8List.fromList(bytes),
+      filename: filename,
+      contentType: _resolveUploadMediaType(filename, mimeType),
+    ));
+    final streamed = await _client.send(request).timeout(const Duration(seconds: 30));
+    final response = await http.Response.fromStream(streamed);
+    final data = await _decode(response);
+    return AttachmentInfo.fromJson((data as Map).cast<String, dynamic>());
+  }
+
   Future<WakeupSettingsData> getWakeupSettings() async {
     final response = await _client
         .get(config.endpoint('/api/v1/settings/wakeup'), headers: _auth)

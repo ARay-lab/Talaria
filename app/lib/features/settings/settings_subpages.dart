@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
@@ -169,7 +170,7 @@ class _ConnectionSettingsPageState extends ConsumerState<ConnectionSettingsPage>
   bool _testing = false;
   bool _saving = false;
   String? _connectionMessage;
-  bool _connectionOk = false;
+  ServerConnectionStatus? _connectionStatus;
 
   @override
   void initState() {
@@ -208,13 +209,14 @@ class _ConnectionSettingsPageState extends ConsumerState<ConnectionSettingsPage>
       setState(() {
         _connectionMessage =
             config.isConfigured ? '已保存，正在连接…' : '已保存，缺少 Token';
-        _connectionOk = config.isConfigured;
+        _connectionStatus =
+            config.isConfigured ? null : ServerConnectionStatus.offline;
       });
     } catch (e) {
       if (mounted) {
         setState(() {
           _connectionMessage = '保存失败：$e';
-          _connectionOk = false;
+          _connectionStatus = ServerConnectionStatus.offline;
         });
       }
     } finally {
@@ -228,36 +230,44 @@ class _ConnectionSettingsPageState extends ConsumerState<ConnectionSettingsPage>
     if (!config.isConfigured) {
       setState(() {
         _connectionMessage = '请填写地址和 Token';
-        _connectionOk = false;
+        _connectionStatus = ServerConnectionStatus.offline;
       });
       return;
     }
     setState(() {
       _testing = true;
       _connectionMessage = null;
+      _connectionStatus = null;
     });
     final api = TalariaApi(config);
     try {
       await api.testConnection();
       final profile = await api.getProfile();
       if (!mounted) return;
+      final health = ServerHealthStatus.fromProfile(profile);
       setState(() {
-        _connectionMessage =
-            '连接成功 · ${profile.assistantName} · ${profile.model} · ${profile.hermesStatus}';
-        _connectionOk = true;
+        if (health.hermesReachable) {
+          _connectionStatus = ServerConnectionStatus.online;
+          _connectionMessage =
+              '连接成功 · ${profile.assistantName} · ${profile.model} · ${hermesHealthLabel(health)}';
+        } else {
+          _connectionStatus = ServerConnectionStatus.degraded;
+          _connectionMessage =
+              '服务已连接，但 ${hermesHealthLabel(health)} · ${profile.model}';
+        }
       });
     } on TalariaApiException catch (e) {
       if (mounted) {
         setState(() {
           _connectionMessage = '连接失败：${e.message}';
-          _connectionOk = false;
+          _connectionStatus = ServerConnectionStatus.offline;
         });
       }
     } catch (e) {
       if (mounted) {
         setState(() {
           _connectionMessage = '连接失败：$e';
-          _connectionOk = false;
+          _connectionStatus = ServerConnectionStatus.offline;
         });
       }
     } finally {
@@ -271,6 +281,18 @@ class _ConnectionSettingsPageState extends ConsumerState<ConnectionSettingsPage>
     final p = context.talaria;
     final textTheme = Theme.of(context).textTheme;
     final bottomInset = MediaQuery.viewPaddingOf(context).bottom;
+    final feedbackFg = switch (_connectionStatus) {
+      ServerConnectionStatus.online => p.success,
+      ServerConnectionStatus.degraded => p.warning,
+      ServerConnectionStatus.offline => p.danger,
+      _ => p.textPrimary,
+    };
+    final feedbackBg = switch (_connectionStatus) {
+      ServerConnectionStatus.online => p.successSoft,
+      ServerConnectionStatus.degraded => p.warningSoft,
+      ServerConnectionStatus.offline => p.dangerSoft,
+      _ => p.surfaceSoft,
+    };
     return SettingsScaffold(
       title: '连接',
       body: ListView(
@@ -311,25 +333,29 @@ class _ConnectionSettingsPageState extends ConsumerState<ConnectionSettingsPage>
                 Container(
                   padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
                   decoration: BoxDecoration(
-                    color: _connectionOk ? p.successSoft : p.dangerSoft,
+                    color: feedbackBg,
                     borderRadius: BorderRadius.circular(14),
                   ),
                   child: Row(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Icon(
-                        _connectionOk
-                            ? Icons.check_circle_outline_rounded
-                            : Icons.info_outline_rounded,
+                        switch (_connectionStatus) {
+                          ServerConnectionStatus.online =>
+                            Icons.check_circle_outline_rounded,
+                          ServerConnectionStatus.degraded =>
+                            Icons.warning_amber_rounded,
+                          _ => Icons.info_outline_rounded,
+                        },
                         size: 17,
-                        color: _connectionOk ? p.success : p.danger,
+                        color: feedbackFg,
                       ),
                       const SizedBox(width: 8),
                       Expanded(
                         child: Text(
                           _connectionMessage!,
                           style: textTheme.bodySmall?.copyWith(
-                            color: _connectionOk ? p.success : p.danger,
+                            color: feedbackFg,
                             height: 1.38,
                           ),
                         ),
@@ -392,17 +418,60 @@ class AssistantIdentitySettingsPage extends ConsumerStatefulWidget {
 }
 
 class _AssistantIdentitySettingsPageState extends ConsumerState<AssistantIdentitySettingsPage> {
-  late final TextEditingController _nameController;
-  late final TextEditingController _avatarController;
+  final _nameController = TextEditingController();
+  final _avatarController = TextEditingController();
   bool _saving = false;
   bool _picking = false;
+  bool _nameEdited = false;
+  bool _avatarEdited = false;
+  bool _loadingProfile = true;
+  bool _migrateName = false;
+  bool _migrateAvatar = false;
 
   @override
   void initState() {
     super.initState();
     final config = ref.read(configProvider);
-    _nameController = TextEditingController(text: config.assistantNameOverride);
-    _avatarController = TextEditingController(text: config.assistantAvatarOverride);
+    // Legacy local overrides are used only as a read-only migration fallback
+    // until the server profile finishes loading below.
+    _nameController.text = config.assistantNameOverride.trim();
+    _avatarController.text = config.assistantAvatarOverride.trim();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      unawaited(_loadServerProfile());
+    });
+  }
+
+  Future<void> _loadServerProfile() async {
+    ProfileInfo? profile = ref.read(profileProvider).value;
+    if (profile == null) {
+      try {
+        profile = await ref.read(profileProvider.future);
+      } catch (_) {}
+    }
+    if (!mounted) return;
+    final config = ref.read(configProvider);
+    final legacyName = config.assistantNameOverride.trim();
+    final legacyAvatar = config.assistantAvatarOverride.trim();
+    final serverName = profile?.assistantName.trim() ?? '';
+    final serverAvatar = profile?.avatarUrl?.trim() ?? '';
+    final String nextName;
+    if (profile == null) {
+      nextName = legacyName;
+    } else if (serverName.isNotEmpty && serverName != 'Hermes') {
+      nextName = serverName;
+    } else if (legacyName.isNotEmpty) {
+      nextName = legacyName;
+    } else {
+      nextName = serverName;
+    }
+    final nextAvatar = serverAvatar.isNotEmpty ? serverAvatar : legacyAvatar;
+    setState(() {
+      _loadingProfile = false;
+      _migrateName = profile != null && legacyName.isNotEmpty && nextName != serverName;
+      _migrateAvatar = profile != null && serverAvatar.isEmpty && legacyAvatar.isNotEmpty;
+      if (!_nameEdited) _nameController.text = nextName;
+      if (!_avatarEdited) _avatarController.text = nextAvatar;
+    });
   }
 
   @override
@@ -412,70 +481,116 @@ class _AssistantIdentitySettingsPageState extends ConsumerState<AssistantIdentit
     super.dispose();
   }
 
+  void _showMessage(String message) {
+    ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(content: Text(message)));
+  }
+
   Future<void> _pickLocalAvatar() async {
     if (_picking) return;
+    final api = ref.read(apiProvider);
+    if (api == null) {
+      _showMessage('请先配置服务器连接');
+      return;
+    }
     setState(() => _picking = true);
     try {
       final files = await FilePicker.pickFiles(type: FileType.image);
       if (files.isEmpty) return;
       final picked = files.first;
       final bytes = await picked.readAsBytes();
-      final dir = await getApplicationDocumentsDirectory();
-      final ext = p_path.extension(picked.name).isNotEmpty ? p_path.extension(picked.name) : '.png';
-      final target = File(
-        p_path.join(dir.path, 'assistant_avatar_${DateTime.now().millisecondsSinceEpoch}$ext'),
+      final uploaded = await api.uploadProfileAvatar(
+        filename: picked.name,
+        bytes: bytes,
       );
-      await target.writeAsBytes(bytes, flush: true);
       if (!mounted) return;
       setState(() {
-        _avatarController.text = target.path;
+        _avatarController.text = uploaded.url;
+        _avatarEdited = true;
       });
     } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-          SnackBar(content: Text('选择头像失败：$e')),
-        );
-      }
+      if (mounted) _showMessage('上传头像失败：$e');
     } finally {
       if (mounted) setState(() => _picking = false);
     }
   }
 
-  Future<void> _cleanupOldLocalAvatar(String oldPath, String newPath) async {
-    if (oldPath.isEmpty || oldPath == newPath) return;
-    if (oldPath.startsWith('http://') || oldPath.startsWith('https://')) return;
+  Future<File?> _legacyAvatarFile(AppConfig config) async {
+    final path = config.assistantAvatarOverride.trim();
+    if (!isLegacyAvatarPath(path, config)) return null;
+    final dir = await getApplicationDocumentsDirectory();
+    if (path != p_path.join(dir.path, p_path.basename(path))) return null;
+    if (await FileSystemEntity.type(path, followLinks: false) != FileSystemEntityType.file) {
+      return null;
+    }
+    return File(path);
+  }
+
+  Future<void> _cleanupOldLocalAvatar(AppConfig config) async {
     try {
-      final dir = await getApplicationDocumentsDirectory();
-      final baseName = p_path.basename(oldPath);
-      if (p_path.isWithin(dir.path, oldPath) && baseName.startsWith('assistant_avatar_')) {
-        final file = File(oldPath);
-        if (await file.exists()) await file.delete();
-      }
+      final file = await _legacyAvatarFile(config);
+      if (file != null) await file.delete();
     } catch (_) {}
   }
 
   Future<void> _save() async {
-    if (_saving) return;
+    if (_saving || _picking || _loadingProfile) return;
+    final api = ref.read(apiProvider);
+    if (api == null) {
+      _showMessage('请先配置服务器连接');
+      return;
+    }
     setState(() => _saving = true);
     try {
       final previous = ref.read(configProvider);
-      final nextAvatar = _avatarController.text.trim();
-      final next = previous.copyWith(
-        assistantNameOverride: _nameController.text.trim(),
-        assistantAvatarOverride: nextAvatar,
-      );
-      await ref.read(configProvider.notifier).saveConfig(next);
-      await _cleanupOldLocalAvatar(previous.assistantAvatarOverride.trim(), nextAvatar);
-      if (!mounted) return;
-      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-        const SnackBar(content: Text('助手形象已保存')),
-      );
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-          SnackBar(content: Text('保存失败：$e')),
-        );
+      final updateName = _nameEdited || _migrateName;
+      final updateAvatar = _avatarEdited || _migrateAvatar;
+      var nextAvatar = _avatarController.text.trim();
+      if (_migrateAvatar && !_avatarEdited) {
+        // Only the prior app preference can authorize a local file read.
+        nextAvatar = previous.assistantAvatarOverride.trim();
+        if (!nextAvatar.startsWith('https://') &&
+            !nextAvatar.startsWith('http://') &&
+            !nextAvatar.startsWith('/api/')) {
+          final localFile = await _legacyAvatarFile(previous);
+          if (localFile == null) {
+            _showMessage('无法迁移旧头像，请重新选择图片或恢复默认');
+            return;
+          }
+          final uploaded = await api.uploadProfileAvatar(
+            filename: p_path.basename(localFile.path),
+            bytes: await localFile.readAsBytes(),
+          );
+          nextAvatar = uploaded.url;
+        }
       }
+      if (!mounted) return;
+      final updated = await api.patchProfile(
+        name: updateName ? _nameController.text.trim() : null,
+        avatarUrl: updateAvatar && nextAvatar.isNotEmpty ? nextAvatar : null,
+        updateAvatar: updateAvatar,
+      );
+      if (!mounted) return;
+      // Keep a local override if loading failed and we could not migrate it.
+      final clearAvatar = updateAvatar || (updated.avatarUrl?.isNotEmpty ?? false);
+      final clearName = updateName || updated.assistantName != 'Hermes';
+      await ref.read(configProvider.notifier).saveConfig(
+            previous.copyWith(
+              assistantNameOverride: clearName ? '' : previous.assistantNameOverride,
+              assistantAvatarOverride: clearAvatar ? '' : previous.assistantAvatarOverride,
+            ),
+          );
+      if (clearAvatar) unawaited(_cleanupOldLocalAvatar(previous));
+      if (!mounted) return;
+      ref.invalidate(profileProvider);
+      setState(() {
+        _nameController.text = updated.assistantName;
+        _avatarController.text = updated.avatarUrl?.trim() ?? '';
+        _nameEdited = _avatarEdited = false;
+        _migrateName = _migrateAvatar = false;
+      });
+      _showMessage('助手形象已保存');
+    } catch (e) {
+      if (mounted) _showMessage('保存失败：$e');
     } finally {
       if (mounted) setState(() => _saving = false);
     }
@@ -491,7 +606,7 @@ class _AssistantIdentitySettingsPageState extends ConsumerState<AssistantIdentit
         : (profile?.assistantName ?? 'Hermes');
     final previewAvatar = _avatarController.text.trim().isNotEmpty
         ? _avatarController.text.trim()
-        : profile?.avatarUrl;
+        : null;
     final bottomInset = MediaQuery.viewPaddingOf(context).bottom;
 
     return SettingsScaffold(
@@ -537,7 +652,8 @@ class _AssistantIdentitySettingsPageState extends ConsumerState<AssistantIdentit
             children: [
               TextField(
                 controller: _nameController,
-                onChanged: (_) => setState(() {}),
+                enabled: !_saving,
+                onChanged: (_) => setState(() => _nameEdited = true),
                 decoration: const InputDecoration(
                   labelText: '助手名称',
                   hintText: '留空使用默认',
@@ -552,7 +668,7 @@ class _AssistantIdentitySettingsPageState extends ConsumerState<AssistantIdentit
                         backgroundColor: p.surfaceSoft,
                         foregroundColor: p.textPrimary,
                       ),
-                      onPressed: _picking ? null : _pickLocalAvatar,
+                      onPressed: _picking || _saving ? null : _pickLocalAvatar,
                       icon: _picking
                           ? const SizedBox(
                               width: 15,
@@ -560,13 +676,16 @@ class _AssistantIdentitySettingsPageState extends ConsumerState<AssistantIdentit
                               child: CircularProgressIndicator(strokeWidth: 2),
                             )
                           : const Icon(Icons.photo_library_outlined, size: 17),
-                      label: const Text('选择本地图片'),
+                      label: Text(_picking ? '上传中…' : '选择本地图片'),
                     ),
                   ),
                   if (_avatarController.text.trim().isNotEmpty) ...[
                     const SizedBox(width: 8),
                     OutlinedButton(
-                      onPressed: () => setState(() => _avatarController.clear()),
+                      onPressed: _saving || _picking ? null : () => setState(() {
+                        _avatarController.clear();
+                        _avatarEdited = true;
+                      }),
                       child: const Text('恢复默认'),
                     ),
                   ],
@@ -575,17 +694,18 @@ class _AssistantIdentitySettingsPageState extends ConsumerState<AssistantIdentit
               const SizedBox(height: 10),
               TextField(
                 controller: _avatarController,
-                onChanged: (_) => setState(() {}),
+                enabled: !_saving && !_picking,
+                onChanged: (_) => setState(() => _avatarEdited = true),
                 keyboardType: TextInputType.url,
                 autocorrect: false,
                 decoration: const InputDecoration(
                   labelText: '头像地址',
-                  hintText: '图片 URL 或本地路径',
+                  hintText: '图片 URL 或留空恢复默认',
                 ),
               ),
               const SizedBox(height: 14),
               FilledButton.icon(
-                onPressed: _saving ? null : _save,
+                onPressed: _saving || _picking || _loadingProfile ? null : _save,
                 icon: _saving
                     ? const SizedBox(
                         width: 15,
@@ -1191,13 +1311,12 @@ class _WakeupSettingsPageState extends ConsumerState<WakeupSettingsPage> {
             ),
             Divider(height: 22, color: p.hairline),
             _WakeupStepperRow(
-              label: '每半天唤醒上限',
-              subtitle: '上下午分别计数',
-              value: config.maxWakeupsPerHalfDay,
+              label: '每日唤醒上限',
+              value: config.maxWakeupsPerDay,
               min: 1,
-              max: 10,
+              max: 20,
               onChanged: (value) =>
-                  _updateConfig((c) => c.copyWith(maxWakeupsPerHalfDay: value)),
+                  _updateConfig((c) => c.copyWith(maxWakeupsPerDay: value)),
             ),
             Divider(height: 22, color: p.hairline),
             _WakeupStepperRow(
@@ -1232,8 +1351,7 @@ class _WakeupSettingsPageState extends ConsumerState<WakeupSettingsPage> {
               spacing: 8,
               runSpacing: 8,
               children: [
-                _WakeupStatusPill(label: '上午已唤醒', value: '${state.amWakeups} 次'),
-                _WakeupStatusPill(label: '下午已唤醒', value: '${state.pmWakeups} 次'),
+                _WakeupStatusPill(label: '今日已唤醒', value: '${state.dailyWakeups} 次'),
                 _WakeupStatusPill(label: '今日已发送', value: '${state.dailySent} 条'),
               ],
             ),
@@ -1476,7 +1594,6 @@ class _WakeupTimeChip extends StatelessWidget {
 class _WakeupStepperRow extends StatelessWidget {
   const _WakeupStepperRow({
     required this.label,
-    this.subtitle = '',
     required this.value,
     required this.min,
     required this.max,
@@ -1484,7 +1601,6 @@ class _WakeupStepperRow extends StatelessWidget {
   });
 
   final String label;
-  final String subtitle;
   final int value;
   final int min;
   final int max;
@@ -1497,25 +1613,13 @@ class _WakeupStepperRow extends StatelessWidget {
     return Row(
       children: [
         Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                label,
-                style: textTheme.bodyMedium?.copyWith(
-                  fontSize: 14.5,
-                  color: p.textPrimary,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-              if (subtitle.isNotEmpty) ...[
-                const SizedBox(height: 2),
-                Text(
-                  subtitle,
-                  style: textTheme.labelSmall?.copyWith(color: p.textSubtle),
-                ),
-              ],
-            ],
+          child: Text(
+            label,
+            style: textTheme.bodyMedium?.copyWith(
+              fontSize: 14.5,
+              color: p.textPrimary,
+              fontWeight: FontWeight.w600,
+            ),
           ),
         ),
         const SizedBox(width: 8),

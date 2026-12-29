@@ -80,6 +80,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             commands=commands,
         )
         await services.chat.recover_pending()
+        await repo.ensure_profile(
+            settings.assistant_name, settings.assistant_avatar_url
+        )
         services_ref["services"] = services
         app.state.settings = settings
         app.state.db = db
@@ -93,6 +96,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.mcp = mcp
         if settings.wakeup_scheduler_enabled:
             services.wakeup.start_scheduler()
+        services.start_health_monitor()
 
         mcp_started = asyncio.Event()
         mcp_stop = asyncio.Event()
@@ -116,6 +120,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             mcp_stop.set()
             with suppress(Exception):
                 await mcp_task
+            await services.close()
             await db.close()
             raise mcp_errors[0]
         try:

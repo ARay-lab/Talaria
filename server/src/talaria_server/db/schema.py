@@ -171,8 +171,7 @@ CREATE TABLE IF NOT EXISTS app_settings (
 CREATE TABLE IF NOT EXISTS wakeup_state (
     id INTEGER PRIMARY KEY CHECK(id = 1),
     day_key TEXT NOT NULL,
-    am_wakeups INTEGER NOT NULL DEFAULT 0,
-    pm_wakeups INTEGER NOT NULL DEFAULT 0,
+    daily_wakeups INTEGER NOT NULL DEFAULT 0,
     daily_sent INTEGER NOT NULL DEFAULT 0,
     last_wakeup_at TEXT,
     last_sent_at TEXT,
