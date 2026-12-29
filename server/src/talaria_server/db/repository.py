@@ -687,3 +687,123 @@ class Repository:
                 "updated_at = excluded.updated_at",
                 (space_id, key, _json(value, None), now),
             )
+
+    # ------------------------------------------------------------- app settings
+    async def get_app_setting(self, key: str) -> Any | None:
+        row = await self.db.fetchone(
+            "SELECT value_json FROM app_settings WHERE key = ?", (key,)
+        )
+        return _loads(row["value_json"], None) if row else None
+
+    async def set_app_setting(self, key: str, value: Any) -> None:
+        now = utc_now()
+        async with self.db.transaction() as conn:
+            await conn.execute(
+                "INSERT INTO app_settings(key, value_json, updated_at) VALUES (?, ?, ?) "
+                "ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, "
+                "updated_at = excluded.updated_at",
+                (key, _json(value, None), now),
+            )
+
+    # ------------------------------------------------------------------ wakeup
+    async def get_wakeup_state(self) -> dict[str, Any] | None:
+        row = await self.db.fetchone("SELECT * FROM wakeup_state WHERE id = 1")
+        return dict(row) if row else None
+
+    async def save_wakeup_state(self, state: dict[str, Any]) -> None:
+        updated_at = str(state.get("updated_at") or utc_now())
+        async with self.db.transaction() as conn:
+            await conn.execute(
+                "INSERT INTO wakeup_state("
+                "id, day_key, am_wakeups, pm_wakeups, daily_sent, last_wakeup_at, "
+                "last_sent_at, last_check_at, updated_at"
+                ") VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT(id) DO UPDATE SET "
+                "day_key = excluded.day_key, am_wakeups = excluded.am_wakeups, "
+                "pm_wakeups = excluded.pm_wakeups, daily_sent = excluded.daily_sent, "
+                "last_wakeup_at = excluded.last_wakeup_at, last_sent_at = excluded.last_sent_at, "
+                "last_check_at = excluded.last_check_at, updated_at = excluded.updated_at",
+                (
+                    str(state["day_key"]),
+                    int(state.get("am_wakeups") or 0),
+                    int(state.get("pm_wakeups") or 0),
+                    int(state.get("daily_sent") or 0),
+                    state.get("last_wakeup_at"),
+                    state.get("last_sent_at"),
+                    state.get("last_check_at"),
+                    updated_at,
+                ),
+            )
+
+    @staticmethod
+    def _decode_wakeup_log(row: Any) -> dict[str, Any]:
+        data = dict(row)
+        data["triggered"] = bool(data.get("triggered"))
+        data["details"] = _loads(data.pop("details_json", "{}"), {})
+        return data
+
+    async def add_wakeup_log(
+        self,
+        *,
+        checked_at: str,
+        triggered: bool,
+        outcome: str,
+        reason: str = "",
+        sent_message_id: int | None = None,
+        details: dict[str, Any] | None = None,
+        keep: int = 50,
+    ) -> dict[str, Any]:
+        keep = max(1, int(keep))
+        async with self.db.transaction() as conn:
+            cur = await conn.execute(
+                "INSERT INTO wakeup_logs("
+                "checked_at, triggered, outcome, reason, sent_message_id, details_json"
+                ") VALUES (?, ?, ?, ?, ?, ?)",
+                (
+                    checked_at,
+                    int(bool(triggered)),
+                    outcome,
+                    reason,
+                    sent_message_id,
+                    _json(details or {}, {}),
+                ),
+            )
+            log_id = int(cur.lastrowid)
+            await conn.execute(
+                "DELETE FROM wakeup_logs WHERE id NOT IN ("
+                "SELECT id FROM wakeup_logs ORDER BY id DESC LIMIT ?"
+                ")",
+                (keep,),
+            )
+        row = await self.db.fetchone("SELECT * FROM wakeup_logs WHERE id = ?", (log_id,))
+        assert row is not None
+        return self._decode_wakeup_log(row)
+
+    async def list_wakeup_logs(self, limit: int = 50) -> list[dict[str, Any]]:
+        clamped = max(1, min(int(limit), 50))
+        rows = await self.db.fetchall(
+            "SELECT * FROM wakeup_logs ORDER BY id DESC LIMIT ?", (clamped,)
+        )
+        return [self._decode_wakeup_log(row) for row in rows]
+
+    async def latest_chat_message_at(self) -> str | None:
+        row = await self.db.fetchone(
+            "SELECT MAX(created_at) AS ts FROM messages WHERE role IN ('user', 'assistant')"
+        )
+        value = row["ts"] if row else None
+        return str(value) if value else None
+
+    async def latest_proactive_message_id(self) -> int:
+        row = await self.db.fetchone(
+            "SELECT COALESCE(MAX(id), 0) AS id FROM messages WHERE source_type = 'proactive'"
+        )
+        return int(row["id"]) if row else 0
+
+    async def latest_proactive_message_id_after(self, after_id: int) -> int | None:
+        row = await self.db.fetchone(
+            "SELECT MAX(id) AS id FROM messages "
+            "WHERE source_type = 'proactive' AND id > ?",
+            (int(after_id),),
+        )
+        value = row["id"] if row else None
+        return int(value) if value is not None else None

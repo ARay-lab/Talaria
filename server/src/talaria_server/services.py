@@ -16,6 +16,7 @@ from talaria_server.hermes import HermesError
 from .db.repository import public_attachment
 from .interactions import build_interaction_receipt
 from .turns import ChatService, Conflict
+from .wakeup import WakeupService
 
 
 class NotFound(LookupError):
@@ -43,8 +44,10 @@ class Services:
         self.hermes = hermes
         self.commands = commands
         self.chat = ChatService(self)
+        self.wakeup = WakeupService(self)
 
     async def close(self) -> None:
+        await self.wakeup.close()
         await self.chat.close()
         with suppress(Exception):
             await self.commands.close()

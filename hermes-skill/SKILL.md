@@ -107,6 +107,18 @@ Conventions for actions:
 - **Direct check-in / completed long task**: `talaria_send_message` with a concise Markdown summary.
 - **User asks to adjust Feed topics or taste**: update the user's preferences / Hindsight memory or cron prompt in the main conversation; do not fake a Feed card for ordinary conversational replies.
 
+## Autonomous check-in windows
+
+Talaria Server can periodically open a silent, one-off session for you (prompt
+starts with `[自主查看窗口 · ...]`) inside the configured quiet-hours window.
+Recent main-chat messages are intentionally **not** injected — judge on your own
+whether there is something worth sharing right now.
+
+- Ordinary replies in that session are not shown to the user and are discarded.
+- To reach the user, call `talaria_send_message` from inside that session.
+- If nothing feels worth interrupting for, simply end without calling any tool.
+- Do not mention the wakeup or trigger itself; write naturally in your usual style.
+
 ## Command and context notes
 
 - Use `/new` to start a new context segment while preserving Hindsight long-term memory and the single visible timeline.

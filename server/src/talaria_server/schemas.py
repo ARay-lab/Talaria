@@ -1,8 +1,12 @@
 from __future__ import annotations
 
+import re
 from typing import Any, Literal
+from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+_HHMM_RE = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
 
 
 class RequestIdentity(BaseModel):
@@ -146,3 +150,55 @@ class ThemePatch(BaseModel):
 class ProfilePatch(BaseModel):
     assistant: AssistantPatch | None = None
     theme: ThemePatch | None = None
+
+
+class WakeupConfigPatch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool | None = None
+    timezone: str | None = None
+    quiet_start: str | None = None
+    quiet_end: str | None = None
+    max_wakeups_per_half_day: int | None = Field(default=None, ge=1, le=10)
+    max_messages_per_day: int | None = Field(default=None, ge=1, le=20)
+    cooldown_hours: float | None = Field(default=None, ge=0.5, le=24.0)
+    probability: float | None = Field(default=None, ge=0.05, le=1.0)
+    recent_chat_grace_minutes: int | None = Field(default=None, ge=0, le=240)
+    custom_prompt: str | None = Field(default=None, max_length=4000)
+
+    @field_validator("timezone")
+    @classmethod
+    def valid_timezone(cls, value: str | None) -> str | None:
+        if value is None:
+            return value
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("timezone 必须为有效的 IANA 时区")
+        try:
+            ZoneInfo(cleaned)
+        except Exception as exc:  # noqa: BLE001
+            raise ValueError(f"无效的时区: {cleaned}") from exc
+        return cleaned
+
+    @field_validator("quiet_start", "quiet_end")
+    @classmethod
+    def valid_clock(cls, value: str | None) -> str | None:
+        if value is None:
+            return value
+        if not _HHMM_RE.match(value):
+            raise ValueError("时间必须为 HH:MM 格式")
+        return value
+
+    @model_validator(mode="after")
+    def reject_explicit_nulls(self) -> "WakeupConfigPatch":
+        for name in self.model_fields_set:
+            if getattr(self, name) is None:
+                raise ValueError(f"{name} 不能为空")
+        return self
+
+
+class WakeupTriggerRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    dry_run: bool = False
+    force: bool = False

@@ -29,6 +29,7 @@ class SettingsPage extends ConsumerWidget {
     final chat = ref.watch(chatControllerProvider);
     final prefs = ref.watch(displayPrefs);
     final profile = ref.watch(profileProvider).value;
+    final wakeup = ref.watch(wakeupSettingsProvider).value;
 
     final displayName = config.assistantNameOverride.trim().isNotEmpty
         ? config.assistantNameOverride.trim()
@@ -140,6 +141,12 @@ class SettingsPage extends ConsumerWidget {
                 title: '通知',
                 value: prefs['notify'] ?? '仅后台',
                 onTap: () => _open(context, const NotificationSettingsPage()),
+              ),
+              _SettingsMenuEntry(
+                icon: Icons.wb_twilight_rounded,
+                title: '随机唤醒',
+                value: wakeup?.config.summaryLabel ?? '—',
+                onTap: () => _open(context, const WakeupSettingsPage()),
               ),
             ],
           ),

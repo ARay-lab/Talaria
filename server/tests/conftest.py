@@ -22,6 +22,7 @@ def settings(tmp_path: Path) -> Settings:
         hermes_session_key="talaria-test",
         hermes_command_bridge_url=None,
         commands_file=None,
+        wakeup_scheduler_enabled=False,
     )
 
 

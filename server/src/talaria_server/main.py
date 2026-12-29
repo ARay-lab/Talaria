@@ -16,6 +16,7 @@ from talaria_server.api import interactions as interactions_api
 from talaria_server.api import messages as messages_api
 from talaria_server.api import profile as profile_api
 from talaria_server.api import share as share_api
+from talaria_server.api import wakeup as wakeup_api
 from talaria_server.api import ws as ws_api
 from talaria_server.config import Settings
 from talaria_server.db import Database, Repository
@@ -88,7 +89,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.hermes = hermes
         app.state.commands = commands
         app.state.services = services
+        app.state.wakeup = services.wakeup
         app.state.mcp = mcp
+        if settings.wakeup_scheduler_enabled:
+            services.wakeup.start_scheduler()
 
         mcp_started = asyncio.Event()
         mcp_stop = asyncio.Event()
@@ -135,6 +139,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         share_api.router,
         feed_api.router,
         profile_api.router,
+        wakeup_api.router,
         events_api.router,
         ws_api.router,
     ):

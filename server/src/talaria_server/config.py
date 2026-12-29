@@ -37,6 +37,7 @@ class Settings:
     assistant_name: str = "Hermes"
     assistant_avatar_url: str | None = None
     max_attachment_bytes: int = 5 * 1024 * 1024
+    wakeup_scheduler_enabled: bool = True
     log_level: str = "INFO"
 
     @classmethod
@@ -61,5 +62,6 @@ class Settings:
             assistant_name=os.getenv("TALARIA_ASSISTANT_NAME", "Hermes"),
             assistant_avatar_url=os.getenv("TALARIA_ASSISTANT_AVATAR_URL"),
             max_attachment_bytes=int(os.getenv("TALARIA_MAX_ATTACHMENT_BYTES", str(5 * 1024 * 1024))),
+            wakeup_scheduler_enabled=_bool_env("TALARIA_WAKEUP_SCHEDULER_ENABLED", True),
             log_level=os.getenv("TALARIA_LOG_LEVEL", "INFO"),
         )
