@@ -140,6 +140,26 @@ void main() {
     expect(find.byType(InteractiveViewer), findsOneWidget);
     expect(tallTransform.value.getTranslation().y, lessThan(-10));
 
+    // A landscape offset near the bottom would put the entire portrait
+    // image above the viewport if reused after rotation.
+    await tester.binding.setSurfaceSize(const Size(844, 390));
+    await tester.pumpAndSettle();
+    final landscape = tester.widget<InteractiveViewer>(viewerFinder);
+    landscape.transformationController!.value = Matrix4.translationValues(0, -3500, 0);
+    await tester.pumpAndSettle();
+    await tester.binding.setSurfaceSize(const Size(390, 844));
+    await tester.pumpAndSettle();
+    final imageRect = tester.getRect(
+      find.descendant(of: viewerFinder, matching: find.byType(Image)),
+    );
+    final viewport = tester.getRect(viewerFinder);
+    expect(imageRect.top, closeTo(viewport.top, 0.5));
+    expect(imageRect.bottom, greaterThan(viewport.bottom));
+    await tester.drag(viewerFinder, const Offset(0, -180));
+    await tester.pumpAndSettle();
+    expect(tester.widget<InteractiveViewer>(viewerFinder)
+        .transformationController!.value.getTranslation().y, lessThan(-10));
+
     await tester.tapAt(const Offset(5, 5));
     await tester.pumpAndSettle();
     expect(find.byType(InteractiveViewer), findsNothing);

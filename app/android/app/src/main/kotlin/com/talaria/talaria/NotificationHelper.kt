@@ -64,6 +64,16 @@ object NotificationHelper {
         }
     }
 
+    fun connectionChannelId(context: Context): String {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return BackgroundPolicy.CHANNEL_CONNECTION
+        val manager = context.getSystemService(NotificationManager::class.java)
+            ?: return BackgroundPolicy.CHANNEL_CONNECTION
+        return BackgroundPolicy.connectionChannelId(
+            hasLegacy = manager.getNotificationChannel(BackgroundPolicy.LEGACY_CHANNEL_CONNECTION) != null,
+            hasCurrent = manager.getNotificationChannel(BackgroundPolicy.CHANNEL_CONNECTION) != null,
+        )
+    }
+
     fun ensureChannels(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
@@ -96,7 +106,7 @@ object NotificationHelper {
             setShowBadge(false)
         }
         val connection = NotificationChannel(
-            BackgroundPolicy.CHANNEL_CONNECTION,
+            connectionChannelId(context),
             "后台保活连接（静默）",
             NotificationManager.IMPORTANCE_MIN,
         ).apply {
@@ -108,13 +118,6 @@ object NotificationHelper {
             lockscreenVisibility = Notification.VISIBILITY_SECRET
         }
         manager.createNotificationChannels(listOf(urgent, proactive, feed, connection))
-        // Importance cannot be lowered on an existing channel, so drop the old one.
-        try {
-            if (manager.getNotificationChannel(BackgroundPolicy.LEGACY_CHANNEL_CONNECTION) != null) {
-                manager.deleteNotificationChannel(BackgroundPolicy.LEGACY_CHANNEL_CONNECTION)
-            }
-        } catch (_: Exception) {
-        }
     }
 
     private fun launchIntent(context: Context, code: Int = 0, target: Long = 0, feed: Boolean = false): PendingIntent? {
@@ -136,7 +139,7 @@ object NotificationHelper {
     }
 
     fun connectionNotification(context: Context, statusText: String): Notification {
-        val builder = NotificationCompat.Builder(context, BackgroundPolicy.CHANNEL_CONNECTION)
+        val builder = NotificationCompat.Builder(context, connectionChannelId(context))
             .setSmallIcon(R.drawable.ic_notification_talaria)
             .setColor(BRAND_COLOR)
             .setContentTitle("Talaria")

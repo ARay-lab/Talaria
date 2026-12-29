@@ -50,6 +50,16 @@ class BackgroundPolicyTest {
     }
 
     @Test
+    fun keepaliveReusesExistingChannelsIncludingBlockedOnes() {
+        val legacy = BackgroundPolicy.LEGACY_CHANNEL_CONNECTION
+        val current = BackgroundPolicy.CHANNEL_CONNECTION
+        assertEquals(legacy, BackgroundPolicy.connectionChannelId(hasLegacy = true, hasCurrent = false))
+        assertEquals(current, BackgroundPolicy.connectionChannelId(hasLegacy = false, hasCurrent = false))
+        assertEquals(current, BackgroundPolicy.connectionChannelId(hasLegacy = false, hasCurrent = true))
+        assertEquals(current, BackgroundPolicy.connectionChannelId(hasLegacy = true, hasCurrent = true))
+    }
+
+    @Test
     fun connectionKeepaliveChannelUsesDedicatedLowInterferenceIdAndDedupesUpdates() {
         assertTrue(BackgroundPolicy.CHANNEL_CONNECTION != BackgroundPolicy.LEGACY_CHANNEL_CONNECTION)
         assertEquals(true, BackgroundPolicy.shouldUpdateConnectionNotification(null, "后台静默运行中"))

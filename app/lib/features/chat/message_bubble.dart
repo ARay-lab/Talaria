@@ -999,9 +999,14 @@ class _AttachmentImage extends ConsumerWidget {
       barrierLabel: '关闭图片预览',
       barrierColor: Colors.transparent,
       transitionDuration: const Duration(milliseconds: 200),
-      pageBuilder: (ctx, animation, secondaryAnimation) => _ImagePreviewOverlay(
-        bytes: bytes,
-        semanticLabel: attachment.filename,
+      pageBuilder: (ctx, animation, secondaryAnimation) => LayoutBuilder(
+        // A transform in the old viewport can place the whole image offscreen.
+        builder: (context, constraints) => _ImagePreviewOverlay(
+          key: ValueKey(constraints.biggest),
+          size: constraints.biggest,
+          bytes: bytes,
+          semanticLabel: attachment.filename,
+        ),
       ),
       transitionBuilder: (ctx, animation, secondaryAnimation, child) => FadeTransition(
         opacity: CurvedAnimation(parent: animation, curve: Curves.easeOut),
@@ -1062,7 +1067,11 @@ class _AttachmentImage extends ConsumerWidget {
 }
 
 class _ImagePreviewOverlay extends StatefulWidget {
+  final Size size;
+
   const _ImagePreviewOverlay({
+    super.key,
+    required this.size,
     required this.bytes,
     required this.semanticLabel,
   });
@@ -1247,12 +1256,9 @@ class _ImagePreviewOverlayState extends State<_ImagePreviewOverlay>
 
   @override
   Widget build(BuildContext context) {
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final size = constraints.biggest;
-        final viewportWidth = size.width * 0.90;
-        final viewportHeight = size.height * 0.78;
-        final imageSize = _imageSize;
+    final viewportWidth = widget.size.width * 0.90;
+    final viewportHeight = widget.size.height * 0.78;
+    final imageSize = _imageSize;
 
     double displayWidth = viewportWidth;
     double displayHeight = viewportHeight;
@@ -1358,8 +1364,6 @@ class _ImagePreviewOverlayState extends State<_ImagePreviewOverlay>
           ),
         ),
       ),
-    );
-      },
     );
   }
 }

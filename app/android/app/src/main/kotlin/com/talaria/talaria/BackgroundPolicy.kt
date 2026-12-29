@@ -21,9 +21,12 @@ object BackgroundPolicy {
     const val CHANNEL_URGENT = "urgent_alerts"
     const val CHANNEL_PROACTIVE = "proactive_chat"
     const val CHANNEL_FEED = "feed_updates"
-    // New ID avoids the immutable IMPORTANCE_LOW of the legacy "connection_service" channel.
     const val CHANNEL_CONNECTION = "background_keepalive_v2"
     const val LEGACY_CHANNEL_CONNECTION = "connection_service"
+
+    // Reuse the installed channel so Android retains user overrides, including a block.
+    fun connectionChannelId(hasLegacy: Boolean, hasCurrent: Boolean): String =
+        if (hasLegacy && !hasCurrent) LEGACY_CHANNEL_CONNECTION else CHANNEL_CONNECTION
 
     private val backoff = longArrayOf(1, 2, 4, 8, 16, 30)
 

@@ -187,7 +187,7 @@ class MainActivity : FlutterActivity() {
             try {
                 val intent = Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS).apply {
                     putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
-                    putExtra(Settings.EXTRA_CHANNEL_ID, BackgroundPolicy.CHANNEL_CONNECTION)
+                    putExtra(Settings.EXTRA_CHANNEL_ID, NotificationHelper.connectionChannelId(this@MainActivity))
                 }
                 startActivity(intent)
                 return

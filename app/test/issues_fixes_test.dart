@@ -216,6 +216,17 @@ void main() {
     expect((singleAdd.top - singleSend.top).abs(), lessThan(1.5));
     expect(singleAdd.top, lessThan(singleField.bottom));
 
+    // The compact field must allow for the capsule border and the caret.
+    for (final width in [386.0, 385.0, 381.0, 390.0]) {
+      await tester.binding.setSurfaceSize(Size(width, 800));
+      await tester.enterText(fieldFinder, '中' * 15);
+      await tester.pumpAndSettle();
+      final field = tester.getRect(fieldFinder);
+      expect(tester.getRect(addFinder).top >= field.bottom, width <= 385,
+          reason: 'Natural wrap at width $width');
+      expect(tester.testTextInput.isVisible, isTrue);
+    }
+
     // Multiline draft (up to maxLines=5) uses full-width field + dedicated action row.
     const multiline = '第一行\n第二行\n第三行\n第四行\n第五行';
     await tester.enterText(fieldFinder, multiline);
