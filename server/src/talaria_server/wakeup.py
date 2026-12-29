@@ -155,19 +155,23 @@ def build_wakeup_prompt(
     prompt = (
         f"{header}\n\n"
         "这是一次静默的自主查看机会，你在这里的普通回复不会展示给用户。\n"
-        "如果你觉得现在有值得主动和用户说一声的事，直接调用 talaria_send_message 发出即可；"
+        "如果你觉得现在有值得主动和用户说一声的事，直接调用 talaria_send_wakeup_message 发出即可；"
         "如果暂时没什么特别想说的，不调用工具直接结束就好，不必勉强。\n\n"
         "聊什么和怎么说由你按平时的风格自行判断，自然即可，不需要提及这次触发本身。"
     )
     if wakeup_id:
         prompt += (
-            f"\n\n本次调用 talaria_send_message 必须传入 wakeup_id={wakeup_id}，"
-            "请只发一条，不要在消息正文中包含该标识，发送被拒绝时不要重试。"
+            f"\n\n本次调用 talaria_send_wakeup_message 必须传入 wakeup_id={wakeup_id}，"
+            "请只发一条，不要在消息正文中包含该标识，工具缺失或拒绝时保持静默，不得改用普通消息工具。"
         )
     extra = custom_prompt.strip() if isinstance(custom_prompt, str) else ""
     if extra:
         prompt += f"\n\n补充指引：\n{extra}"
     return prompt
+
+
+class WakeupConflict(Exception):
+    pass
 
 
 class WakeupService:
@@ -195,6 +199,7 @@ class WakeupService:
         self._active_id: str | None = None
         self._sent_ids: list[int] = []
         self._forced = False
+        self._chat_count = 0
         self._scheduler_task: asyncio.Task | None = None
         self._reschedule_event = asyncio.Event()
 
@@ -223,14 +228,14 @@ class WakeupService:
         unknown = set(patch) - set(DEFAULT_CONFIG)
         if unknown:
             raise ValueError(f"未知配置项: {', '.join(sorted(unknown))}")
-        current = await self.load_config()
         # Only explicitly provided fields participate; None is rejected as invalid.
         for key in patch:
             if patch[key] is None:
                 raise ValueError(f"{key} 不能为空")
-        merged = {**current, **patch}
-        config = validate_config(merged)
-        await self.repo.set_app_setting(CONFIG_KEY, config)
+        async with self.repo.db.transaction():
+            current = await self.load_config()
+            config = validate_config({**current, **patch})
+            await self.repo.set_app_setting(CONFIG_KEY, config)
         self.reschedule_scheduler()
         return config
 
@@ -324,7 +329,7 @@ class WakeupService:
     async def add_message(
         self, wakeup_id: str, segment_id: int, text: str, openui_dsl: str | None
     ) -> dict[str, Any]:
-        async with self._send_lock:
+        async with self._send_lock, self.services.chat.admission:
             if not wakeup_id or wakeup_id != self._active_id:
                 raise ValueError("无效或已过期的 wakeup_id")
             config = await self.load_config()
@@ -333,6 +338,12 @@ class WakeupService:
             day = local.date().isoformat()
             if not config["enabled"]:
                 raise ValueError("随机唤醒已关闭")
+            if (
+                self._has_active_turn()
+                or self.services.chat.admission_count != self._chat_count
+                or await self._recent_chat(now, config["recent_chat_grace_minutes"])
+            ):
+                raise ValueError("已有聊天活动，取消唤醒消息")
             limit = config["max_messages_per_day"]
             if self._forced:
                 if self._sent_ids:
@@ -341,6 +352,9 @@ class WakeupService:
                 limit = max(limit, state["daily_sent"] + 1)
             elif in_quiet_hours(local, config["quiet_start"], config["quiet_end"]):
                 raise ValueError("当前处于静默时段")
+            # The stream can time out while the callback awaits database reads.
+            if wakeup_id != self._active_id:
+                raise ValueError("唤醒已结束")
             message = await self.repo.add_message(
                 segment_id, "assistant", text, openui_dsl=openui_dsl,
                 source_type="proactive", wakeup_quota=WakeupQuota(day, _iso(now), limit),
@@ -354,10 +368,20 @@ class WakeupService:
         dry_run: bool = False,
         force: bool = False,
         source: str = "scheduler",
+        client_request_id: str | None = None,
     ) -> dict[str, Any]:
+        if source == "manual" and self._lock.locked():
+            raise WakeupConflict("已有唤醒正在执行，请稍后重试")
         async with self._lock:
+            if client_request_id:
+                for log in await self.repo.list_wakeup_logs(LOG_RETENTION):
+                    details = log["details"]
+                    if details.get("client_request_id") == client_request_id:
+                        if details["force"] != force or details["dry_run"] != dry_run:
+                            raise WakeupConflict("请求编号已用于其他操作")
+                        return log
             return await self._check_and_wake_locked(
-                dry_run=dry_run, force=force, source=source
+                dry_run=dry_run, force=force, source=source, client_request_id=client_request_id
             )
 
     async def _check_and_wake_locked(
@@ -366,7 +390,10 @@ class WakeupService:
         dry_run: bool,
         force: bool,
         source: str,
+        client_request_id: str | None,
     ) -> dict[str, Any]:
+        chat = self.services.chat
+        chat_count = chat.admission_count
         now = self._now()
         config = await self.load_config()
         local = now.astimezone(ZoneInfo(config["timezone"]))
@@ -384,6 +411,9 @@ class WakeupService:
             "dry_run": bool(dry_run),
             "source": source,
         }
+
+        if client_request_id:
+            details_base["client_request_id"] = client_request_id
 
         async def skip(outcome: str, reason: str) -> dict[str, Any]:
             await self.repo.save_wakeup_state(state)
@@ -448,13 +478,19 @@ class WakeupService:
                 details=details_base,
             )
 
-        # All gates passed: consume the half-day wake slot before calling Hermes.
-        if half == "am":
-            state["am_wakeups"] = int(state.get("am_wakeups") or 0) + 1
-        else:
-            state["pm_wakeups"] = int(state.get("pm_wakeups") or 0) + 1
-        state["last_wakeup_at"] = _iso(now)
-        await self.repo.save_wakeup_state(state)
+        # Serialize the final check and reservation with ChatService.submit.
+        # Never hold admission while waiting for Hermes.
+        async with chat.admission:
+            if (
+                self._has_active_turn()
+                or chat.admission_count != chat_count
+                or await self._recent_chat(self._now(), config["recent_chat_grace_minutes"])
+            ):
+                return await skip("skipped_active_chat", "预检期间有聊天活动")
+            self._chat_count = chat_count
+            state[f"{half}_wakeups"] += 1
+            state["last_wakeup_at"] = _iso(now)
+            await self.repo.save_wakeup_state(state)
 
         conversation = f"talaria-wakeup-{today}-{uuid.uuid4().hex}"
         prompt = build_wakeup_prompt(local, config.get("custom_prompt", ""), wakeup_id=conversation)
@@ -465,6 +501,9 @@ class WakeupService:
         error: str | None = None
         try:
             timeout = max(0.001, float(self.settings.hermes_timeout_seconds))
+            if source == "manual":
+                # Leave room for the response before the mobile 150s deadline.
+                timeout = min(timeout, 120.0)
             async with asyncio.timeout(timeout):
                 await self.hermes.wakeup_turn(
                     prompt,

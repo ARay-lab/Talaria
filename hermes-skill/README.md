@@ -43,6 +43,7 @@ mcp_servers:
 Hermes exposes these tools to the agent as:
 
 - `mcp__talaria__talaria_send_message`
+- `mcp__talaria__talaria_send_wakeup_message` (autonomous check-ins only)
 - `mcp__talaria__talaria_publish_feed`
 - `mcp__talaria__talaria_list_feed_feedback`
 

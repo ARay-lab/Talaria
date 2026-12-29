@@ -9,6 +9,7 @@ from zoneinfo import ZoneInfo
 
 import httpx
 import pytest
+from mcp.server.mcpserver.exceptions import ToolError
 
 from talaria_server.config import Settings
 from talaria_server.db import Database
@@ -395,7 +396,7 @@ async def test_silent_wake_keeps_light_session_isolated_and_no_recent_chat_injec
     assert len(fake.calls) == 1
     call = fake.calls[0]
     assert call["prompt"].startswith("[自主查看窗口 · 2026-12-29 12:00 周二]")
-    assert "直接调用 talaria_send_message 发出即可" in call["prompt"]
+    assert "直接调用 talaria_send_wakeup_message 发出即可" in call["prompt"]
     assert "SECRET-RECENT-CHAT-CONTENT" not in call["prompt"]
     assert call["conversation"].startswith("talaria-wakeup-2026-12-29-")
     assert call["session_key"] == f"{settings.hermes_session_key}:wakeup"
@@ -899,7 +900,7 @@ async def test_registered_wakeup_tool_and_failed_insert_rollback(app):
         with pytest.raises(sqlite3.IntegrityError):
             await services.wakeup.add_message(conversation, -1, "invalid segment", None)
         result = await app.state.mcp.call_tool(
-            "talaria_send_message", {"text": "registered tool", "wakeup_id": conversation}
+            "talaria_send_wakeup_message", {"text": "registered tool", "wakeup_id": conversation}
         )
         assert not result.is_error
 
@@ -908,3 +909,121 @@ async def test_registered_wakeup_tool_and_failed_insert_rollback(app):
     assert log["outcome"] == "woken_sent", log
     assert await _message_count(services) == 1
     assert (await services.repo.get_wakeup_state())["daily_sent"] == 1
+
+
+async def test_wakeup_tool_requires_current_id_and_ordinary_reminders_are_independent(app):
+    services = app.state.services
+    fake = _setup(services, datetime(2026, 12, 29, 10, tzinfo=SHANGHAI))
+    await _configure(services)
+    mcp = app.state.mcp
+    name = "talaria_send_wakeup_message"
+    ids = []
+
+    async def turn(prompt, *, conversation, session_key):
+        ids.append(conversation)
+        assert name in prompt
+        for args in ({}, {"wakeup_id": None}, {"wakeup_id": ""}):
+            with pytest.raises(ToolError):
+                await mcp.call_tool(name, {"text": "missing", **args})
+        with pytest.raises(ToolError):
+            await mcp.call_tool("talaria_send_message", {"text": "legacy", "wakeup_id": conversation})
+        result = await mcp.call_tool("talaria_send_message", {"text": "ordinary"})
+        assert not result.is_error
+
+    fake.wakeup_turn = turn
+    log = await services.wakeup.check_and_wake(force=True)
+    assert log["outcome"] == "woken_silent", log
+    with pytest.raises(ToolError):
+        await mcp.call_tool(name, {"text": "late", "wakeup_id": ids[0]})
+    assert await _message_count(services) == 1
+    assert (await services.repo.get_wakeup_state())["daily_sent"] == 0
+
+
+@pytest.mark.parametrize("before_launch", [True, False])
+async def test_chat_admitted_after_precheck_takes_priority(app, monkeypatch, before_launch):
+    services = app.state.services
+    fake = _setup(services, datetime(2026, 12, 29, 10, tzinfo=SHANGHAI))
+    await _configure(services)
+    entered, resume = asyncio.Event(), asyncio.Event()
+    original = services.wakeup._recent_chat
+
+    async def pause_after_check(now, grace):
+        result = await original(now, grace)
+        entered.set()
+        await resume.wait()
+        return result
+
+    async def turn(prompt, *, conversation, session_key):
+        entered.set()
+        await resume.wait()
+        await send_message_tool(services, text="do not send", wakeup_id=conversation)
+
+    async def finish_chat(turn, *args, **kwargs):
+        services.chat._active.pop(turn.id, None)
+
+    monkeypatch.setattr(services.chat, "_run", finish_chat)
+    if before_launch:
+        monkeypatch.setattr(services.wakeup, "_recent_chat", pause_after_check)
+    else:
+        fake.wakeup_turn = turn
+    check = asyncio.create_task(services.wakeup.check_and_wake())
+    try:
+        await asyncio.wait_for(entered.wait(), 2)
+        await asyncio.wait_for(services.chat.submit("hello"), 2)
+    finally:
+        resume.set()
+    log = await check
+    state = await services.repo.get_wakeup_state()
+    if before_launch:
+        assert log["outcome"] == "skipped_active_chat"
+        assert not fake.calls and state["am_wakeups"] == 0
+    else:
+        assert "聊天活动" in log["reason"]
+    assert state["daily_sent"] == 0
+    assert await _message_count(services) == 1
+    assert all(e.type != "chat.proactive" for e in await services.repo.list_events(0))
+
+
+async def test_concurrent_disjoint_patches_preserve_both(client, auth_headers):
+    url = "/api/v1/settings/wakeup"
+    results = await asyncio.gather(
+        client.patch(url, headers=auth_headers, json={"enabled": False, "quiet_start": "21:45"}),
+        client.patch(url, headers=auth_headers, json={"max_messages_per_day": 7}),
+    )
+    assert all(r.status_code == 200 for r in results)
+    config = (await client.get(url, headers=auth_headers)).json()["config"]
+    assert config["enabled"] is False
+    assert config["quiet_start"] == "21:45"
+    assert config["max_messages_per_day"] == 7
+
+
+async def test_busy_manual_wakeup_rejected_and_lost_response_replayed(app, client, auth_headers):
+    services = app.state.services
+    fake = _setup(services, datetime(2026, 12, 29, 10, tzinfo=SHANGHAI))
+    await _configure(services)
+    url = "/api/v1/settings/wakeup/trigger"
+    body = {"force": True, "client_request_id": "retry-me"}
+    entered, resume = asyncio.Event(), asyncio.Event()
+    original = fake.wakeup_turn
+
+    async def turn(*args, **kwargs):
+        entered.set()
+        await resume.wait()
+        return await original(*args, **kwargs)
+
+    fake.wakeup_turn = turn
+    background = asyncio.create_task(services.wakeup.check_and_wake())
+    try:
+        await asyncio.wait_for(entered.wait(), 2)
+        busy = await asyncio.wait_for(client.post(url, headers=auth_headers, json=body), 1)
+        assert busy.status_code == 409
+    finally:
+        resume.set()
+        await background
+    fake.mode = "send"
+    first = await client.post(url, headers=auth_headers, json=body)
+    retry = await client.post(url, headers=auth_headers, json=body)
+    assert first.status_code == retry.status_code == 200
+    assert first.json()["log"] == retry.json()["log"]
+    assert len(fake.calls) == 2 and await _message_count(services) == 1
+    assert retry.json()["state"]["daily_sent"] == 1

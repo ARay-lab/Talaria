@@ -3,6 +3,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, HTTPException, Request
 
 from talaria_server.schemas import WakeupConfigPatch, WakeupTriggerRequest
+from talaria_server.wakeup import WakeupConflict
 
 from .deps import require_auth
 
@@ -30,9 +31,13 @@ async def trigger_wakeup(
 ):
     service = request.app.state.services.wakeup
     body = payload or WakeupTriggerRequest()
-    log = await service.check_and_wake(
-        dry_run=body.dry_run,
-        force=body.force,
-        source="manual",
-    )
+    try:
+        log = await service.check_and_wake(
+            dry_run=body.dry_run,
+            force=body.force,
+            source="manual",
+            client_request_id=body.client_request_id,
+        )
+    except WakeupConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     return {**await service.get_payload(), "log": log}

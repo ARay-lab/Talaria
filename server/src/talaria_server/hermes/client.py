@@ -355,7 +355,7 @@ class HermesClient:
         """Run a one-off lightweight Hermes session for autonomous wakeups.
 
         This never writes to Talaria's chat history; Hermes may still call the
-        Talaria MCP tools (e.g. ``talaria_send_message``) during the run.
+        Talaria MCP tools (e.g. ``talaria_send_wakeup_message``) during the run.
         """
         payload = {
             "model": self.settings.hermes_model,

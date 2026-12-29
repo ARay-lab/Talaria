@@ -1013,7 +1013,7 @@ class _WakeupSettingsPageState extends ConsumerState<WakeupSettingsPage> {
         _data = data;
       } else {
         _data = WakeupSettingsData(
-          config: _config ?? data.config,
+          config: _data?.config ?? data.config,
           state: data.state,
           recentLogs: data.recentLogs,
         );
@@ -1043,7 +1043,10 @@ class _WakeupSettingsPageState extends ConsumerState<WakeupSettingsPage> {
     }
     setState(() => _saving = true);
     try {
-      final updated = await api.patchWakeupSettings(_config!.toJson());
+      final baseline = _data!.config.toJson();
+      final changes = _config!.toJson()
+        ..removeWhere((key, value) => baseline[key] == value);
+      final updated = await api.patchWakeupSettings(changes);
       if (!mounted) return;
       _applyData(updated);
       ref.invalidate(wakeupSettingsProvider);
@@ -1236,7 +1239,7 @@ class _WakeupSettingsPageState extends ConsumerState<WakeupSettingsPage> {
             Divider(height: 22, color: p.hairline),
             _WakeupStepperRow(
               label: '每日消息条数上限',
-              subtitle: '只统计唤醒后通过 talaria_send_message 发出的消息',
+              subtitle: '只统计自主唤醒消息，强制试唤醒可额外发送一条',
               value: config.maxMessagesPerDay,
               min: 1,
               max: 20,

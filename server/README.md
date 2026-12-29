@@ -97,6 +97,7 @@ mcp_servers:
 
 Tools:
 
+- `talaria_send_wakeup_message(text, wakeup_id)` → only for the active autonomous check-in. Add it to the Hermes MCP allowlist and reload the skill before enabling wakeups.
 - `talaria_send_message(text, notify_level="normal", openui_dsl=None)` → persists an assistant message, appends `chat.proactive` and WSS notification (use for all urgent alerts, monitor threshold breaches, due reminders and long-task reports).
 - `talaria_publish_feed(title, summary="", content_md="", openui_dsl=None, source_tag="agent", priority="normal", notify_level="silent")` → persists a quiet asynchronous Feed card and `feed.created` event (silent by default, no push alert).
 - `talaria_list_feed_feedback(limit=20, feedback=None)` → returns recent user `like` / `dislike` Feed preference feedback for calibrating future topics and tone.

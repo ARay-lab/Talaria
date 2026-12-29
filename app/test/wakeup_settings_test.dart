@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -92,7 +93,7 @@ class _WakeupTestApi extends TalariaApi {
   Future<WakeupSettingsData> patchWakeupSettings(Map<String, dynamic> changes) async {
     patches.add(Map<String, dynamic>.from(changes));
     data = WakeupSettingsData(
-      config: WakeupConfig.fromJson(changes),
+      config: WakeupConfig.fromJson({...data.config.toJson(), ...changes}),
       state: data.state,
       recentLogs: data.recentLogs,
     );
@@ -303,7 +304,25 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('WakeupSettingsPage edits, saves, expands advanced settings and triggers', (tester) async {
+  test('manual retry reuses the request ID only until success', () async {
+    final ids = <String>[];
+    final api = TalariaApi(
+      const AppConfig(serverUrl: 'http://fake.test', token: 'tok'),
+      client: MockClient((request) async {
+        ids.add(jsonDecode(request.body)['client_request_id'] as String);
+        if (ids.length == 1) throw TimeoutException('response lost');
+        return http.Response.bytes(utf8.encode(jsonEncode(_samplePayload())), 200);
+      }),
+    );
+    addTearDown(api.close);
+    await expectLater(api.triggerWakeup(force: true), throwsA(isA<TimeoutException>()));
+    await api.triggerWakeup(force: true);
+    await api.triggerWakeup(force: true);
+    expect(ids[0], ids[1]);
+    expect(ids[2], isNot(ids[1]));
+  });
+
+  Future<_WakeupTestApi> openWakeupSettings(WidgetTester tester) async {
     await tester.binding.setSurfaceSize(const Size(420, 1900));
     addTearDown(() => tester.binding.setSurfaceSize(null));
     SharedPreferences.setMockInitialValues({
@@ -331,6 +350,28 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+    return api;
+  }
+
+  testWidgets('stale settings page saves only edited fields', (tester) async {
+    final api = await openWakeupSettings(tester);
+
+    // Another client changes the shared config after this page loaded.
+    await api.patchWakeupSettings({'enabled': false, 'quiet_start': '22:15'});
+    await tester.tap(find.byTooltip('增加每日消息条数上限'));
+    await tester.pump();
+    await tester.tap(find.text('试跑预检'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('保存设置'));
+    await tester.pumpAndSettle();
+    expect(api.patches.last, {'max_messages_per_day': 5});
+    expect(api.data.config.enabled, isFalse);
+    expect(api.data.config.quietStart, '22:15');
+    expect(tester.widget<Switch>(find.byType(Switch)).value, isFalse);
+  });
+
+  testWidgets('WakeupSettingsPage edits, saves, expands advanced settings and triggers', (tester) async {
+    final api = await openWakeupSettings(tester);
 
     // Main controls
     expect(find.text('睡眠静默'), findsOneWidget);

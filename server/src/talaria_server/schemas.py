@@ -197,7 +197,7 @@ class WakeupConfigPatch(BaseModel):
         return self
 
 
-class WakeupTriggerRequest(BaseModel):
+class WakeupTriggerRequest(RequestIdentity):
     model_config = ConfigDict(extra="forbid")
 
     dry_run: bool = False
