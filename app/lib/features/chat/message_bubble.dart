@@ -1065,15 +1065,9 @@ class _AttachmentImage extends ConsumerWidget {
       barrierLabel: '关闭图片预览',
       barrierColor: Colors.transparent,
       transitionDuration: const Duration(milliseconds: 200),
-      pageBuilder: (ctx, animation, secondaryAnimation) => LayoutBuilder(
-        // A transform in the old viewport can place the whole image offscreen.
-        builder: (context, constraints) => _ImagePreviewOverlay(
-          key: ValueKey(constraints.biggest),
-          size: constraints.biggest,
-          bytes: bytes,
-          attachment: attachment,
-          semanticLabel: attachment.filename,
-        ),
+      pageBuilder: (ctx, animation, secondaryAnimation) => _ImagePreviewOverlay(
+        bytes: bytes,
+        attachment: attachment,
       ),
       transitionBuilder: (ctx, animation, secondaryAnimation, child) => FadeTransition(
         opacity: CurvedAnimation(parent: animation, curve: Curves.easeOut),
@@ -1134,157 +1128,18 @@ class _AttachmentImage extends ConsumerWidget {
 }
 
 class _ImagePreviewOverlay extends StatefulWidget {
-  final Size size;
-
-  const _ImagePreviewOverlay({
-    super.key,
-    required this.size,
-    required this.bytes,
-    required this.attachment,
-    required this.semanticLabel,
-  });
+  const _ImagePreviewOverlay({required this.bytes, required this.attachment});
 
   final Uint8List bytes;
   final AttachmentInfo attachment;
-  final String semanticLabel;
 
   @override
   State<_ImagePreviewOverlay> createState() => _ImagePreviewOverlayState();
 }
 
-class _ImagePreviewOverlayState extends State<_ImagePreviewOverlay>
-    with TickerProviderStateMixin {
-  final TransformationController _transform = TransformationController();
-  late final AnimationController _snapController;
-  late final AnimationController _zoomController;
-  Animation<double>? _snapAnimation;
-  Animation<Matrix4>? _zoomAnimation;
-  double _dragY = 0.0;
-  bool _zoomed = false;
-  bool _pannedDown = false;
+class _ImagePreviewOverlayState extends State<_ImagePreviewOverlay> {
   bool _showControls = true;
   bool _saving = false;
-  Offset? _doubleTapLocalPosition;
-  Size? _imageSize;
-  late final ImageStream _imageStream;
-  late final ImageStreamListener _sizeListener;
-
-  void _onTransformChanged() {
-    final matrix = _transform.value;
-    final nextZoomed = matrix.getMaxScaleOnAxis() > 1.01;
-    final nextPannedDown = matrix.getTranslation().y < -0.5;
-    if (nextZoomed != _zoomed || nextPannedDown != _pannedDown) {
-      setState(() {
-        _zoomed = nextZoomed;
-        _pannedDown = nextPannedDown;
-        if (_zoomed && _dragY != 0.0) {
-          _snapController.stop();
-          _dragY = 0.0;
-        }
-      });
-    }
-  }
-
-  @override
-  void initState() {
-    super.initState();
-    _transform.addListener(_onTransformChanged);
-    _snapController = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 180),
-    )..addListener(() {
-        if (_snapAnimation != null && mounted) {
-          setState(() => _dragY = _snapAnimation!.value);
-        }
-      });
-    _zoomController = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 220),
-    )..addListener(() {
-        if (_zoomAnimation != null && mounted) {
-          _transform.value = _zoomAnimation!.value;
-        }
-      });
-    // Resolve the same image as Image.memory so EXIF rotation and the
-    // preview dimensions agree without decoding a second full-size frame.
-    _imageStream = MemoryImage(widget.bytes).resolve(ImageConfiguration.empty);
-    _sizeListener = ImageStreamListener((info, synchronous) {
-      final size = Size(info.image.width.toDouble(), info.image.height.toDouble());
-      info.dispose();
-      if (synchronous) {
-        _imageSize = size;
-      } else if (mounted && size != _imageSize) {
-        setState(() => _imageSize = size);
-      }
-    }, onError: (_, __) {
-      // Image.memory handles display errors.
-    });
-    _imageStream.addListener(_sizeListener);
-  }
-
-  @override
-  void dispose() {
-    _imageStream.removeListener(_sizeListener);
-    _transform.removeListener(_onTransformChanged);
-    _snapController.dispose();
-    _zoomController.dispose();
-    _transform.dispose();
-    super.dispose();
-  }
-
-  ({bool fitWidthTall, double contentWidth, double contentHeight}) _layoutMetrics() {
-    final screenW = widget.size.width;
-    final screenH = widget.size.height;
-    final imageSize = _imageSize;
-    if (imageSize != null && imageSize.width > 0 && imageSize.height > 0) {
-      final aspect = imageSize.width / imageSize.height;
-      final heightAtFullWidth = screenW / aspect;
-      if (heightAtFullWidth > screenH && aspect < 0.75) {
-        return (
-          fitWidthTall: true,
-          contentWidth: screenW,
-          contentHeight: heightAtFullWidth,
-        );
-      }
-    }
-    return (
-      fitWidthTall: false,
-      contentWidth: screenW,
-      contentHeight: screenH,
-    );
-  }
-
-  void _toggleControls() {
-    setState(() => _showControls = !_showControls);
-  }
-
-  void _handleDoubleTap() {
-    _zoomController.stop();
-    final current = _transform.value;
-    final currentScale = current.getMaxScaleOnAxis();
-    final Matrix4 target;
-    if (currentScale > 1.05) {
-      target = Matrix4.identity();
-    } else {
-      const targetScale = 2.5;
-      final metrics = _layoutMetrics();
-      final tap = _doubleTapLocalPosition ?? Offset(widget.size.width / 2, widget.size.height / 2);
-      final currentTx = current.getTranslation().x;
-      final currentTy = current.getTranslation().y;
-      final childX = (tap.dx - currentTx) / currentScale;
-      final childY = (tap.dy - currentTy) / currentScale;
-      final minTx = (widget.size.width - metrics.contentWidth * targetScale).clamp(-double.infinity, 0.0);
-      final minTy = (widget.size.height - metrics.contentHeight * targetScale).clamp(-double.infinity, 0.0);
-      final tx = (tap.dx - childX * targetScale).clamp(minTx, 0.0);
-      final ty = (tap.dy - childY * targetScale).clamp(minTy, 0.0);
-      target = Matrix4.diagonal3Values(targetScale, targetScale, 1.0)
-        ..setTranslationRaw(tx, ty, 0.0);
-    }
-    _zoomAnimation = Matrix4Tween(begin: current.clone(), end: target).animate(
-      CurvedAnimation(parent: _zoomController, curve: Curves.easeOutCubic),
-    );
-    _zoomController.forward(from: 0.0);
-  }
 
   Future<void> _saveImage(BuildContext scaffoldContext) async {
     if (_saving) return;
@@ -1302,131 +1157,23 @@ class _ImagePreviewOverlayState extends State<_ImagePreviewOverlay>
     }
   }
 
-  void _onVerticalDragUpdate(DragUpdateDetails details) {
-    if (_zoomed) return;
-    _snapController.stop();
-    final next = (_dragY + details.delta.dy).clamp(0.0, 420.0);
-    if (next != _dragY) {
-      setState(() => _dragY = next);
-    }
-  }
-
-  void _onVerticalDragEnd(DragEndDetails details) {
-    if (_zoomed) return;
-    final velocity = details.primaryVelocity ?? 0.0;
-    if (_dragY >= 96.0 || (_dragY > 24.0 && velocity > 480.0)) {
-      Navigator.of(context).pop();
-      return;
-    }
-    _snapAnimation = Tween<double>(begin: _dragY, end: 0.0).animate(
-      CurvedAnimation(parent: _snapController, curve: Curves.easeOutCubic),
-    );
-    _snapController.forward(from: 0.0);
-  }
-
-  void _onVerticalDragCancel() {
-    if (_dragY != 0.0) {
-      _snapAnimation = Tween<double>(begin: _dragY, end: 0.0).animate(
-        CurvedAnimation(parent: _snapController, curve: Curves.easeOutCubic),
-      );
-      _snapController.forward(from: 0.0);
-    }
-  }
-
   @override
   Widget build(BuildContext context) {
-    final metrics = _layoutMetrics();
-    final fitWidthTall = metrics.fitWidthTall;
-    final dismissProgress = (_dragY / 260.0).clamp(0.0, 1.0);
-    final backdropAlpha = (0.90 * (1.0 - dismissProgress * 0.80)).clamp(0.10, 0.90);
-    final dragScale = 1.0 - dismissProgress * 0.16;
-    final dismissDragEnabled = !_zoomed && !(fitWidthTall && _pannedDown);
-    final safePadding = MediaQuery.paddingOf(context);
-
-    final imageChild = fitWidthTall
-        ? SizedBox(
-            width: metrics.contentWidth,
-            height: metrics.contentHeight,
-            child: Image.memory(
-              widget.bytes,
-              fit: BoxFit.contain,
-              semanticLabel: widget.semanticLabel,
-            ),
-          )
-        : SizedBox.expand(
-            child: Image.memory(
-              widget.bytes,
-              fit: BoxFit.contain,
-              alignment: Alignment.center,
-              semanticLabel: widget.semanticLabel,
-            ),
-          );
-
+    final safePadding = MediaQuery.viewPaddingOf(context);
     return Scaffold(
+      resizeToAvoidBottomInset: false,
       backgroundColor: Colors.transparent,
       body: Builder(
         builder: (scaffoldCtx) => Stack(
           fit: StackFit.expand,
           children: [
-            Positioned.fill(
-              child: ColoredBox(
-                key: const ValueKey('image-preview-backdrop'),
-                color: Colors.black.withValues(alpha: backdropAlpha),
-              ),
-            ),
-            Positioned.fill(
-              child: RawGestureDetector(
-                behavior: HitTestBehavior.opaque,
-                gestures: <Type, GestureRecognizerFactory>{
-                  TapGestureRecognizer:
-                      GestureRecognizerFactoryWithHandlers<TapGestureRecognizer>(
-                    () => TapGestureRecognizer(debugOwner: this),
-                    (TapGestureRecognizer instance) {
-                      instance.onTap = _toggleControls;
-                    },
-                  ),
-                  DoubleTapGestureRecognizer:
-                      GestureRecognizerFactoryWithHandlers<DoubleTapGestureRecognizer>(
-                    () => DoubleTapGestureRecognizer(debugOwner: this),
-                    (DoubleTapGestureRecognizer instance) {
-                      instance
-                        ..onDoubleTapDown = (details) {
-                          _doubleTapLocalPosition = details.localPosition;
-                        }
-                        ..onDoubleTap = _handleDoubleTap;
-                    },
-                  ),
-                  if (dismissDragEnabled)
-                    _DownOnlyVerticalDragGestureRecognizer:
-                        GestureRecognizerFactoryWithHandlers<
-                            _DownOnlyVerticalDragGestureRecognizer>(
-                      () => _DownOnlyVerticalDragGestureRecognizer(debugOwner: this),
-                      (_DownOnlyVerticalDragGestureRecognizer instance) {
-                        instance
-                          ..dragStartBehavior = DragStartBehavior.down
-                          ..onUpdate = _onVerticalDragUpdate
-                          ..onEnd = _onVerticalDragEnd
-                          ..onCancel = _onVerticalDragCancel;
-                      },
-                    ),
-                },
-                child: Transform.translate(
-                  offset: Offset(0, _dragY),
-                  child: Transform.scale(
-                    scale: dragScale,
-                    child: SizedBox.expand(
-                      child: InteractiveViewer(
-                        transformationController: _transform,
-                        constrained: !fitWidthTall,
-                        panEnabled: _zoomed || fitWidthTall,
-                        scaleEnabled: true,
-                        minScale: 1.0,
-                        maxScale: 6.0,
-                        child: imageChild,
-                      ),
-                    ),
-                  ),
-                ),
+            LayoutBuilder(
+              builder: (_, constraints) => _ImagePreviewCanvas(
+                viewport: constraints.biggest,
+                padding: safePadding,
+                bytes: widget.bytes,
+                semanticLabel: widget.attachment.filename,
+                onTap: () => setState(() => _showControls = !_showControls),
               ),
             ),
             // Top-right close button (inside SafeArea)
@@ -1532,41 +1279,292 @@ class _PreviewOverlayCircleButton extends StatelessWidget {
   }
 }
 
-/// Accepts only single-finger downward vertical drags (for swipe-to-dismiss)
-/// and yields upward drags or multi-touch gestures to InteractiveViewer.
-class _DownOnlyVerticalDragGestureRecognizer extends VerticalDragGestureRecognizer {
-  _DownOnlyVerticalDragGestureRecognizer({super.debugOwner});
+// Only the image starts inset. Its bounds expand continuously to the full
+// viewport during zoom, and the gesture surface never changes size.
+class _PreviewLayout {
+  _PreviewLayout(Size viewport, EdgeInsets padding, Size image)
+      : screen = Offset.zero & viewport {
+    final safe = padding.deflateRect(screen);
+    inset = safe.shortestSide > 32 ? safe.deflate(14) : screen;
+    final heightAtWidth = inset.width / image.aspectRatio;
+    // Keep a normal phone screenshot fully visible even when system bars
+    // make the available area slightly shorter than the screenshot.
+    final tall = image.aspectRatio < 0.75 && heightAtWidth > inset.height * 1.15;
+    size = tall
+        ? Size(inset.width, heightAtWidth)
+        : applyBoxFit(BoxFit.contain, image, inset.size).destination;
+  }
 
-  int? _pointer;
+  final Rect screen;
+  late final Rect inset;
+  late final Size size;
+
+  double insetFraction(double scale) => (1 - (scale - 1) * 5).clamp(0.0, 1.0);
+
+  Rect frame(double scale) => Rect.lerp(screen, inset, insetFraction(scale))!;
+
+  Offset constrain(Offset position, double scale) {
+    final area = frame(scale);
+    final scaled = size * scale;
+    return Offset(
+      scaled.width <= area.width
+          ? area.center.dx - scaled.width / 2
+          : position.dx.clamp(area.right - scaled.width, area.left),
+      scaled.height <= area.height
+          ? area.center.dy - scaled.height / 2
+          : position.dy.clamp(area.bottom - scaled.height, area.top),
+    );
+  }
+
+  Offset get initial => constrain(inset.topLeft, 1);
+}
+
+class _ImagePreviewCanvas extends StatefulWidget {
+  const _ImagePreviewCanvas({
+    required this.viewport,
+    required this.padding,
+    required this.bytes,
+    required this.semanticLabel,
+    required this.onTap,
+  });
+
+  final Size viewport;
+  final EdgeInsets padding;
+  final Uint8List bytes;
+  final String semanticLabel;
+  final VoidCallback onTap;
 
   @override
-  void addAllowedPointer(PointerDownEvent event) {
-    if (_pointer != null) {
-      resolve(GestureDisposition.rejected);
+  State<_ImagePreviewCanvas> createState() => _ImagePreviewCanvasState();
+}
+
+class _ImagePreviewCanvasState extends State<_ImagePreviewCanvas>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _motion = AnimationController.unbounded(vsync: this)
+    ..addListener(() => setState(() => _tick(_motion.value)));
+  late void Function(double) _tick;
+  late final Widget _image = RepaintBoundary(
+    child: Image.memory(
+      widget.bytes,
+      fit: BoxFit.contain,
+      semanticLabel: widget.semanticLabel,
+    ),
+  );
+  late final ImageStream _imageStream;
+  late final ImageStreamListener _sizeListener;
+  Size? _imageSize;
+  late _PreviewLayout _layout;
+  Offset _position = Offset.zero;
+  double _scale = 1;
+  double _dragY = 0;
+  Offset _doubleTap = Offset.zero;
+  double _startScale = 1;
+  final _touches = <int, Offset>{};
+  Offset? _previousFocal;
+  Offset? _pinchPoint;
+  bool _canDismiss = false;
+  bool _multiTouch = false;
+  bool _cancelled = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _relayout();
+    // Share Image.memory's decoded frame so bounds include EXIF rotation.
+    _imageStream = MemoryImage(widget.bytes).resolve(ImageConfiguration.empty);
+    _sizeListener = ImageStreamListener((info, synchronous) {
+      final size = Size(info.image.width.toDouble(), info.image.height.toDouble());
+      info.dispose();
+      if (!mounted || size == _imageSize) return;
+      _imageSize = size;
+      if (synchronous) {
+        _relayout();
+      } else {
+        setState(_relayout);
+      }
+    }, onError: (_, __) {
+      // Image.memory handles display errors.
+    });
+    _imageStream.addListener(_sizeListener);
+  }
+
+  @override
+  void didUpdateWidget(_ImagePreviewCanvas oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.viewport != oldWidget.viewport || widget.padding != oldWidget.padding) {
+      final rotated = (widget.viewport.aspectRatio > 1) != (oldWidget.viewport.aspectRatio > 1);
+      final atRest = _scale == 1 && _position == _layout.initial;
+      _relayout(reset: rotated || atRest);
+    }
+  }
+
+  void _relayout({bool reset = true}) {
+    _motion.stop();
+    _layout = _PreviewLayout(widget.viewport, widget.padding, _imageSize ?? widget.viewport);
+    if (reset) _scale = 1;
+    _position = reset ? _layout.initial : _layout.constrain(_position, _scale);
+    _dragY = 0;
+  }
+
+  @override
+  void dispose() {
+    _imageStream.removeListener(_sizeListener);
+    _motion.dispose();
+    super.dispose();
+  }
+
+  void _animate(int milliseconds, void Function(double) tick) {
+    _tick = tick;
+    _motion.value = 0;
+    _motion.animateTo(
+      1,
+      duration: Duration(milliseconds: milliseconds),
+      curve: Curves.easeOutCubic,
+    );
+  }
+
+  void _handleDoubleTap() {
+    final start = _scale;
+    final target = start > 1 ? 1.0 : 2.5;
+    final from = _position;
+    final point = (_doubleTap - from) / start;
+    final to = target == 1
+        ? _layout.initial
+        : _layout.constrain(_doubleTap - point * target, target);
+    _animate(220, (t) {
+      _scale = start + (target - start) * t;
+      _position = _layout.constrain(Offset.lerp(from, to, t)!, _scale);
+    });
+  }
+
+  // ScaleGestureRecognizer ends and restarts a scale whenever fingers change.
+  // Dismissal belongs to the whole touch sequence, never to a pinch segment.
+  void _pointerDown(PointerDownEvent event) {
+    _motion.stop();
+    _touches[event.pointer] = event.localPosition;
+    _multiTouch = _touches.length > 1;
+    _cancelled = false;
+    _canDismiss = !_multiTouch && _scale == 1 && _position.dy >= _layout.initial.dy;
+    _resetFocalPoint();
+    if (_dragY != 0) setState(() => _dragY = 0);
+  }
+
+  void _pointerEnd(PointerEvent event) {
+    _touches.remove(event.pointer);
+    if (event is PointerCancelEvent) _cancelled = true;
+    _resetFocalPoint();
+  }
+
+  // The recognizer's first delta only covers the last event before it won
+  // the arena. Include the earlier movement and rebase when fingers change.
+  void _resetFocalPoint() {
+    _previousFocal = _touches.isEmpty
+        ? null
+        : _touches.values.reduce((a, b) => a + b) / _touches.length.toDouble();
+    _pinchPoint = _touches.length > 1 ? (_previousFocal! - _position) / _scale : null;
+  }
+
+  void _update(ScaleUpdateDetails details) {
+    final focal = details.localFocalPoint;
+    final delta = _previousFocal == null ? details.focalPointDelta : focal - _previousFocal!;
+    _previousFocal = focal;
+    if (_canDismiss && (_dragY > 0 || delta.dy > delta.dx.abs())) {
+      setState(() => _dragY = (_dragY + delta.dy).clamp(0.0, widget.viewport.height));
       return;
     }
-    _pointer = event.pointer;
-    super.addAllowedPointer(event);
+    _canDismiss = false;
+    final point = _pinchPoint ?? (focal - delta - _position) / _scale;
+    final scale = (_startScale * details.scale).clamp(1.0, 6.0);
+    final position = _layout.constrain(focal - point * scale, scale);
+    if (scale == _scale && position == _position) return;
+    setState(() {
+      _scale = scale;
+      _position = position;
+    });
   }
 
-  // Losing the gesture arena stops tracking before the finger lifts.
-  @override
-  void stopTrackingPointer(int pointer) {
-    if (_pointer == pointer) _pointer = null;
-    super.stopTrackingPointer(pointer);
-  }
-
-  @override
-  bool hasSufficientGlobalDistanceToAccept(
-    PointerDeviceKind pointerDeviceKind,
-    double? deviceTouchSlop,
-  ) {
-    final slop = computeHitSlop(pointerDeviceKind, gestureSettings);
-    if (globalDistanceMoved < -slop * 0.5) {
-      resolve(GestureDisposition.rejected);
-      return false;
+  void _end(ScaleEndDetails details) {
+    if (details.pointerCount != 0) return;
+    final velocity = details.velocity.pixelsPerSecond;
+    if (_dragY > 0) {
+      if (!_cancelled && (_dragY >= 96 || (_dragY > 24 && velocity.dy > 480))) {
+        Navigator.of(context).pop();
+      } else {
+        final from = _dragY;
+        _animate(180, (t) => _dragY = from * (1 - t));
+      }
+      return;
     }
-    return globalDistanceMoved > slop;
+    if (_cancelled || _multiTouch || velocity.distance < kMinFlingVelocity) return;
+    final from = _position;
+    final direction = velocity / velocity.distance;
+    if (_layout.constrain(from + direction, _scale) == from) return;
+    _tick = (distance) {
+      _position = _layout.constrain(from + direction * distance, _scale);
+    };
+    _motion.animateWith(ClampingScrollSimulation(position: 0, velocity: velocity.distance));
+  }
+
+  Widget _buildImage() {
+    final inset = _layout.insetFraction(_scale);
+    final image = _position & (_layout.size * _scale);
+    final visible = inset == 0 ? _layout.screen : image.intersect(_layout.frame(_scale));
+    final offset = _position - visible.topLeft;
+    // Keep the decoded image at a stable layout size. Pan and zoom only
+    // change its paint transform, even for images taller than the viewport.
+    return Positioned.fromRect(
+      rect: visible,
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(12 * inset),
+        clipBehavior: inset == 0 ? Clip.none : Clip.antiAlias,
+        child: Stack(
+          clipBehavior: Clip.none,
+          children: [
+            Positioned.fromRect(
+              rect: Offset.zero & _layout.size,
+              child: Transform(
+                transform: Matrix4.diagonal3Values(_scale, _scale, 1)
+                  ..setTranslationRaw(offset.dx, offset.dy, 0),
+                child: _image,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final progress = (_dragY / 260).clamp(0.0, 1.0);
+    return Listener(
+      onPointerDown: _pointerDown,
+      onPointerMove: (event) => _touches[event.pointer] = event.localPosition,
+      onPointerUp: _pointerEnd,
+      onPointerCancel: _pointerEnd,
+      child: GestureDetector(
+        key: const ValueKey('image-preview-canvas'),
+        behavior: HitTestBehavior.opaque,
+        dragStartBehavior: DragStartBehavior.down,
+        onTap: widget.onTap,
+        onDoubleTapDown: (details) => _doubleTap = details.localPosition,
+        onDoubleTap: _handleDoubleTap,
+        onScaleStart: (_) => _startScale = _scale,
+        onScaleUpdate: _update,
+        onScaleEnd: _end,
+        child: ColoredBox(
+          key: const ValueKey('image-preview-backdrop'),
+          color: Colors.black.withValues(alpha: 0.90 * (1 - progress * 0.80)),
+          child: Transform.translate(
+            offset: Offset(0, _dragY),
+            child: Transform.scale(
+              scale: 1 - progress * 0.16,
+              child: Stack(children: [_buildImage()]),
+            ),
+          ),
+        ),
+      ),
+    );
   }
 }
 
