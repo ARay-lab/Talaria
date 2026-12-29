@@ -437,7 +437,11 @@ class _AssistantIdentitySettingsPageState extends ConsumerState<AssistantIdentit
   final _avatarController = TextEditingController();
   bool _saving = false;
   bool _picking = false;
-  bool _touched = false;
+  bool _nameEdited = false;
+  bool _avatarEdited = false;
+  bool _loadingProfile = true;
+  bool _migrateName = false;
+  bool _migrateAvatar = false;
 
   @override
   void initState() {
@@ -459,7 +463,7 @@ class _AssistantIdentitySettingsPageState extends ConsumerState<AssistantIdentit
         profile = await ref.read(profileProvider.future);
       } catch (_) {}
     }
-    if (!mounted || _touched) return;
+    if (!mounted) return;
     final config = ref.read(configProvider);
     final legacyName = config.assistantNameOverride.trim();
     final legacyAvatar = config.assistantAvatarOverride.trim();
@@ -477,8 +481,11 @@ class _AssistantIdentitySettingsPageState extends ConsumerState<AssistantIdentit
     }
     final nextAvatar = serverAvatar.isNotEmpty ? serverAvatar : legacyAvatar;
     setState(() {
-      _nameController.text = nextName;
-      _avatarController.text = nextAvatar;
+      _loadingProfile = false;
+      _migrateName = profile != null && legacyName.isNotEmpty && nextName != serverName;
+      _migrateAvatar = profile != null && serverAvatar.isEmpty && legacyAvatar.isNotEmpty;
+      if (!_nameEdited) _nameController.text = nextName;
+      if (!_avatarEdited) _avatarController.text = nextAvatar;
     });
   }
 
@@ -513,7 +520,7 @@ class _AssistantIdentitySettingsPageState extends ConsumerState<AssistantIdentit
       if (!mounted) return;
       setState(() {
         _avatarController.text = uploaded.url;
-        _touched = true;
+        _avatarEdited = true;
       });
     } catch (e) {
       if (mounted) _showMessage('上传头像失败：$e');
@@ -522,22 +529,26 @@ class _AssistantIdentitySettingsPageState extends ConsumerState<AssistantIdentit
     }
   }
 
-  Future<void> _cleanupOldLocalAvatar(String oldPath, String newPath) async {
-    if (oldPath.isEmpty || oldPath == newPath) return;
-    if (oldPath.startsWith('http://') || oldPath.startsWith('https://')) return;
-    if (oldPath.startsWith('/api/')) return;
+  Future<File?> _legacyAvatarFile(AppConfig config) async {
+    final path = config.assistantAvatarOverride.trim();
+    if (!isLegacyAvatarPath(path, config)) return null;
+    final dir = await getApplicationDocumentsDirectory();
+    if (path != p_path.join(dir.path, p_path.basename(path))) return null;
+    if (await FileSystemEntity.type(path, followLinks: false) != FileSystemEntityType.file) {
+      return null;
+    }
+    return File(path);
+  }
+
+  Future<void> _cleanupOldLocalAvatar(AppConfig config) async {
     try {
-      final dir = await getApplicationDocumentsDirectory();
-      final baseName = p_path.basename(oldPath);
-      if (p_path.isWithin(dir.path, oldPath) && baseName.startsWith('assistant_avatar_')) {
-        final file = File(oldPath);
-        if (await file.exists()) await file.delete();
-      }
+      final file = await _legacyAvatarFile(config);
+      if (file != null) await file.delete();
     } catch (_) {}
   }
 
   Future<void> _save() async {
-    if (_saving) return;
+    if (_saving || _picking || _loadingProfile) return;
     final api = ref.read(apiProvider);
     if (api == null) {
       _showMessage('请先配置服务器连接');
@@ -546,42 +557,51 @@ class _AssistantIdentitySettingsPageState extends ConsumerState<AssistantIdentit
     setState(() => _saving = true);
     try {
       final previous = ref.read(configProvider);
-      final nextName = _nameController.text.trim();
+      final updateName = _nameEdited || _migrateName;
+      final updateAvatar = _avatarEdited || _migrateAvatar;
       var nextAvatar = _avatarController.text.trim();
-      // Smooth migration for legacy local-only avatars: upload the file before
-      // persisting the profile so other devices can load it too.
-      if (nextAvatar.isNotEmpty &&
-          !nextAvatar.startsWith('http://') &&
-          !nextAvatar.startsWith('https://') &&
-          !nextAvatar.startsWith('/api/')) {
-        final localFile = File(nextAvatar);
-        if (await localFile.exists()) {
+      if (_migrateAvatar && !_avatarEdited) {
+        // Only the prior app preference can authorize a local file read.
+        nextAvatar = previous.assistantAvatarOverride.trim();
+        if (!nextAvatar.startsWith('https://') &&
+            !nextAvatar.startsWith('http://') &&
+            !nextAvatar.startsWith('/api/')) {
+          final localFile = await _legacyAvatarFile(previous);
+          if (localFile == null) {
+            _showMessage('无法迁移旧头像，请重新选择图片或恢复默认');
+            return;
+          }
           final uploaded = await api.uploadProfileAvatar(
-            filename: p_path.basename(nextAvatar),
+            filename: p_path.basename(localFile.path),
             bytes: await localFile.readAsBytes(),
           );
           nextAvatar = uploaded.url;
         }
       }
+      if (!mounted) return;
       final updated = await api.patchProfile(
-        name: nextName,
-        avatarUrl: nextAvatar.isEmpty ? null : nextAvatar,
-        updateAvatar: true,
+        name: updateName ? _nameController.text.trim() : null,
+        avatarUrl: updateAvatar && nextAvatar.isNotEmpty ? nextAvatar : null,
+        updateAvatar: updateAvatar,
       );
-      // Saved to the server; stop masking it with legacy local-only overrides.
+      if (!mounted) return;
+      // Keep a local override if loading failed and we could not migrate it.
+      final clearAvatar = updateAvatar || (updated.avatarUrl?.isNotEmpty ?? false);
+      final clearName = updateName || updated.assistantName != 'Hermes';
       await ref.read(configProvider.notifier).saveConfig(
             previous.copyWith(
-              assistantNameOverride: '',
-              assistantAvatarOverride: '',
+              assistantNameOverride: clearName ? '' : previous.assistantNameOverride,
+              assistantAvatarOverride: clearAvatar ? '' : previous.assistantAvatarOverride,
             ),
           );
-      unawaited(_cleanupOldLocalAvatar(previous.assistantAvatarOverride.trim(), ''));
-      ref.invalidate(profileProvider);
+      if (clearAvatar) unawaited(_cleanupOldLocalAvatar(previous));
       if (!mounted) return;
+      ref.invalidate(profileProvider);
       setState(() {
         _nameController.text = updated.assistantName;
         _avatarController.text = updated.avatarUrl?.trim() ?? '';
-        _touched = false;
+        _nameEdited = _avatarEdited = false;
+        _migrateName = _migrateAvatar = false;
       });
       _showMessage('助手形象已保存');
     } catch (e) {
@@ -648,7 +668,8 @@ class _AssistantIdentitySettingsPageState extends ConsumerState<AssistantIdentit
             children: [
               TextField(
                 controller: _nameController,
-                onChanged: (_) => setState(() => _touched = true),
+                enabled: !_saving,
+                onChanged: (_) => setState(() => _nameEdited = true),
                 decoration: const InputDecoration(
                   labelText: '助手名称（可选）',
                   hintText: '留空则恢复服务端默认名称',
@@ -663,7 +684,7 @@ class _AssistantIdentitySettingsPageState extends ConsumerState<AssistantIdentit
                         backgroundColor: p.surfaceSoft,
                         foregroundColor: p.textPrimary,
                       ),
-                      onPressed: _picking ? null : _pickLocalAvatar,
+                      onPressed: _picking || _saving ? null : _pickLocalAvatar,
                       icon: _picking
                           ? const SizedBox(
                               width: 15,
@@ -677,9 +698,9 @@ class _AssistantIdentitySettingsPageState extends ConsumerState<AssistantIdentit
                   if (_avatarController.text.trim().isNotEmpty) ...[
                     const SizedBox(width: 8),
                     OutlinedButton(
-                      onPressed: () => setState(() {
+                      onPressed: _saving || _picking ? null : () => setState(() {
                         _avatarController.clear();
-                        _touched = true;
+                        _avatarEdited = true;
                       }),
                       child: const Text('恢复默认'),
                     ),
@@ -689,7 +710,8 @@ class _AssistantIdentitySettingsPageState extends ConsumerState<AssistantIdentit
               const SizedBox(height: 10),
               TextField(
                 controller: _avatarController,
-                onChanged: (_) => setState(() => _touched = true),
+                enabled: !_saving && !_picking,
+                onChanged: (_) => setState(() => _avatarEdited = true),
                 keyboardType: TextInputType.url,
                 autocorrect: false,
                 decoration: const InputDecoration(
@@ -699,7 +721,7 @@ class _AssistantIdentitySettingsPageState extends ConsumerState<AssistantIdentit
               ),
               const SizedBox(height: 14),
               FilledButton.icon(
-                onPressed: _saving ? null : _save,
+                onPressed: _saving || _picking || _loadingProfile ? null : _save,
                 icon: _saving
                     ? const SizedBox(
                         width: 15,

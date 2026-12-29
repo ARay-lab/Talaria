@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import mimetypes
 import os
 import uuid
 from contextlib import suppress
@@ -274,7 +275,7 @@ class Services:
         cleaned_mime = base_mime.strip().lower()
         cleaned_params = mime_params.strip()
         if not cleaned_mime or cleaned_mime == "application/octet-stream":
-            guessed_type, guessed_encoding = __import__("mimetypes").guess_type(safe_name)
+            guessed_type, guessed_encoding = mimetypes.guess_type(safe_name)
             if guessed_encoding:
                 encoding_mime_map = {
                     "gzip": "application/gzip",
@@ -326,10 +327,19 @@ class Services:
         mime_type: str | None,
         data: bytes,
     ) -> dict[str, Any]:
-        meta = await self.save_attachment(filename, mime_type, data)
-        if meta.get("kind") != "image":
-            raise ValueError("头像必须为图片文件")
-        return meta
+        mime = (mime_type or "").partition(";")[0].strip().lower()
+        if mime in {"", "application/octet-stream"}:
+            mime = mimetypes.guess_type(filename)[0] or ""
+        # Validate before save_attachment creates either a file or a database row.
+        signatures = {
+            "image/png": data.startswith(b"\x89PNG\r\n\x1a\n"),
+            "image/jpeg": data.startswith(b"\xff\xd8\xff"),
+            "image/gif": data.startswith((b"GIF87a", b"GIF89a")),
+            "image/webp": data.startswith(b"RIFF") and data[8:12] == b"WEBP",
+        }
+        if not signatures.get(mime):
+            raise ValueError("头像必须为 PNG、JPEG、GIF 或 WebP 图片")
+        return await self.save_attachment(filename, mime, data)
 
     async def publish_feed(
         self,

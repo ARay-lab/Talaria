@@ -67,12 +67,19 @@ async def test_profile_avatar_upload_persists_attachment_and_is_served_with_auth
     )
     assert unauth.status_code == 401
 
-    rejected = await client.post(
-        "/api/v1/profile/avatar",
-        headers=auth_headers,
-        files={"file": ("notes.txt", b"not an image", "text/plain")},
-    )
-    assert rejected.status_code == 422
+    directory = app.state.settings.attachments_dir
+    before_files = set(directory.glob("*"))
+    count_sql = "SELECT COUNT(*) AS n FROM attachments"
+    before_count = (await app.state.db.fetchone(count_sql))["n"]
+    for filename, mime in [("notes.txt", "text/plain"), ("fake.png", "image/png")]:
+        rejected = await client.post(
+            "/api/v1/profile/avatar",
+            headers=auth_headers,
+            files={"file": (filename, b"not an image", mime)},
+        )
+        assert rejected.status_code == 422
+        assert set(directory.glob("*")) == before_files
+        assert (await app.state.db.fetchone(count_sql))["n"] == before_count
 
     uploaded = await client.post(
         "/api/v1/profile/avatar",

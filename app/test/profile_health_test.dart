@@ -1,4 +1,6 @@
+import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -31,12 +33,14 @@ class _ProfileApi extends TalariaApi {
 
   ProfileInfo profile;
   int getProfileCalls = 0;
+  Completer<void>? profileGate;
   final List<Map<String, dynamic>> patches = [];
   final List<Map<String, dynamic>> uploads = [];
 
   @override
   Future<ProfileInfo> getProfile() async {
     getProfileCalls++;
+    if (profileGate != null) await profileGate!.future;
     return profile;
   }
 
@@ -220,6 +224,96 @@ void main() {
     final provider = image.image as NetworkImage;
     expect(provider.url, 'http://fake.test/api/v1/attachments/abc');
     expect(provider.headers?['Authorization'], 'Bearer tok');
+  });
+
+  testWidgets('legacy absolute avatar uses a local image, not the server URL',
+      (tester) async {
+    const path = '/data/user/0/app/app_flutter/assistant_avatar_1234567890123.png';
+    SharedPreferences.setMockInitialValues({'talaria.assistant_avatar_override': path});
+    final prefs = await SharedPreferences.getInstance();
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [sharedPreferencesProvider.overrideWithValue(prefs)],
+        child: const MaterialApp(home: Scaffold(body: AssistantAvatar(avatarUrl: path))),
+      ),
+    );
+    final image = tester.widget<Image>(find.byType(Image));
+    expect((image.image as FileImage).file.path, path);
+  });
+
+  for (final editName in [true, false]) {
+    testWidgets('slow profile load preserves the untouched ${editName ? "avatar" : "name"}',
+        (tester) async {
+      SharedPreferences.setMockInitialValues({
+        'talaria.server_url': 'http://fake.test',
+        'talaria.token': 'tok',
+      });
+      final prefs = await SharedPreferences.getInstance();
+      final api = _ProfileApi()..profileGate = Completer<void>();
+      addTearDown(api.close);
+      await tester.binding.setSurfaceSize(const Size(420, 900));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            sharedPreferencesProvider.overrideWithValue(prefs),
+            apiProvider.overrideWithValue(api),
+          ],
+          child: MaterialApp(
+            theme: TalariaTheme.light(),
+            home: const AssistantIdentitySettingsPage(),
+          ),
+        ),
+      );
+      final fields = find.byType(TextField);
+      await tester.enterText(editName ? fields.first : fields.last,
+          editName ? '新名字' : 'https://example.com/new.png');
+      api.profileGate!.complete();
+      await tester.pumpAndSettle();
+      final untouched = tester.widget<TextField>(editName ? fields.last : fields.first);
+      expect(untouched.controller!.text, editName ? '/api/v1/attachments/old.png' : 'ServerBot');
+      await tester.ensureVisible(find.text('保存形象设置'));
+      await tester.tap(find.text('保存形象设置'));
+      await tester.pumpAndSettle();
+      expect(api.patches.single['update_avatar'], !editName);
+      expect(api.patches.single['name'], editName ? '新名字' : null);
+      expect(api.profile.avatarUrl,
+          editName ? '/api/v1/attachments/old.png' : 'https://example.com/new.png');
+    });
+  }
+
+  testWidgets('a server avatar path never triggers migration of a local file',
+      (tester) async {
+    final dir = Directory.systemTemp.createTempSync('talaria-avatar-');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final file = File('${dir.path}/assistant_avatar_1234567890123.png')..writeAsStringSync('fixture');
+    SharedPreferences.setMockInitialValues({
+      'talaria.server_url': 'http://fake.test',
+      'talaria.token': 'tok',
+    });
+    final prefs = await SharedPreferences.getInstance();
+    final api = _ProfileApi(ProfileInfo(assistantName: 'ServerBot', avatarUrl: file.path));
+    addTearDown(api.close);
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          sharedPreferencesProvider.overrideWithValue(prefs),
+          apiProvider.overrideWithValue(api),
+        ],
+        child: MaterialApp(
+          theme: TalariaTheme.light(),
+          home: const AssistantIdentitySettingsPage(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField).first, '新名字');
+    await tester.ensureVisible(find.text('保存形象设置'));
+    await tester.tap(find.text('保存形象设置'));
+    await tester.pumpAndSettle();
+    expect(api.uploads, isEmpty);
+    expect(api.patches.single['update_avatar'], isFalse);
+    expect(file.existsSync(), isTrue);
   });
 
   testWidgets('AssistantIdentitySettingsPage loads server profile and saves via PATCH',

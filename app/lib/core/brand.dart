@@ -283,6 +283,11 @@ class TalariaAppBadge extends StatelessWidget {
   }
 }
 
+bool isLegacyAvatarPath(String path, AppConfig config) =>
+    path == config.assistantAvatarOverride.trim() &&
+    path.startsWith('/') &&
+    RegExp(r'/assistant_avatar_[0-9]+\.[^/]+$').hasMatch(path);
+
 /// Renders the user's custom assistant avatar (server-managed URL, remote URL
 /// or legacy local file) when provided, falling back smoothly to the official
 /// TalariaAppBadge.
@@ -307,9 +312,10 @@ class AssistantAvatar extends ConsumerWidget {
       return TalariaAppBadge(size: size, animated: thinking, elevated: elevated);
     }
     final config = ref.watch(configProvider);
+    final isLocal = isLegacyAvatarPath(source, config);
     final isNetworkSource = source.startsWith('http://') ||
         source.startsWith('https://') ||
-        source.startsWith('/');
+        (source.startsWith('/') && !isLocal);
     final resolvedSource = config.resolveUrl(source) ?? source;
     final isSameServer = source.startsWith('/') ||
         (config.baseUrl.isNotEmpty &&
@@ -324,6 +330,7 @@ class AssistantAvatar extends ConsumerWidget {
           animated: thinking,
           elevated: false,
         );
+    if (!isLocal && !isNetworkSource) return fallback();
     final Widget imageWidget = isNetworkSource
         ? Image.network(
             resolvedSource,
