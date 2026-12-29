@@ -98,24 +98,26 @@ mcp_servers:
 Tools:
 
 - `talaria_send_message(text, notify_level="normal", openui_dsl=None)` → persists an assistant message, appends `chat.proactive` and WSS notification (use for all urgent alerts, monitor threshold breaches, due reminders and long-task reports).
+- `talaria_send_wakeup_message(text, wakeup_id, notify_level="normal", openui_dsl=None)` → sends a single check-in message for the active autonomous wakeup window identified by `wakeup_id` (enforces active-chat avoidance, daily quota and `wakeup_id` validation).
 - `talaria_publish_feed(title, summary="", content_md="", openui_dsl=None, source_tag="agent", priority="normal", notify_level="silent")` → persists a quiet asynchronous Feed card and `feed.created` event (silent by default, no push alert).
 - `talaria_list_feed_feedback(limit=20, feedback=None)` → returns recent user `like` / `dislike` Feed preference feedback for calibrating future topics and tone.
 
 All `/mcp` requests require `Authorization: Bearer <TALARIA_TOKEN>`.
 
-## Optional autonomous wakeups
+## Autonomous wakeups
 
-Use a separate Hermes profile or instance with a different API URL and API key.
-Set `TALARIA_WAKEUP_HERMES_URL`, `TALARIA_WAKEUP_HERMES_KEY` and a unique
-`TALARIA_WAKEUP_MCP_TOKEN` on Talaria Server. Configure that profile using
-[the wakeup MCP example](../hermes-skill/wakeup.config.example.yaml). Give it
-only the wakeup token and no access to the main profile's tools or credentials.
-Restart Talaria Server and reload MCP in the dedicated profile.
+Autonomous wakeups work out of the box with zero extra environment variables by
+reusing the main Hermes `api_server` and main `/mcp` endpoint. Just make sure
+your Hermes instance has loaded the `talaria` MCP server (including
+`talaria_send_wakeup_message`).
 
-The dedicated endpoint `/mcp/wakeup` accepts only the wakeup token and exposes
-only `talaria_send_wakeup_message(text, wakeup_id)`. Without isolation settings,
-preflight and configuration remain available, but scheduled and forced calls
-are disabled. Set `TALARIA_WAKEUP_SCHEDULER_ENABLED=false` to disable just the timer.
+Each wakeup runs in an isolated one-off Hermes conversation (`talaria-wakeup-...`,
+`store: false`) with a dedicated `X-Hermes-Session-Key` (`<HERMES_SESSION_KEY>:wakeup`)
+so it does not pollute the main chat history while still retaining Hermes's
+Hindsight memory, SOUL persona, and skills/tools. The server validates
+`wakeup_id`, enforces daily message quotas, cancels sends if active chat
+resumes, and rechecks settings inside the reservation transaction before launch.
+Set `TALARIA_WAKEUP_SCHEDULER_ENABLED=false` to disable just the background timer.
 
 Manual callers should keep the same `client_request_id` on retries. SQLite
 retains a small receipt for each admitted manual request beyond the 50 recent

@@ -288,7 +288,7 @@ class WakeupService:
         public_state = self._public_state(state, local, config["timezone"])
         logs = await self.repo.list_wakeup_logs(LOG_RETENTION)
         return {
-            "configured": self.settings.wakeup_configured,
+            "configured": True,
             "config": config,
             "state": public_state,
             "recent_logs": logs,
@@ -445,8 +445,6 @@ class WakeupService:
 
         if not config["enabled"]:
             return await skip("skipped_disabled", "随机唤醒已关闭")
-        if not dry_run and not self.settings.wakeup_configured:
-            return await skip("skipped_unconfigured", "服务端未配置独立的 Hermes 唤醒入口")
         if self._has_active_turn():
             return await skip("skipped_active_chat", "当前有活跃生成回合")
         if await self._recent_chat(now, config["recent_chat_grace_minutes"]):

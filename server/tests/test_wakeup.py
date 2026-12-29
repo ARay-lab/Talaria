@@ -112,6 +112,7 @@ async def test_wakeup_defaults_get_requires_auth_and_returns_default_config(
     response = await client.get("/api/v1/settings/wakeup", headers=auth_headers)
     assert response.status_code == 200
     data = response.json()
+    assert data["configured"] is True
     assert data["config"] == DEFAULT_CONFIG
     assert data["recent_logs"] == []
     assert data["state"]["am_wakeups"] == 0
@@ -495,8 +496,8 @@ async def test_hermes_wakeup_turn_payload_and_headers(settings):
         session_key="talaria-test:wakeup",
     )
     assert result == "done"
-    assert captured["host"] == "wakeup.test"
-    assert captured["headers"]["authorization"] == "Bearer wakeup-key"
+    assert captured["host"] == "hermes.test"
+    assert captured["headers"]["authorization"] == "Bearer hermes-key"
     assert captured["path"] == "/v1/responses"
     assert captured["json"]["input"] == "prompt text"
     assert captured["json"]["store"] is False
@@ -788,9 +789,6 @@ async def test_scheduler_task_starts_only_when_enabled(settings):
         hermes_api_key=settings.hermes_api_key,
         hermes_session_key=settings.hermes_session_key,
         wakeup_scheduler_enabled=True,
-        wakeup_hermes_url=settings.wakeup_hermes_url,
-        wakeup_hermes_key=settings.wakeup_hermes_key,
-        wakeup_mcp_token=settings.wakeup_mcp_token,
     )
     enabled = create_app(enabled_settings)
     async with enabled.router.lifespan_context(enabled):
@@ -906,7 +904,7 @@ async def test_registered_wakeup_tool_and_failed_insert_rollback(app):
         # The failed insert must return the only slot to this wakeup.
         with pytest.raises(sqlite3.IntegrityError):
             await services.wakeup.add_message(conversation, -1, "invalid segment", None)
-        result = await app.state.wakeup_mcp.call_tool(
+        result = await app.state.mcp.call_tool(
             "talaria_send_wakeup_message", {"text": "registered tool", "wakeup_id": conversation}
         )
         assert not result.is_error
@@ -922,7 +920,7 @@ async def test_wakeup_tool_requires_current_id_and_ordinary_reminders_are_indepe
     services = app.state.services
     fake = _setup(services, datetime(2026, 12, 29, 10, tzinfo=SHANGHAI))
     await _configure(services)
-    mcp = app.state.wakeup_mcp
+    mcp = app.state.mcp
     name = "talaria_send_wakeup_message"
     ids = []
 
@@ -934,9 +932,7 @@ async def test_wakeup_tool_requires_current_id_and_ordinary_reminders_are_indepe
                 await mcp.call_tool(name, {"text": "missing", **args})
         with pytest.raises(ToolError):
             await mcp.call_tool("talaria_send_message", {"text": "legacy", "wakeup_id": conversation})
-        with pytest.raises(ToolError):
-            await mcp.call_tool("talaria_send_message", {"text": "legacy without id"})
-        result = await app.state.mcp.call_tool("talaria_send_message", {"text": "ordinary"})
+        result = await mcp.call_tool("talaria_send_message", {"text": "ordinary"})
         assert not result.is_error
 
     fake.wakeup_turn = turn
@@ -1038,51 +1034,176 @@ async def test_busy_manual_wakeup_rejected_and_lost_response_replayed(app, clien
     assert retry.json()["state"]["daily_sent"] == 1
 
 
-async def test_wakeup_and_ordinary_mcp_are_separate_http_capabilities(client, settings):
+async def test_main_mcp_exposes_wakeup_tool_and_removes_wakeup_endpoint(app, client, settings):
     async def rpc(path, token, method="tools/list", params=None):
         return await client.post(
             path,
-            headers={"Authorization": f"Bearer {token}", "Accept": "application/json, text/event-stream",
-                     "Host": "127.0.0.1:8765"},
+            headers={
+                "Authorization": f"Bearer {token}",
+                "Accept": "application/json, text/event-stream",
+                "Host": "127.0.0.1:8765",
+            },
             json={"jsonrpc": "2.0", "id": 1, "method": method, "params": params or {}},
         )
 
-    main, wake = settings.talaria_token, settings.wakeup_mcp_token
-    assert (await rpc("/mcp", wake)).status_code == 401
-    assert (await rpc("/mcp/wakeup", main)).status_code == 401
-    ordinary = await rpc("/mcp", main)
-    isolated = await rpc("/mcp/wakeup", wake)
-    assert ordinary.status_code == 200, ordinary.text
-    assert isolated.status_code == 200, isolated.text
-    assert {t["name"] for t in isolated.json()["result"]["tools"]} == {"talaria_send_wakeup_message"}
-    assert "talaria_send_wakeup_message" not in {t["name"] for t in ordinary.json()["result"]["tools"]}
-    legacy = await rpc("/mcp/wakeup", wake, "tools/call", {
-        "name": "talaria_send_message", "arguments": {"text": "legacy"}
-    })
-    assert "error" in legacy.json() or legacy.json()["result"]["isError"]
+    assert (await rpc("/mcp", "wrong-token")).status_code == 401
+    assert (await rpc("/mcp/wakeup", settings.talaria_token)).status_code == 404
+
+    listed = await rpc("/mcp", settings.talaria_token)
+    assert listed.status_code == 200, listed.text
+    tool_names = {t["name"] for t in listed.json()["result"]["tools"]}
+    assert {
+        "talaria_send_message",
+        "talaria_send_wakeup_message",
+        "talaria_publish_feed",
+        "talaria_list_feed_feedback",
+    } <= tool_names
+
+    # Outside an active wakeup window, talaria_send_wakeup_message rejects invalid wakeup_id.
+    rejected = await rpc(
+        "/mcp",
+        settings.talaria_token,
+        "tools/call",
+        {
+            "name": "talaria_send_wakeup_message",
+            "arguments": {"text": "invalid", "wakeup_id": "not-active"},
+        },
+    )
+    assert rejected.status_code == 200
+    body = rejected.json()
+    assert "error" in body or body["result"]["isError"]
 
 
-@pytest.mark.parametrize("missing", ["url", "token", "key"])
-async def test_no_fallback_to_ordinary_hermes(settings, missing):
+async def test_wakeup_works_out_of_the_box_via_main_hermes_and_main_mcp(tmp_path: Path, monkeypatch):
+    from httpx import ASGITransport
     from talaria_server.main import create_app
 
-    if missing == "url":
-        settings.wakeup_hermes_url = settings.hermes_base_url + "/"
-    elif missing == "token":
-        settings.wakeup_mcp_token = settings.talaria_token
-    else:
-        settings.wakeup_hermes_key = None
-    settings.wakeup_scheduler_enabled = True
-    app = create_app(settings)
+    for var in (
+        "TALARIA_WAKEUP_HERMES_URL",
+        "TALARIA_WAKEUP_HERMES_KEY",
+        "TALARIA_WAKEUP_MCP_TOKEN",
+        "TALARIA_WAKEUP_SCHEDULER_ENABLED",
+    ):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("TALARIA_TOKEN", "main-token")
+    monkeypatch.setenv("TALARIA_DB_PATH", str(tmp_path / "talaria.db"))
+    monkeypatch.setenv("TALARIA_ATTACHMENTS_DIR", str(tmp_path / "attachments"))
+    monkeypatch.setenv("HERMES_BASE_URL", "http://hermes.main.test")
+    monkeypatch.setenv("HERMES_API_KEY", "main-hermes-key")
+    monkeypatch.setenv("HERMES_SESSION_KEY", "talaria-main")
+
+    env_settings = Settings.from_env()
+    assert env_settings.wakeup_scheduler_enabled is True
+    app = create_app(env_settings)
+
+    captured_requests: list[dict] = []
+    send_via_mcp = False
+    http_client: httpx.AsyncClient | None = None
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        body_json = json.loads(request.content)
+        captured_requests.append(
+            {
+                "host": request.url.host,
+                "path": request.url.path,
+                "auth": request.headers.get("authorization"),
+                "session_key": request.headers.get("x-hermes-session-key"),
+                "store": body_json.get("store"),
+                "conversation": body_json.get("conversation"),
+            }
+        )
+        if send_via_mcp:
+            assert http_client is not None
+            conversation = body_json["conversation"]
+            mcp_resp = await http_client.post(
+                "/mcp",
+                headers={
+                    "Authorization": "Bearer main-token",
+                    "Accept": "application/json, text/event-stream",
+                    "Host": "127.0.0.1:8765",
+                },
+                json={
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "talaria_send_wakeup_message",
+                        "arguments": {
+                            "text": f"hello from {conversation}",
+                            "wakeup_id": conversation,
+                        },
+                    },
+                },
+            )
+            assert mcp_resp.status_code == 200
+            assert not mcp_resp.json()["result"].get("isError")
+        sse = (
+            'data: {"type":"response.completed","response":{"id":"r_main",'
+            '"status":"completed","output":[{"type":"message","content":'
+            '[{"type":"output_text","text":"ok"}]}]}}\n\n'
+        )
+        return httpx.Response(
+            200, headers={"content-type": "text/event-stream"}, content=sse.encode()
+        )
+
     async with app.router.lifespan_context(app):
         services = app.state.services
-        fake = _setup(services, datetime(2026, 12, 29, 10, tzinfo=SHANGHAI))
-        assert not (await services.wakeup.get_payload())["configured"]
-        assert services.wakeup._scheduler_task is None
-        log = await services.wakeup.check_and_wake(force=True)
-        assert log["outcome"] == "skipped_unconfigured"
-        assert not fake.calls
-        assert (await services.repo.get_wakeup_state())["am_wakeups"] == 0
+        assert services.wakeup._scheduler_task is not None
+        assert not services.wakeup._scheduler_task.done()
+
+        # Replace main HermesClient with one using MockTransport on the same Settings.
+        await services.hermes.close()
+        services.hermes = HermesClient(env_settings, transport=httpx.MockTransport(handler))
+        now = datetime(2026, 12, 29, 10, tzinfo=SHANGHAI)
+        services.wakeup.clock = lambda: now
+        services.wakeup.rng = lambda: 0.0
+        await _configure(services, max_messages_per_day=3, max_wakeups_per_half_day=3)
+
+        headers = {"Authorization": "Bearer main-token"}
+        async with httpx.AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://test"
+        ) as c:
+            http_client = c
+            payload = (await c.get("/api/v1/settings/wakeup", headers=headers)).json()
+            assert payload["configured"] is True
+
+            # 1. Preflight (dry run)
+            dry = (
+                await c.post(
+                    "/api/v1/settings/wakeup/trigger",
+                    headers=headers,
+                    json={"dry_run": True},
+                )
+            ).json()
+            assert dry["log"]["outcome"] == "dry_run_ready"
+            assert not captured_requests
+
+            # 2. Automatic wakeup via main Hermes + main /mcp
+            send_via_mcp = True
+            auto_log = await services.wakeup.check_and_wake(source="scheduler")
+            assert auto_log["outcome"] == "woken_sent"
+            assert auto_log["sent_message_id"] is not None
+
+            # 3. Forced wakeup via API + main Hermes + main /mcp
+            forced = (
+                await c.post(
+                    "/api/v1/settings/wakeup/trigger",
+                    headers=headers,
+                    json={"force": True},
+                )
+            ).json()
+            assert forced["log"]["outcome"] == "woken_sent"
+            assert forced["log"]["sent_message_id"] is not None
+            assert forced["state"]["daily_sent"] == 2
+
+    assert len(captured_requests) == 2
+    for req in captured_requests:
+        assert req["host"] == "hermes.main.test"
+        assert req["path"] == "/v1/responses"
+        assert req["auth"] == "Bearer main-hermes-key"
+        assert req["session_key"] == "talaria-main:wakeup"
+        assert req["store"] is False
+        assert req["conversation"].startswith("talaria-wakeup-2026-12-29-")
 
 
 async def test_manual_send_then_cancel_and_retry_after_restart(settings):
