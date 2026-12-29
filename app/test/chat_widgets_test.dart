@@ -1,7 +1,25 @@
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:talaria/core/models.dart';
+import 'package:talaria/core/theme.dart';
+import 'package:talaria/features/chat/interaction_receipt.dart';
+import 'package:talaria/features/chat/message_bubble.dart';
 import 'package:talaria/features/chat/tool_capsule.dart';
+
+Widget _bubbleHarness(Message message, {ThemeData? theme}) {
+  return ProviderScope(
+    child: MaterialApp(
+      theme: theme ?? TalariaTheme.light(),
+      home: Scaffold(
+        body: SingleChildScrollView(
+          padding: const EdgeInsets.all(16),
+          child: MessageBubble(message: message),
+        ),
+      ),
+    ),
+  );
+}
 
 void main() {
   testWidgets('ToolCapsule expands on tap and auto-collapses when tool completes', (tester) async {
@@ -64,5 +82,195 @@ void main() {
     await tester.tap(find.textContaining('web_search'));
     await tester.pump();
     expect(find.textContaining('timeout'), findsOneWidget);
+  });
+
+  testWidgets('MessageBubble renders structured ActionButtons interaction receipt with collapsed raw JSON', (
+    tester,
+  ) async {
+    final msg = Message.fromJson({
+      'id': 11,
+      'segment_id': 1,
+      'role': 'user',
+      'source_type': 'interaction',
+      'content_md': '重启服务',
+      'interaction': {
+        'card_id': 'message-10',
+        'message_id': 10,
+        'action_id': 'restart',
+        'action_label': '重启服务',
+        'card_title': '确认重启？',
+        'context_summary': '确认重启？',
+        'summary': '重启服务',
+        'choices': [],
+        'fields': [],
+        'payload': {
+          'card_id': 'message-10',
+          'action_id': 'restart',
+          'action_label': '重启服务',
+        },
+      },
+      'created_at': '2026-12-29T10:00:00.000Z',
+    });
+
+    await tester.pumpWidget(_bubbleHarness(msg));
+    expect(find.byType(InteractionReceiptCard), findsOneWidget);
+    expect(find.text('卡片回复 · 确认重启？'), findsOneWidget);
+    expect(find.text('重启服务'), findsOneWidget);
+    // Raw JSON must be collapsed by default.
+    expect(find.byKey(const Key('interaction-raw-json')), findsNothing);
+    expect(find.textContaining('"card_id"'), findsNothing);
+
+    // Expanding shows raw JSON, collapsing hides it again.
+    await tester.tap(find.byKey(const Key('interaction-raw-toggle')));
+    await tester.pump();
+    expect(find.byKey(const Key('interaction-raw-json')), findsOneWidget);
+    expect(find.textContaining('"action_id": "restart"'), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('interaction-raw-toggle')));
+    await tester.pump();
+    expect(find.byKey(const Key('interaction-raw-json')), findsNothing);
+  });
+
+  testWidgets('MessageBubble renders combined multi-choice + action button receipt cleanly', (
+    tester,
+  ) async {
+    final msg = Message.fromJson({
+      'id': 12,
+      'segment_id': 1,
+      'role': 'user',
+      'source_type': 'interaction',
+      'content_md': '清理范围：访问日志、调试日志\n操作：确认删除',
+      'interaction': {
+        'card_id': 'message-10',
+        'message_id': 10,
+        'action_id': 'del_c',
+        'action_label': '确认删除',
+        'card_title': '清理日志',
+        'context_summary': '清理日志',
+        'summary': '清理范围：访问日志、调试日志\n操作：确认删除',
+        'choices': [
+          {
+            'id': 'scope',
+            'title': '清理范围',
+            'multi': true,
+            'values': ['m1', 'm3'],
+            'labels': ['访问日志', '调试日志'],
+          },
+        ],
+        'fields': [],
+        'payload': {
+          'choices': {'scope': ['m1', 'm3']},
+          'action_id': 'del_c',
+        },
+      },
+    });
+
+    await tester.pumpWidget(_bubbleHarness(msg, theme: TalariaTheme.dark()));
+    expect(find.text('卡片回复 · 清理日志'), findsOneWidget);
+    expect(find.text('清理范围'), findsOneWidget);
+    expect(find.text('访问日志'), findsOneWidget);
+    expect(find.text('调试日志'), findsOneWidget);
+    expect(find.text('确认删除'), findsOneWidget);
+    expect(find.textContaining('"del_c"'), findsNothing);
+    expect(find.byKey(const Key('interaction-raw-json')), findsNothing);
+  });
+
+  testWidgets('MessageBubble renders QuickForm interaction receipt with field labels', (
+    tester,
+  ) async {
+    final msg = Message.fromJson({
+      'id': 13,
+      'segment_id': 1,
+      'role': 'user',
+      'source_type': 'interaction',
+      'content_md': '服务名：Jellyfin\n备注：重启一下',
+      'interaction': {
+        'card_id': 'feed-5',
+        'feed_item_id': 5,
+        'action_id': 'submit',
+        'action_label': '发送',
+        'card_title': '服务反馈',
+        'context_summary': '服务反馈',
+        'summary': '服务名：Jellyfin\n备注：重启一下',
+        'choices': [],
+        'fields': [
+          {'name': 'service', 'label': '服务名', 'value': 'Jellyfin'},
+          {'name': 'note', 'label': '备注', 'value': '重启一下'},
+        ],
+        'payload': {
+          'values': {'service': 'Jellyfin', 'note': '重启一下'},
+        },
+      },
+    });
+
+    await tester.pumpWidget(_bubbleHarness(msg));
+    expect(find.text('卡片回复 · 服务反馈'), findsOneWidget);
+    expect(find.text('服务名：'), findsOneWidget);
+    expect(find.text('Jellyfin'), findsOneWidget);
+    expect(find.text('备注：'), findsOneWidget);
+    expect(find.text('重启一下'), findsOneWidget);
+    expect(find.byKey(const Key('interaction-raw-json')), findsNothing);
+  });
+
+  testWidgets('MessageBubble gracefully renders legacy raw-JSON interaction messages without flat JSON', (
+    tester,
+  ) async {
+    const legacyMsg = Message(
+      id: 14,
+      segmentId: 1,
+      role: 'user',
+      sourceType: 'interaction',
+      contentMd:
+          '卡片回复 · 请选择要清理的条目\n\n{"card_id": "message-4", "message_id": 4, "feed_item_id": null, "action_id": "del_c", "payload": {"choices": {"items": ["m1", "m3"]}}}',
+    );
+
+    final parsed = InteractionReceiptData.fromMessage(legacyMsg);
+    expect(parsed.contextSummary, '请选择要清理的条目');
+    expect(parsed.copyText, 'm1、m3\n操作：del_c');
+    expect(parsed.copyText.contains('{'), isFalse);
+
+    await tester.pumpWidget(_bubbleHarness(legacyMsg));
+    expect(find.byType(InteractionReceiptCard), findsOneWidget);
+    expect(find.text('卡片回复 · 请选择要清理的条目'), findsOneWidget);
+    expect(find.text('m1'), findsOneWidget);
+    expect(find.text('m3'), findsOneWidget);
+    expect(find.text('del_c'), findsOneWidget);
+    // Raw JSON is hidden behind collapsible toggle, never shown flat.
+    expect(find.byKey(const Key('interaction-raw-json')), findsNothing);
+    expect(find.textContaining('"card_id"'), findsNothing);
+
+    await tester.tap(find.byKey(const Key('interaction-raw-toggle')));
+    await tester.pump();
+    expect(find.byKey(const Key('interaction-raw-json')), findsOneWidget);
+    expect(find.textContaining('"card_id": "message-4"'), findsOneWidget);
+  });
+
+  testWidgets('MessageBubble handles empty-context legacy interaction on narrow viewport', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(320, 640);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    const emptyCtxLegacy = Message(
+      id: 15,
+      segmentId: 1,
+      role: 'user',
+      sourceType: 'interaction',
+      contentMd:
+          '卡片回复 · \n\n{"card_id": "message-8", "message_id": 8, "action_id": "confirm_restart", "payload": {"values": {"extremely_long_field_label_name": "重启 Jellyfin 容器并清理转码缓存"}}}',
+    );
+
+    final parsed = InteractionReceiptData.fromMessage(emptyCtxLegacy);
+    expect(parsed.contextSummary, isNull);
+    expect(parsed.fields.single.value, '重启 Jellyfin 容器并清理转码缓存');
+    expect(parsed.copyText.contains('{'), isFalse);
+
+    await tester.pumpWidget(_bubbleHarness(emptyCtxLegacy));
+    expect(find.text('卡片回复'), findsOneWidget);
+    expect(find.text('重启 Jellyfin 容器并清理转码缓存'), findsOneWidget);
+    expect(find.byKey(const Key('interaction-raw-json')), findsNothing);
+    expect(tester.takeException(), isNull);
   });
 }

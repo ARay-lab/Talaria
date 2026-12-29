@@ -162,6 +162,23 @@ class Repository:
         data["attachments"] = [
             public_attachment(a) for a in _loads(data.pop("attachments_json", "[]"), [])
         ]
+        interaction = _loads(data.pop("interaction_json", None), None)
+        legacy_id = data.pop("_legacy_interaction_id", None)
+        legacy_card_id = data.pop("_legacy_card_id", None)
+        legacy_message_id = data.pop("_legacy_message_id", None)
+        legacy_feed_item_id = data.pop("_legacy_feed_item_id", None)
+        legacy_action_id = data.pop("_legacy_action_id", None)
+        legacy_payload_json = data.pop("_legacy_payload_json", None)
+        if interaction is None and legacy_card_id is not None:
+            interaction = {
+                "id": legacy_id,
+                "card_id": legacy_card_id,
+                "message_id": legacy_message_id,
+                "feed_item_id": legacy_feed_item_id,
+                "action_id": legacy_action_id,
+                "payload": _loads(legacy_payload_json, {}),
+            }
+        data["interaction"] = interaction
         return data
 
     async def add_message(
@@ -174,14 +191,15 @@ class Repository:
         tool_trace: list[dict[str, Any]] | None = None,
         quote_ref: dict[str, Any] | None = None,
         attachments: list[dict[str, Any]] | None = None,
+        interaction: dict[str, Any] | None = None,
         source_type: str = "user",
     ) -> dict[str, Any]:
         now = utc_now()
         async with self.db.transaction() as conn:
             cur = await conn.execute(
                 "INSERT INTO messages(segment_id, role, content_md, openui_dsl, tool_trace_json, "
-                "quote_ref_json, attachments_json, source_type, created_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "quote_ref_json, attachments_json, interaction_json, source_type, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     segment_id,
                     role,
@@ -190,6 +208,7 @@ class Repository:
                     _json(tool_trace, []),
                     _json(quote_ref, None) if quote_ref is not None else None,
                     _json([public_attachment(a) for a in attachments or []], []),
+                    _json(interaction, None) if interaction is not None else None,
                     source_type,
                     now,
                 ),
@@ -201,10 +220,15 @@ class Repository:
 
     async def get_message(self, message_id: int) -> dict[str, Any] | None:
         row = await self.db.fetchone(
-            "SELECT m.*, s.external_id AS segment_external_id, t.turn_id AS reply_to_turn_id "
+            "SELECT m.*, s.external_id AS segment_external_id, t.turn_id AS reply_to_turn_id, "
+            "i.id AS _legacy_interaction_id, i.card_id AS _legacy_card_id, "
+            "i.message_id AS _legacy_message_id, i.feed_item_id AS _legacy_feed_item_id, "
+            "i.action_id AS _legacy_action_id, i.payload_json AS _legacy_payload_json "
             "FROM messages m "
             "JOIN context_segments s ON s.id = m.segment_id "
             "LEFT JOIN turns t ON t.result_id = m.id "
+            "LEFT JOIN turns ti ON ti.turn_id = m.id "
+            "LEFT JOIN interactions i ON i.id = ti.interaction_id "
             "WHERE m.id = ?",
             (message_id,),
         )
@@ -214,10 +238,15 @@ class Repository:
         limit = max(1, min(limit, 1000))
         if after_id is not None:
             rows = await self.db.fetchall(
-                "SELECT m.*, s.external_id AS segment_external_id, t.turn_id AS reply_to_turn_id "
+                "SELECT m.*, s.external_id AS segment_external_id, t.turn_id AS reply_to_turn_id, "
+                "i.id AS _legacy_interaction_id, i.card_id AS _legacy_card_id, "
+                "i.message_id AS _legacy_message_id, i.feed_item_id AS _legacy_feed_item_id, "
+                "i.action_id AS _legacy_action_id, i.payload_json AS _legacy_payload_json "
                 "FROM messages m "
                 "JOIN context_segments s ON s.id = m.segment_id "
                 "LEFT JOIN turns t ON t.result_id = m.id "
+                "LEFT JOIN turns ti ON ti.turn_id = m.id "
+                "LEFT JOIN interactions i ON i.id = ti.interaction_id "
                 "WHERE m.id > ? "
                 "ORDER BY COALESCE(t.turn_id, m.id) ASC, "
                 "CASE WHEN t.turn_id IS NULL THEN 0 ELSE 1 END ASC, m.id ASC LIMIT ?",
@@ -226,10 +255,15 @@ class Repository:
         else:
             rows = await self.db.fetchall(
                 "SELECT * FROM ("
-                "SELECT m.*, s.external_id AS segment_external_id, t.turn_id AS reply_to_turn_id "
+                "SELECT m.*, s.external_id AS segment_external_id, t.turn_id AS reply_to_turn_id, "
+                "i.id AS _legacy_interaction_id, i.card_id AS _legacy_card_id, "
+                "i.message_id AS _legacy_message_id, i.feed_item_id AS _legacy_feed_item_id, "
+                "i.action_id AS _legacy_action_id, i.payload_json AS _legacy_payload_json "
                 "FROM messages m "
                 "JOIN context_segments s ON s.id = m.segment_id "
                 "LEFT JOIN turns t ON t.result_id = m.id "
+                "LEFT JOIN turns ti ON ti.turn_id = m.id "
+                "LEFT JOIN interactions i ON i.id = ti.interaction_id "
                 "ORDER BY m.id DESC LIMIT ?"
                 ") ORDER BY COALESCE(reply_to_turn_id, id) ASC, "
                 "CASE WHEN reply_to_turn_id IS NULL THEN 0 ELSE 1 END ASC, id ASC",

@@ -122,6 +122,8 @@ class ChatService:
         source_type="user",
         client_request_id=None,
         interaction=None,
+        interaction_meta=None,
+        hermes_text=None,
         interrupt_turn_id=None,
     ):
         key = client_request_id or uuid.uuid4().hex
@@ -150,15 +152,19 @@ class ChatService:
             async with self.repo.db.transaction() as conn:
                 segment = await self.repo.get_or_create_active_segment()
                 action = None
+                msg_interaction = dict(interaction_meta) if isinstance(interaction_meta, dict) else None
                 if interaction:
                     action = await self.repo.create_interaction(**interaction)
                     events.append(await self.repo.append_event("interaction.created", action))
+                    if msg_interaction is not None:
+                        msg_interaction["id"] = action["id"]
                 msg = await self.repo.add_message(
                     segment["id"],
                     "user",
                     text,
                     quote_ref=quote_ref,
                     attachments=attachments,
+                    interaction=msg_interaction,
                     source_type=source_type,
                 )
                 turn = Turn(msg["id"], segment["id"])
@@ -181,7 +187,9 @@ class ChatService:
                 )
             self._active[turn.id] = turn
             turn.push("message.user", message=msg, request_id=key)
-            turn.task = asyncio.create_task(self._run(turn, msg, segment, attachments or []))
+            turn.task = asyncio.create_task(
+                self._run(turn, msg, segment, attachments or [], hermes_text=hermes_text)
+            )
             for event in events:
                 await self.services.bus.publish(event)
             return dict(
@@ -211,7 +219,7 @@ class ChatService:
                     response_id=data["response_id"],
                 )
 
-    async def _consume(self, turn, msg, segment, attachments):
+    async def _consume(self, turn, msg, segment, attachments, *, hermes_text=None):
         tool_trace = turn.tools
         running_by_call = {}
         proactive_messages = await self.repo.list_unconsumed_proactive_messages(
@@ -229,8 +237,9 @@ class ChatService:
             sent_proactive = proactive_messages
             included_proactive_ids = [int(m["id"]) for m in sent_proactive]
         turn.proactive_ids = included_proactive_ids
+        input_text = hermes_text if hermes_text is not None else msg["content_md"]
         async for event in self.services.hermes.stream_turn(
-            msg["content_md"],
+            input_text,
             segment_external_id=segment["external_id"],
             session_key=await self.session_key(segment),
             message_id=str(turn.id),
@@ -323,15 +332,17 @@ class ChatService:
             result = await self._recover(turn, "服务重启，未确认完成。请核对后重试")
             await self._finish(turn, row["segment_id"], *result)
 
-    async def _consume_or_recover(self, turn, msg, segment, attachments):
+    async def _consume_or_recover(self, turn, msg, segment, attachments, *, hermes_text=None):
         # Keep the status lookup inside the same cancellable upstream task.
         try:
-            return await self._consume(turn, msg, segment, attachments)
+            return await self._consume(
+                turn, msg, segment, attachments, hermes_text=hermes_text
+            )
         except httpx.HTTPError as exc:
             reason = "上游读取超时" if isinstance(exc, httpx.ReadTimeout) else "Hermes 连接异常"
             return await self._recover(turn, reason)
 
-    async def _run(self, turn, msg, segment, attachments):
+    async def _run(self, turn, msg, segment, attachments, *, hermes_text=None):
         start = time.monotonic()
         try:
             async with self.execution:
@@ -347,7 +358,9 @@ class ChatService:
                     await self.services.emit("chat.started", {"turn_id": turn.id})
                     if not turn.stop.is_set():
                         turn.upstream = asyncio.create_task(
-                            self._consume_or_recover(turn, msg, segment, attachments)
+                            self._consume_or_recover(
+                                turn, msg, segment, attachments, hermes_text=hermes_text
+                            )
                         )
                         try:
                             outcome = await turn.upstream

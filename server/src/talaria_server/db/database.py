@@ -122,6 +122,8 @@ class Database:
         msg_cols = await self._table_columns(conn, "messages")
         if "context_consumed_at" not in msg_cols:
             await conn.execute("ALTER TABLE messages ADD COLUMN context_consumed_at TEXT")
+        if "interaction_json" not in msg_cols:
+            await conn.execute("ALTER TABLE messages ADD COLUMN interaction_json TEXT")
 
         feed_cols = await self._table_columns(conn, "feed_items")
         if "topic" not in feed_cols:

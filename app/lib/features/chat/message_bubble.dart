@@ -15,6 +15,7 @@ import '../../core/providers.dart';
 import '../../core/theme.dart';
 import '../../openui/parser.dart';
 import '../../openui/renderer.dart';
+import 'interaction_receipt.dart';
 import 'markdown_view.dart';
 import 'tool_capsule.dart';
 
@@ -40,8 +41,15 @@ class MessageBubble extends ConsumerWidget {
     return ref.read(profileProvider).value?.assistantName ?? 'Hermes';
   }
 
+  String _messagePlainText() {
+    if (message.isInteraction) {
+      return InteractionReceiptData.fromMessage(message).copyText.trim();
+    }
+    return message.contentMd.trim();
+  }
+
   Future<void> _copyMessage(BuildContext context) async {
-    final text = message.contentMd.trim();
+    final text = _messagePlainText();
     if (text.isEmpty) return;
     await Clipboard.setData(ClipboardData(text: text));
     if (context.mounted) {
@@ -52,7 +60,7 @@ class MessageBubble extends ConsumerWidget {
   }
 
   void _quoteMessage(WidgetRef ref) {
-    final text = message.contentMd.trim();
+    final text = _messagePlainText();
     if (text.isEmpty) return;
     final assistantName = _assistantName(ref);
     ref.read(pendingQuoteProvider.notifier).set(
@@ -600,7 +608,11 @@ class _UserBubble extends StatelessWidget {
     final quote = message.quoteRef;
     final imageAttachments = message.attachments.where((a) => a.isImage).toList();
     final fileAttachments = message.attachments.where((a) => !a.isImage).toList();
-    final hasText = message.contentMd.trim().isNotEmpty;
+    final isInteraction = message.isInteraction;
+    final receipt = isInteraction ? InteractionReceiptData.fromMessage(message) : null;
+    final hasText = isInteraction
+        ? (receipt!.copyText.isNotEmpty || receipt.hasStructuredDetails || receipt.displayAction != null)
+        : message.contentMd.trim().isNotEmpty;
     final radius = grouped
         ? const BorderRadius.only(
             topLeft: Radius.circular(22),
@@ -628,49 +640,56 @@ class _UserBubble extends StatelessWidget {
           children: [
             if (quote != null)
               SelectionContainer.disabled(child: _QuoteBlock(quote: quote, alignEnd: true)),
-            AnimatedContainer(
-              duration: const Duration(milliseconds: 240),
-              constraints: BoxConstraints(maxWidth: MediaQuery.sizeOf(context).width * 0.82),
-              padding: const EdgeInsets.fromLTRB(16, 11, 16, 11),
-              decoration: BoxDecoration(
-                color: p.userBubble,
+            if (isInteraction)
+              InteractionReceiptCard(
+                receipt: receipt!,
                 borderRadius: radius,
-                border: highlighted
-                    ? Border.all(color: p.accent, width: 1.6)
-                    : null,
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  if (imageAttachments.isNotEmpty)
-                    SelectionContainer.disabled(
-                      child: AttachmentList(
-                        attachments: imageAttachments,
-                        onUserBubble: true,
-                        aboveText: true,
-                        hasFollowingText: hasText,
+                highlighted: highlighted,
+              )
+            else
+              AnimatedContainer(
+                duration: const Duration(milliseconds: 240),
+                constraints: BoxConstraints(maxWidth: MediaQuery.sizeOf(context).width * 0.82),
+                padding: const EdgeInsets.fromLTRB(16, 11, 16, 11),
+                decoration: BoxDecoration(
+                  color: p.userBubble,
+                  borderRadius: radius,
+                  border: highlighted
+                      ? Border.all(color: p.accent, width: 1.6)
+                      : null,
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (imageAttachments.isNotEmpty)
+                      SelectionContainer.disabled(
+                        child: AttachmentList(
+                          attachments: imageAttachments,
+                          onUserBubble: true,
+                          aboveText: true,
+                          hasFollowingText: hasText,
+                        ),
                       ),
-                    ),
-                  if (hasText)
-                    MarkdownView(
-                      message.contentMd,
-                      compact: true,
-                      selectable: true,
-                      onUserBubble: true,
-                      baseStyle: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                            color: p.userBubbleText,
-                            fontWeight: FontWeight.w500,
-                            height: 1.46,
-                          ),
-                    ),
-                  if (fileAttachments.isNotEmpty)
-                    SelectionContainer.disabled(
-                      child: AttachmentList(attachments: fileAttachments, onUserBubble: true),
-                    ),
-                ],
+                    if (hasText)
+                      MarkdownView(
+                        message.contentMd,
+                        compact: true,
+                        selectable: true,
+                        onUserBubble: true,
+                        baseStyle: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                              color: p.userBubbleText,
+                              fontWeight: FontWeight.w500,
+                              height: 1.46,
+                            ),
+                      ),
+                    if (fileAttachments.isNotEmpty)
+                      SelectionContainer.disabled(
+                        child: AttachmentList(attachments: fileAttachments, onUserBubble: true),
+                      ),
+                  ],
+                ),
               ),
-            ),
             if (hasText || timeLabel.isNotEmpty)
               SelectionContainer.disabled(
                 child: Padding(

@@ -56,9 +56,11 @@ class AppDatabase extends _$AppDatabase {
   Future<void> cacheMessages(List<Message> messages, {String? serverKey}) async {
     final db = this;
     await db.transaction(() async {
+      var switchedServer = false;
       if (serverKey != null && serverKey.isNotEmpty) {
         final previousServer = await getMeta('cached_messages_server');
         if (previousServer != serverKey) {
+          switchedServer = true;
           await delete(db.cachedMessages).go();
         }
         await setMeta('cached_messages_server', serverKey);
@@ -92,6 +94,26 @@ class AppDatabase extends _$AppDatabase {
               .toList(),
         );
       });
+      final existingRaw = switchedServer ? null : await getMeta('message_interactions');
+      final existingDecoded = _decodeJson(existingRaw ?? '{}', const {});
+      final interactionMap = existingDecoded is Map
+          ? Map<String, dynamic>.from(existingDecoded)
+          : <String, dynamic>{};
+      var interactionChanged = switchedServer;
+      for (final m in messages) {
+        if (m.id <= 0) continue;
+        final key = m.id.toString();
+        if (m.interaction != null) {
+          interactionMap[key] = m.interaction;
+          interactionChanged = true;
+        } else if (interactionMap.containsKey(key)) {
+          interactionMap.remove(key);
+          interactionChanged = true;
+        }
+      }
+      if (interactionChanged) {
+        await setMeta('message_interactions', _jsonEncode(interactionMap));
+      }
     });
   }
 
@@ -103,6 +125,18 @@ class AppDatabase extends _$AppDatabase {
       if (currentServer != serverKey) return;
     }
     await (delete(cachedMessages)..where((t) => t.id.isIn(list))).go();
+    final raw = await getMeta('message_interactions');
+    final decoded = _decodeJson(raw ?? '{}', const {});
+    if (decoded is Map && decoded.isNotEmpty) {
+      final next = Map<String, dynamic>.from(decoded);
+      var removed = false;
+      for (final id in list) {
+        if (next.remove(id.toString()) != null) removed = true;
+      }
+      if (removed) {
+        await setMeta('message_interactions', _jsonEncode(next));
+      }
+    }
   }
 
   String _cancelledKey(String serverKey) => 'cancelled_queued_turns::$serverKey';
@@ -127,6 +161,8 @@ class AppDatabase extends _$AppDatabase {
     }
     final query = select(cachedMessages)..orderBy([(t) => OrderingTerm.desc(t.id)])..limit(limit);
     final rows = await query.get();
+    final interactionsDecoded = _decodeJson(await getMeta('message_interactions') ?? '{}', const {});
+    final interactionsMap = interactionsDecoded is Map ? interactionsDecoded : const <String, dynamic>{};
     final reversed = rows.reversed.toList();
     return reversed.map((r) {
       Message base = Message.fromJson({
@@ -138,6 +174,7 @@ class AppDatabase extends _$AppDatabase {
         'tool_trace': _decodeJson(r.toolTraceJson, const []),
         'quote_ref': r.quoteRefJson == null ? null : _decodeJson(r.quoteRefJson!, null),
         'attachments': _decodeJson(r.attachmentsJson, const []),
+        'interaction': interactionsMap[r.id.toString()],
         'source_type': r.sourceType,
         'created_at': r.createdAt,
       });

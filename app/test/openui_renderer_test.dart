@@ -35,13 +35,15 @@ root = Card([Title("HomeLab"), Metric("CPU", "38%", "正常"), LinkCard("监控�
 
   testWidgets('action buttons report action and show selected state', (tester) async {
     const dsl = 'root = Card([Title("确认重启？"), ActionButtons([Action("restart", "重启服务", style: "primary"), Action("ignore", "忽略")])])';
-    final calls = <String>[];
+    final calls = <(String, Map<String, dynamic>)>[];
     await tester.pumpWidget(harness(dsl, (id, payload) async {
-      calls.add(id);
+      calls.add((id, payload));
     }));
     await tester.tap(find.text('重启服务'));
     await tester.pumpAndSettle();
-    expect(calls, ['restart']);
+    expect(calls.map((c) => c.$1).toList(), ['restart']);
+    expect(calls.single.$2['action_label'], '重启服务');
+    expect(calls.single.$2['card_title'], '确认重启？');
     expect(find.byIcon(Icons.check_rounded), findsOneWidget);
     expect(tester.widget<FilledButton>(find.ancestor(of: find.text('重启服务'), matching: find.byType(FilledButton))).onPressed, isNull);
   });
@@ -61,6 +63,19 @@ root = Card([Title("HomeLab"), Metric("CPU", "38%", "正常"), LinkCard("监控�
     expect(calls.length, 1);
     expect(calls.first.$1, 'submit');
     expect(calls.first.$2['choices']['decision'], ['now']);
+    expect(calls.first.$2['card_title'], '选择');
+    expect(calls.first.$2['action_label'], '提交');
+    expect(calls.first.$2['choice_details'], [
+      {
+        'id': 'decision',
+        'multi': false,
+        'selected': [
+          {'value': 'now', 'label': '立即重启'},
+        ],
+        'values': ['now'],
+        'labels': ['立即重启'],
+      },
+    ]);
     expect(
       tester
           .widget<OpenUIChoiceRow>(
@@ -88,6 +103,7 @@ root = Card([Title("HomeLab"), Metric("CPU", "38%", "正常"), LinkCard("监控�
     await tester.tap(find.text('提交'));
     await tester.pumpAndSettle();
     expect(calls.single.$2['choices']['tags'], ['b']);
+    expect(calls.single.$2['choice_details'][0]['labels'], ['B']);
   });
 
   testWidgets('quick form collects typed values and submits', (tester) async {
@@ -102,6 +118,12 @@ root = Card([Title("HomeLab"), Metric("CPU", "38%", "正常"), LinkCard("监控�
     await tester.pumpAndSettle();
     expect(calls.single.$1, 'submit');
     expect(calls.single.$2['values'], {'name': 'Jellyfin', 'note': '重启一下'});
+    expect(calls.single.$2['action_label'], '发送');
+    expect(calls.single.$2['card_title'], '反馈');
+    expect(calls.single.$2['form_fields'], [
+      {'name': 'name', 'label': '名称', 'value': 'Jellyfin'},
+      {'name': 'note', 'label': '备注', 'value': '重启一下'},
+    ]);
   });
 
   testWidgets('unknown component falls back to callout and missing root is safe', (tester) async {
@@ -114,24 +136,49 @@ root = Card([Title("HomeLab"), Metric("CPU", "38%", "正常"), LinkCard("监控�
 
   testWidgets('combined action submits all selected fields once', (tester) async {
     const dsl =
-        'root = Card([ChoiceList("main",[Choice("rice","米饭")]),ChoiceList("side",[Choice("egg","鸡蛋")],multi:true),ActionButtons([Action("submit_all","提交")])])';
+        'root = Card([Title("午餐"), Text("主食："), ChoiceList("main",[Choice("rice","米饭")]), ChoiceList("side",[Choice("egg","鸡蛋"), Choice("soup","例汤")],multi:true,title:"配菜"), ActionButtons([Action("submit_all","确认下单")])])';
     final calls = <Map<String, dynamic>>[];
     await tester.pumpWidget(
       harness(dsl, (action, body) async {
         calls.add(body);
       }),
     );
-    for (final value in ['米饭', '鸡蛋']) {
+    for (final value in ['米饭', '鸡蛋', '例汤']) {
       await tester.tap(find.text(value));
       await tester.pump();
     }
     expect(calls, isEmpty);
-    await tester.tap(find.text('提交'));
+    await tester.tap(find.text('确认下单'));
     await tester.pumpAndSettle();
     expect(calls.single['choices'], {
       'main': ['rice'],
-      'side': ['egg'],
+      'side': ['egg', 'soup'],
     });
+    expect(calls.single['card_title'], '午餐');
+    expect(calls.single['action_label'], '确认下单');
+    expect(calls.single['choice_details'], [
+      {
+        'id': 'main',
+        'title': '主食',
+        'multi': false,
+        'selected': [
+          {'value': 'rice', 'label': '米饭'},
+        ],
+        'values': ['rice'],
+        'labels': ['米饭'],
+      },
+      {
+        'id': 'side',
+        'title': '配菜',
+        'multi': true,
+        'selected': [
+          {'value': 'egg', 'label': '鸡蛋'},
+          {'value': 'soup', 'label': '例汤'},
+        ],
+        'values': ['egg', 'soup'],
+        'labels': ['鸡蛋', '例汤'],
+      },
+    ]);
     expect(find.text('已提交'), findsOneWidget);
   });
 }

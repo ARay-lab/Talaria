@@ -142,6 +142,7 @@ class Message {
     this.toolTrace = const [],
     this.quoteRef,
     this.attachments = const [],
+    this.interaction,
     this.sourceType = 'user',
     this.segmentExternalId,
     this.replyToTurnId,
@@ -156,6 +157,7 @@ class Message {
   final List<ToolTraceEntry> toolTrace;
   final Map<String, dynamic>? quoteRef;
   final List<AttachmentInfo> attachments;
+  final Map<String, dynamic>? interaction;
   final String sourceType;
   final String? segmentExternalId;
   final int? replyToTurnId;
@@ -163,11 +165,14 @@ class Message {
 
   bool get isUser => role == 'user';
   bool get isSystem => role == 'system';
+  bool get isInteraction => isUser && sourceType == 'interaction';
 
   factory Message.fromJson(Map<String, dynamic> json) {
     final rawTrace = _asMapList(json['tool_trace'] ?? json['tool_trace_json']);
     final rawReplyTo = json['reply_to_turn_id'];
     final replyTo = rawReplyTo == null ? null : _asInt(rawReplyTo, 0);
+    final rawInteraction = json['interaction'] ?? json['interaction_json'];
+    final parsedInteraction = rawInteraction == null ? null : _asMap(rawInteraction);
     return Message(
       id: _asInt(json['id']),
       segmentId: _asInt(json['segment_id']),
@@ -178,6 +183,8 @@ class Message {
       quoteRef: json['quote_ref'] == null ? null : _asMap(json['quote_ref']),
       attachments:
           _asMapList(json['attachments']).map(AttachmentInfo.fromJson).toList(),
+      interaction:
+          parsedInteraction != null && parsedInteraction.isNotEmpty ? parsedInteraction : null,
       sourceType: '${json['source_type'] ?? 'user'}',
       segmentExternalId: json['segment_external_id']?.toString(),
       replyToTurnId: replyTo != null && replyTo > 0 ? replyTo : null,
@@ -194,6 +201,7 @@ class Message {
         'tool_trace': toolTrace.map((t) => t.toJson()).toList(),
         'quote_ref': quoteRef,
         'attachments': attachments.map((a) => a.toJson()).toList(),
+        if (interaction != null) 'interaction': interaction,
         'source_type': sourceType,
         'segment_external_id': segmentExternalId,
         if (replyToTurnId != null) 'reply_to_turn_id': replyToTurnId,

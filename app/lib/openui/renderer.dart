@@ -92,6 +92,32 @@ class OpenUIRenderer extends StatefulWidget {
   State<OpenUIRenderer> createState() => _OpenUIRendererState();
 }
 
+class _ChoiceListMeta {
+  const _ChoiceListMeta({
+    required this.id,
+    this.title,
+    this.explicitTitle = false,
+    required this.multi,
+    required this.options,
+  });
+
+  final String id;
+  final String? title;
+  final bool explicitTitle;
+  final bool multi;
+  final List<({String value, String label})> options;
+}
+
+class _FormFieldMeta {
+  const _FormFieldMeta({
+    required this.name,
+    required this.label,
+  });
+
+  final String name;
+  final String label;
+}
+
 class _OpenUIRendererState extends State<OpenUIRenderer> {
   String? _selectedAction;
   final Map<String, Set<String>> _choiceSelections = {};
@@ -101,16 +127,111 @@ class _OpenUIRendererState extends State<OpenUIRenderer> {
   bool get _busy => _submitting || _done || widget.submitted;
   bool _choice = false;
   bool _hasAction = false;
+  String? _cardTitle;
+  final List<_ChoiceListMeta> _choiceMetaOrder = [];
+  final Map<String, _ChoiceListMeta> _choiceMetaById = {};
+  final List<_FormFieldMeta> _fieldMetaOrder = [];
+  final Map<String, _FormFieldMeta> _fieldMetaByName = {};
 
-  Map<String, dynamic> _payload([Map<String, dynamic> extra = const {}]) => {
-        'card_id': widget.cardId,
-        if (widget.messageId != null) 'message_id': widget.messageId,
-        if (widget.feedItemId != null) 'feed_item_id': widget.feedItemId,
-        if (_choiceSelections.isNotEmpty)
-          'choices': {for (final item in _choiceSelections.entries) item.key: item.value.toList()..sort()},
-        if (_formValues.isNotEmpty) 'values': Map.of(_formValues),
-        ...extra,
-      };
+  List<Map<String, dynamic>> _buildChoiceDetails() {
+    final details = <Map<String, dynamic>>[];
+    final visited = <String>{};
+    final totalGroups = _choiceMetaOrder.length;
+
+    void addGroup(String id, Set<String> selectedValues, _ChoiceListMeta? meta) {
+      if (selectedValues.isEmpty) return;
+      final selected = <Map<String, String>>[];
+      if (meta != null) {
+        for (final option in meta.options) {
+          if (selectedValues.contains(option.value)) {
+            selected.add({'value': option.value, 'label': option.label});
+          }
+        }
+        for (final value in selectedValues.toList()..sort()) {
+          if (!selected.any((item) => item['value'] == value)) {
+            selected.add({'value': value, 'label': value});
+          }
+        }
+      } else {
+        for (final value in selectedValues.toList()..sort()) {
+          selected.add({'value': value, 'label': value});
+        }
+      }
+      if (selected.isEmpty) return;
+      var title = meta?.title?.trim();
+      if (title != null &&
+          title.isNotEmpty &&
+          !(meta?.explicitTitle ?? false) &&
+          totalGroups <= 1 &&
+          title == _cardTitle) {
+        title = null;
+      }
+      details.add({
+        'id': id,
+        if (title != null && title.isNotEmpty) 'title': title,
+        'multi': meta?.multi ?? selected.length > 1,
+        'selected': selected,
+        'values': [for (final item in selected) item['value']!],
+        'labels': [for (final item in selected) item['label']!],
+      });
+    }
+
+    for (final meta in _choiceMetaOrder) {
+      visited.add(meta.id);
+      addGroup(meta.id, _choiceSelections[meta.id] ?? const <String>{}, meta);
+    }
+    for (final entry in _choiceSelections.entries) {
+      if (visited.contains(entry.key)) continue;
+      addGroup(entry.key, entry.value, _choiceMetaById[entry.key]);
+    }
+    return details;
+  }
+
+  List<Map<String, dynamic>> _buildFormFields() {
+    final fields = <Map<String, dynamic>>[];
+    final visited = <String>{};
+    for (final meta in _fieldMetaOrder) {
+      visited.add(meta.name);
+      final value = (_formValues[meta.name] ?? '').trim();
+      if (value.isEmpty) continue;
+      fields.add({
+        'name': meta.name,
+        'label': meta.label,
+        'value': value,
+      });
+    }
+    for (final entry in _formValues.entries) {
+      if (visited.contains(entry.key)) continue;
+      final value = entry.value.trim();
+      if (value.isEmpty) continue;
+      fields.add({
+        'name': entry.key,
+        'label': _fieldMetaByName[entry.key]?.label ?? entry.key,
+        'value': value,
+      });
+    }
+    return fields;
+  }
+
+  Map<String, dynamic> _payload([Map<String, dynamic> extra = const {}]) {
+    final choiceDetails = _buildChoiceDetails();
+    final formFields = _buildFormFields();
+    final cardTitle = _cardTitle?.trim();
+    return {
+      'card_id': widget.cardId,
+      if (widget.messageId != null) 'message_id': widget.messageId,
+      if (widget.feedItemId != null) 'feed_item_id': widget.feedItemId,
+      if (cardTitle != null && cardTitle.isNotEmpty) 'card_title': cardTitle,
+      if (_choiceSelections.isNotEmpty)
+        'choices': {
+          for (final item in _choiceSelections.entries) item.key: item.value.toList()..sort(),
+        },
+      if (choiceDetails.isNotEmpty) 'choice_details': choiceDetails,
+      if (_formValues.isNotEmpty) 'values': Map.of(_formValues),
+      if (formFields.isNotEmpty) 'form_fields': formFields,
+      ...extra,
+    };
+  }
 
   Future<void> _emit(String actionId, Map<String, dynamic> payload) async {
     if (_busy) return;
@@ -133,8 +254,11 @@ class _OpenUIRendererState extends State<OpenUIRenderer> {
     }
   }
 
-  Future<void> _tapAction(String id) async {
-    await _emit(id, {'action_id': id});
+  Future<void> _tapAction(String id, String label) async {
+    await _emit(id, {
+      'action_id': id,
+      if (label.trim().isNotEmpty) 'action_label': label.trim(),
+    });
   }
 
   @override
@@ -149,6 +273,11 @@ class _OpenUIRendererState extends State<OpenUIRenderer> {
     }
     _choice = false;
     _hasAction = false;
+    _cardTitle = null;
+    _choiceMetaOrder.clear();
+    _choiceMetaById.clear();
+    _fieldMetaOrder.clear();
+    _fieldMetaByName.clear();
     final view = _buildValue(context, root, 0, <String>{});
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -156,7 +285,7 @@ class _OpenUIRendererState extends State<OpenUIRenderer> {
         AbsorbPointer(absorbing: _busy, child: view),
         if (_choice && !_hasAction) ...[
           const SizedBox(height: 10),
-          FilledButton(onPressed: _busy ? null : _submitForm, child: const Text('提交')),
+          FilledButton(onPressed: _busy ? null : () => _submitForm('提交'), child: const Text('提交')),
         ],
         if (_submitting)
           Padding(
@@ -264,10 +393,55 @@ class _OpenUIRendererState extends State<OpenUIRenderer> {
     return Text(text, style: Theme.of(context).textTheme.bodyMedium);
   }
 
+  String? _asHeadingText(String raw) {
+    final cleaned = raw.trim();
+    if (cleaned.isEmpty || cleaned.contains('\n') || cleaned.length > 32) {
+      return null;
+    }
+    const sentenceEnd = {'。', '.', '!', '！', '?', '？'};
+    if (sentenceEnd.contains(cleaned[cleaned.length - 1])) {
+      return null;
+    }
+    final stripped = cleaned.replaceFirst(RegExp(r'[:：]+$'), '').trim();
+    return stripped.isEmpty ? null : stripped;
+  }
+
   Widget _buildChildren(BuildContext context, List<OpenUIValue> values, int depth, Set<String> visiting) {
     final children = <Widget>[];
+    String? pendingTitle;
+    String? pendingTextHeading;
     for (final value in values) {
-      final child = _buildValue(context, value, depth + 1, visiting);
+      final resolved = _resolve(value, visiting);
+      Widget child;
+      if (resolved is OpenUICall && resolved.name == 'ChoiceList') {
+        final chosenHeading = (pendingTitle != null && pendingTitle != _cardTitle)
+            ? pendingTitle
+            : (pendingTextHeading ?? pendingTitle);
+        child = _buildCall(
+          context,
+          resolved,
+          depth + 1,
+          visiting,
+          precedingTitle: chosenHeading,
+        );
+        pendingTitle = null;
+        pendingTextHeading = null;
+      } else {
+        if (resolved is OpenUICall && resolved.name == 'Title') {
+          final heading = _argString(resolved, 0, 'text', visiting).trim();
+          if (heading.isNotEmpty) {
+            _cardTitle ??= heading;
+            pendingTitle = heading;
+            pendingTextHeading = null;
+          }
+        } else if (resolved is OpenUICall && resolved.name == 'Text') {
+          pendingTextHeading = _asHeadingText(_argString(resolved, 0, 'text', visiting));
+        } else {
+          pendingTitle = null;
+          pendingTextHeading = null;
+        }
+        child = _buildValue(context, value, depth + 1, visiting);
+      }
       if (child is SizedBox && child.height == 0) continue;
       children.add(child);
     }
@@ -284,7 +458,13 @@ class _OpenUIRendererState extends State<OpenUIRenderer> {
     );
   }
 
-  Widget _buildCall(BuildContext context, OpenUICall call, int depth, Set<String> visiting) {
+  Widget _buildCall(
+    BuildContext context,
+    OpenUICall call,
+    int depth,
+    Set<String> visiting, {
+    String? precedingTitle,
+  }) {
     final p = context.talaria;
     final textTheme = Theme.of(context).textTheme;
 
@@ -294,6 +474,9 @@ class _OpenUIRendererState extends State<OpenUIRenderer> {
             ? _list(call.positional.first, visiting)
             : _list(call.named['children'], visiting);
         final title = call.named['title'] == null ? null : _string(call.named['title'], visiting);
+        if (title != null && title.trim().isNotEmpty) {
+          _cardTitle ??= title.trim();
+        }
         // Inside an AI bubble, keep cards light and borderless to prevent box-in-box clutter.
         return Container(
           width: double.infinity,
@@ -361,8 +544,12 @@ class _OpenUIRendererState extends State<OpenUIRenderer> {
         return Divider(height: 18, color: p.hairline);
 
       case 'Title':
+        final text = _argString(call, 0, 'text', visiting);
+        if (text.trim().isNotEmpty) {
+          _cardTitle ??= text.trim();
+        }
         return Text(
-          _argString(call, 0, 'text', visiting),
+          text,
           style: textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
         );
 
@@ -702,7 +889,7 @@ class _OpenUIRendererState extends State<OpenUIRenderer> {
                     style: style,
                     selected: selected,
                     busy: _busy,
-                    onTap: () => _tapAction(id),
+                    onTap: () => _tapAction(id, label),
                   );
                 },
               ),
@@ -714,34 +901,58 @@ class _OpenUIRendererState extends State<OpenUIRenderer> {
         final id = _argString(call, 0, 'id', visiting, 'decision');
         final choices = _list(_arg(call, 1, 'choices'), visiting);
         final multi = _argBool(call, 2, 'multi', visiting);
+        final explicitTitle =
+            _string(call.named['title'] ?? call.named['label'], visiting).trim();
+        final resolvedTitle =
+            explicitTitle.isNotEmpty ? explicitTitle : precedingTitle?.trim();
         final selected = _choiceSelections.putIfAbsent(id, () => <String>{});
+        final options = <({String value, String label})>[];
+        for (final rawChoice in choices) {
+          final resolved = _resolve(rawChoice, visiting);
+          String value;
+          String label;
+          if (resolved is OpenUICall && resolved.name == 'Choice') {
+            value = _string(_arg(resolved, 0, 'value'), visiting);
+            label = _string(_arg(resolved, 1, 'label'), visiting, value);
+          } else {
+            value = _string(rawChoice, visiting);
+            label = value;
+          }
+          options.add((value: value, label: label));
+        }
+        final choiceMeta = _ChoiceListMeta(
+          id: id,
+          title: resolvedTitle != null && resolvedTitle.isNotEmpty ? resolvedTitle : null,
+          explicitTitle: explicitTitle.isNotEmpty,
+          multi: multi,
+          options: options,
+        );
+        if (!_choiceMetaById.containsKey(id)) {
+          _choiceMetaOrder.add(choiceMeta);
+        } else {
+          final idx = _choiceMetaOrder.indexWhere((m) => m.id == id);
+          if (idx >= 0) _choiceMetaOrder[idx] = choiceMeta;
+        }
+        _choiceMetaById[id] = choiceMeta;
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           mainAxisSize: MainAxisSize.min,
           children: [
-            for (var i = 0; i < choices.length; i++) ...[
+            if (explicitTitle.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: Text(
+                  explicitTitle,
+                  style: textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w600),
+                ),
+              ),
+            for (var i = 0; i < options.length; i++) ...[
               if (i > 0) const SizedBox(height: 8),
-              Builder(
-                builder: (context) {
-                  final rawChoice = choices[i];
-                  final resolved = _resolve(rawChoice, visiting);
-                  String value;
-                  String label;
-                  if (resolved is OpenUICall && resolved.name == 'Choice') {
-                    value = _string(_arg(resolved, 0, 'value'), visiting);
-                    label = _string(_arg(resolved, 1, 'label'), visiting, value);
-                  } else {
-                    value = _string(rawChoice, visiting);
-                    label = value;
-                  }
-                  final isSelected = selected.contains(value);
-                  return OpenUIChoiceRow(
-                    label: label,
-                    selected: isSelected,
-                    enabled: !_busy,
-                    onTap: () => _toggleChoice(id, value, multi),
-                  );
-                },
+              OpenUIChoiceRow(
+                label: options[i].label,
+                selected: selected.contains(options[i].value),
+                enabled: !_busy,
+                onTap: () => _toggleChoice(id, options[i].value, multi),
               ),
             ],
           ],
@@ -757,6 +968,14 @@ class _OpenUIRendererState extends State<OpenUIRenderer> {
           if (resolved is! OpenUICall) continue;
           final name = _string(_arg(resolved, 0, 'name'), visiting, 'field');
           final label = _string(_arg(resolved, 1, 'label'), visiting, name);
+          final fieldMeta = _FormFieldMeta(name: name, label: label);
+          if (!_fieldMetaByName.containsKey(name)) {
+            _fieldMetaOrder.add(fieldMeta);
+          } else {
+            final idx = _fieldMetaOrder.indexWhere((f) => f.name == name);
+            if (idx >= 0) _fieldMetaOrder[idx] = fieldMeta;
+          }
+          _fieldMetaByName[name] = fieldMeta;
           final placeholder = resolved.named['placeholder'] == null
               ? null
               : _string(resolved.named['placeholder'], visiting);
@@ -779,7 +998,10 @@ class _OpenUIRendererState extends State<OpenUIRenderer> {
             ...widgets,
             Align(
               alignment: Alignment.centerRight,
-              child: FilledButton(onPressed: _busy ? null : _submitForm, child: Text(submitLabel)),
+              child: FilledButton(
+                onPressed: _busy ? null : () => _submitForm(submitLabel),
+                child: Text(submitLabel),
+              ),
             ),
           ],
         );
@@ -813,9 +1035,10 @@ class _OpenUIRendererState extends State<OpenUIRenderer> {
     });
   }
 
-  Future<void> _submitForm() async {
+  Future<void> _submitForm([String submitLabel = '提交']) async {
     await _emit('submit', {
       'values': Map<String, String>.from(_formValues),
+      if (submitLabel.trim().isNotEmpty) 'action_label': submitLabel.trim(),
     });
   }
 }
