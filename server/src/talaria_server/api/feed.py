@@ -37,9 +37,17 @@ async def create_feed(payload: FeedCreate, request: Request):
         media=payload.media,
         source_tag=payload.source_tag,
         priority=payload.priority,
+        topic=payload.topic,
         notify_level=payload.notify_level,
     )
     return item
+
+
+@router.get("/api/v1/feed/feedback/by-topic", dependencies=[Depends(require_auth)])
+async def feed_feedback_by_topic(request: Request):
+    services = request.app.state.services
+    by_topic = await services.feedback_by_topic()
+    return {"by_topic": by_topic, "count": len(by_topic)}
 
 
 @router.patch("/api/v1/feed/{item_id}", dependencies=[Depends(require_auth)])

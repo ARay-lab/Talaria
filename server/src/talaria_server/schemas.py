@@ -68,6 +68,7 @@ class FeedCreate(BaseModel):
     media: list[dict[str, Any]] = Field(default_factory=list)
     source_tag: str = "agent"
     priority: Literal["low", "normal", "important"] = "normal"
+    topic: str | None = None
     notify_level: Literal["silent", "normal", "important", "urgent"] = "silent"
 
     @field_validator("title")
@@ -76,6 +77,14 @@ class FeedCreate(BaseModel):
         if not value.strip():
             raise ValueError("title required")
         return value.strip()
+
+    @field_validator("topic")
+    @classmethod
+    def normalize_topic(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        return cleaned or None
 
 
 class FeedPatch(BaseModel):

@@ -304,6 +304,7 @@ class Repository:
         data.pop("feedback_client_seq", None)
         data.pop("feedback_client_seqs_json", None)
         data["feedback_rev"] = int(data.get("feedback_rev") or 0)
+        data.setdefault("topic", None)
         data["media"] = _loads(data.pop("media_json", "[]"), [])
         for key in ("is_read", "is_starred", "is_archived"):
             data[key] = bool(data[key])
@@ -318,12 +319,14 @@ class Repository:
         media: list[dict[str, Any]] | None = None,
         source_tag: str = "agent",
         priority: str = "normal",
+        topic: str | None = None,
     ) -> dict[str, Any]:
         now = utc_now()
         async with self.db.transaction() as conn:
             cur = await conn.execute(
                 "INSERT INTO feed_items(title, summary, content_md, openui_dsl, media_json, "
-                "source_tag, priority, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "source_tag, priority, topic, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     title,
                     summary,
@@ -332,6 +335,7 @@ class Repository:
                     _json(media, []),
                     source_tag,
                     priority,
+                    topic,
                     now,
                     now,
                 ),
@@ -380,6 +384,36 @@ class Repository:
                 (clamped,),
             )
         return [self._decode_feed(r) for r in rows]
+
+    async def feedback_by_topic(self) -> list[dict[str, Any]]:
+        rows = await self.db.fetchall(
+            """
+            SELECT
+                CASE
+                    WHEN topic IS NULL OR TRIM(topic) = '' THEN NULL
+                    ELSE TRIM(topic)
+                END AS topic,
+                SUM(CASE WHEN feedback = 'like' THEN 1 ELSE 0 END) AS like_count,
+                SUM(CASE WHEN feedback = 'dislike' THEN 1 ELSE 0 END) AS dislike_count,
+                MAX(COALESCE(feedback_updated_at, updated_at, created_at)) AS last_feedback_at
+            FROM feed_items
+            WHERE feedback IN ('like', 'dislike')
+            GROUP BY CASE
+                WHEN topic IS NULL OR TRIM(topic) = '' THEN NULL
+                ELSE TRIM(topic)
+            END
+            ORDER BY last_feedback_at DESC, topic ASC
+            """
+        )
+        return [
+            {
+                "topic": row["topic"],
+                "like_count": int(row["like_count"] or 0),
+                "dislike_count": int(row["dislike_count"] or 0),
+                "last_feedback_at": row["last_feedback_at"],
+            }
+            for row in rows
+        ]
 
     async def unread_feed_count(self) -> int:
         row = await self.db.fetchone(

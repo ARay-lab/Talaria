@@ -159,6 +159,141 @@ async def test_feed_feedback_hides_disliked_and_flows_to_mcp(app, client, auth_h
 
 
 @pytest.mark.asyncio
+async def test_feed_topic_roundtrip_and_feedback_by_topic(app, client, auth_headers):
+    from talaria_server.mcp.tools import list_feed_feedback_tool, publish_feed_tool
+
+    # REST publish with topic + legacy untagged publish.
+    tagged = await client.post(
+        "/api/v1/feed",
+        headers=auth_headers,
+        json={
+            "title": "睡眠报告",
+            "summary": "深睡比例提升",
+            "topic": "health",
+            "source_tag": "briefing",
+        },
+    )
+    assert tagged.status_code == 201
+    tagged_item = tagged.json()
+    assert tagged_item["topic"] == "health"
+    health_like_id = tagged_item["id"]
+
+    health_dislike = await client.post(
+        "/api/v1/feed",
+        headers=auth_headers,
+        json={"title": "补剂广告", "topic": "  health  ", "source_tag": "briefing"},
+    )
+    assert health_dislike.status_code == 201
+    assert health_dislike.json()["topic"] == "health"
+    health_dislike_id = health_dislike.json()["id"]
+
+    tech = await client.post(
+        "/api/v1/feed",
+        headers=auth_headers,
+        json={"title": "本地模型更新", "topic": "ai", "source_tag": "digest"},
+    )
+    assert tech.status_code == 201
+    ai_id = tech.json()["id"]
+
+    untagged = await client.post(
+        "/api/v1/feed",
+        headers=auth_headers,
+        json={"title": "旧式无主题动态"},
+    )
+    assert untagged.status_code == 201
+    assert untagged.json()["topic"] is None
+    untagged_id = untagged.json()["id"]
+
+    # topic is returned by GET /feed and optional blank topic normalizes to None.
+    listed = (await client.get("/api/v1/feed", headers=auth_headers)).json()["items"]
+    by_id = {item["id"]: item for item in listed}
+    assert by_id[health_like_id]["topic"] == "health"
+    assert by_id[ai_id]["topic"] == "ai"
+    assert by_id[untagged_id]["topic"] is None
+    blank = await client.post(
+        "/api/v1/feed",
+        headers=auth_headers,
+        json={"title": "空白主题", "topic": "   "},
+    )
+    assert blank.status_code == 201 and blank.json()["topic"] is None
+
+    # MCP publish tool also accepts and persists topic.
+    mcp_item = await publish_feed_tool(
+        app.state.services,
+        title="财经周报",
+        summary="本周市场",
+        topic=" finance ",
+        source_tag="cron",
+    )
+    assert mcp_item["topic"] == "finance"
+    finance_id = mcp_item["id"]
+
+    # Mark feedback across topics.
+    assert (
+        await client.post(
+            f"/api/v1/feed/{health_like_id}/feedback",
+            headers=auth_headers,
+            json={"feedback": "like"},
+        )
+    ).status_code == 200
+    assert (
+        await client.post(
+            f"/api/v1/feed/{health_dislike_id}/feedback",
+            headers=auth_headers,
+            json={"feedback": "dislike"},
+        )
+    ).status_code == 200
+    assert (
+        await client.post(
+            f"/api/v1/feed/{ai_id}/feedback",
+            headers=auth_headers,
+            json={"feedback": "like"},
+        )
+    ).status_code == 200
+    assert (
+        await client.post(
+            f"/api/v1/feed/{untagged_id}/feedback",
+            headers=auth_headers,
+            json={"feedback": "dislike"},
+        )
+    ).status_code == 200
+    assert (
+        await client.post(
+            f"/api/v1/feed/{finance_id}/feedback",
+            headers=auth_headers,
+            json={"feedback": "like"},
+        )
+    ).status_code == 200
+
+    # MCP feedback tool includes each item's topic and by_topic aggregates.
+    mcp_feedback = await list_feed_feedback_tool(app.state.services, limit=20)
+    item_topics = {row["id"]: row["topic"] for row in mcp_feedback["items"]}
+    assert item_topics[health_like_id] == "health"
+    assert item_topics[ai_id] == "ai"
+    assert item_topics[untagged_id] is None
+    by_topic = {row["topic"]: row for row in mcp_feedback["by_topic"]}
+    assert by_topic["health"]["like_count"] == 1
+    assert by_topic["health"]["dislike_count"] == 1
+    assert by_topic["health"]["last_feedback_at"]
+    assert by_topic["ai"]["like_count"] == 1 and by_topic["ai"]["dislike_count"] == 0
+    assert by_topic["finance"]["like_count"] == 1 and by_topic["finance"]["dislike_count"] == 0
+    assert by_topic[None]["dislike_count"] == 1
+
+    # REST aggregation endpoint mirrors by_topic and requires auth.
+    rest = await client.get("/api/v1/feed/feedback/by-topic", headers=auth_headers)
+    assert rest.status_code == 200
+    rest_body = rest.json()
+    assert rest_body["count"] == len(rest_body["by_topic"])
+    rest_by_topic = {row["topic"]: row for row in rest_body["by_topic"]}
+    assert rest_by_topic["health"]["like_count"] == 1
+    assert rest_by_topic["health"]["dislike_count"] == 1
+    assert rest_by_topic["health"]["last_feedback_at"]
+    assert rest_by_topic["ai"]["like_count"] == 1
+    assert rest_by_topic[None]["dislike_count"] == 1
+    assert (await client.get("/api/v1/feed/feedback/by-topic")).status_code == 401
+
+
+@pytest.mark.asyncio
 async def test_feed_feedback_atomicity_under_concurrency_and_event_failure(app, client, auth_headers):
     import asyncio
     import aiosqlite
@@ -394,9 +529,12 @@ async def test_phase1_sqlite_database_migrates_cleanly_to_v1_1_schema(tmp_path):
         # Existing Phase 1 data remains intact.
         assert (await db.fetchone("SELECT content_md FROM messages"))["content_md"] == "keep me"
         assert (await db.fetchone("SELECT filename FROM attachments WHERE id='att-1'"))["filename"] == "doc.txt"
-        old_feed = await db.fetchone("SELECT title, feedback, feedback_updated_at FROM feed_items")
-        assert old_feed["title"] == "old feed" and old_feed["feedback"] is None
+        old_feed = await db.fetchone("SELECT title, topic, feedback, feedback_updated_at FROM feed_items")
+        assert old_feed["title"] == "old feed" and old_feed["topic"] is None
+        assert old_feed["feedback"] is None
         assert old_feed["feedback_updated_at"] is None
+        feed_cols_after = {row["name"] for row in await db.fetchall("PRAGMA table_info(feed_items)")}
+        assert "topic" in feed_cols_after
 
         # goals schema updated & migrated cleanly, preserving sqlite_sequence high-water mark (4).
         goal_cols = {

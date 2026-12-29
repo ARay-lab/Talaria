@@ -244,8 +244,12 @@ class Services:
         media: list[dict[str, Any]] | None = None,
         source_tag: str = "agent",
         priority: str = "normal",
+        topic: str | None = None,
         notify_level: str = "silent",
     ) -> tuple[dict[str, Any], Event]:
+        cleaned_topic = topic.strip() if isinstance(topic, str) else None
+        if cleaned_topic == "":
+            cleaned_topic = None
         item = await self.repo.create_feed_item(
             title=title,
             summary=summary,
@@ -254,6 +258,7 @@ class Services:
             media=media or [],
             source_tag=source_tag,
             priority=priority,
+            topic=cleaned_topic,
         )
         notify = None
         if notify_level and notify_level != "silent":
@@ -331,12 +336,16 @@ class Services:
                 "summary": item["summary"],
                 "source_tag": item["source_tag"],
                 "priority": item["priority"],
+                "topic": item.get("topic"),
                 "feedback": item["feedback"],
                 "created_at": item["created_at"],
                 "updated_at": item["updated_at"],
             }
             for item in items
         ]
+
+    async def feedback_by_topic(self) -> list[dict[str, Any]]:
+        return await self.repo.feedback_by_topic()
 
     async def publish_proactive_message(
         self,

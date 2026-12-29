@@ -38,11 +38,15 @@ Arguments:
 - `openui_dsl` (string, optional): lightweight structured card.
 - `source_tag` (string, default `agent`): e.g. `cron`, `briefing`, `digest`, `memory`.
 - `priority` (string, default `normal`): `low`, `normal`, `important`.
+- `topic` (string, optional): stable topic/category label for the item, e.g. `health`, `ai`, `finance`. Use consistent topic names so per-topic feedback stats stay meaningful.
 - `notify_level` (string, default `silent`): defaults to `silent` (no push notification, unread badge only). Leave as `silent` for normal Feed items.
 
 ### `talaria_list_feed_feedback`
 
 Read the user's recent `like` and `dislike` preference feedback on Feed items.
+Each returned item includes its `topic` (or `null` for legacy untagged items), and
+the response also includes `by_topic`: per-topic aggregates with `topic`,
+`like_count`, `dislike_count`, and `last_feedback_at`.
 Call this before generating recurring briefings or personalized Feed articles so
 you can double down on liked topics/styles and avoid disliked ones (and retain
 durable preferences into Hindsight memory when appropriate).
@@ -98,7 +102,7 @@ Conventions for actions:
 
 ## Workflow patterns
 
-- **Cron morning brief / personalized digest**: call `talaria_list_feed_feedback` first to check recent likes/dislikes, then publish one quiet Feed item via `talaria_publish_feed` with `source_tag: "cron"` (or `"briefing"`), `notify_level: "silent"`, a crisp `summary`, full `content_md`, and optionally a lightweight OpenUI metric card.
+- **Cron morning brief / personalized digest**: call `talaria_list_feed_feedback` first to check recent likes/dislikes and `by_topic` stats, then publish one quiet Feed item via `talaria_publish_feed` with a clear `topic`, `source_tag: "cron"` (or `"briefing"`), `notify_level: "silent"`, a crisp `summary`, full `content_md`, and optionally a lightweight OpenUI metric card.
 - **Urgent alert / monitor threshold breach / due reminder**: always use `talaria_send_message` with `notify_level: "important"` or `"urgent"` so the user is notified immediately in the main chat timeline (do **not** send urgent alerts to Feed).
 - **Direct check-in / completed long task**: `talaria_send_message` with a concise Markdown summary.
 - **User asks to adjust Feed topics or taste**: update the user's preferences / Hindsight memory or cron prompt in the main conversation; do not fake a Feed card for ordinary conversational replies.

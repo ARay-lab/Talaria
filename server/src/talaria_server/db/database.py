@@ -124,6 +124,8 @@ class Database:
             await conn.execute("ALTER TABLE messages ADD COLUMN context_consumed_at TEXT")
 
         feed_cols = await self._table_columns(conn, "feed_items")
+        if "topic" not in feed_cols:
+            await conn.execute("ALTER TABLE feed_items ADD COLUMN topic TEXT")
         if "feedback" not in feed_cols:
             await conn.execute(
                 "ALTER TABLE feed_items ADD COLUMN feedback TEXT "

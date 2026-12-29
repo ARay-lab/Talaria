@@ -63,6 +63,7 @@ CREATE TABLE IF NOT EXISTS feed_items (
     media_json TEXT NOT NULL DEFAULT '[]',
     source_tag TEXT NOT NULL DEFAULT 'agent',
     priority TEXT NOT NULL DEFAULT 'normal',
+    topic TEXT,
     is_read INTEGER NOT NULL DEFAULT 0,
     is_starred INTEGER NOT NULL DEFAULT 0,
     feedback TEXT CHECK(feedback IS NULL OR feedback IN ('like','dislike')),

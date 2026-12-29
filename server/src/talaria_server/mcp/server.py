@@ -48,6 +48,8 @@ def create_mcp_server(services_ref: dict[str, Services]) -> MCPServer:
         description=(
             "Publish a quiet asynchronous card to Talaria's Feed timeline (scheduled "
             "briefings, personalized short articles, and non-urgent summaries). "
+            "Optionally set topic (a consistent category such as 'health' or 'ai') "
+            "so per-topic like/dislike feedback can be tracked. "
             "Defaults to notify_level='silent' (unread badge only, no push alert); "
             "always use talaria_send_message instead for urgent alerts, threshold "
             "breaches, or time-sensitive reminders."
@@ -60,6 +62,7 @@ def create_mcp_server(services_ref: dict[str, Services]) -> MCPServer:
         openui_dsl: str | None = None,
         source_tag: str = "agent",
         priority: str = "normal",
+        topic: str | None = None,
         notify_level: str = "silent",
     ) -> dict:
         return await publish_feed_tool(
@@ -70,6 +73,7 @@ def create_mcp_server(services_ref: dict[str, Services]) -> MCPServer:
             openui_dsl=openui_dsl,
             source_tag=source_tag,
             priority=priority,
+            topic=topic,
             notify_level=notify_level,
         )
 
@@ -77,7 +81,9 @@ def create_mcp_server(services_ref: dict[str, Services]) -> MCPServer:
         name="talaria_list_feed_feedback",
         description=(
             "List recent user preference feedback ('like' or 'dislike') on Feed items "
-            "so Hermes can calibrate future briefing topics, length, and writing style."
+            "with each item's topic, plus by_topic totals (like_count, dislike_count, "
+            "last_feedback_at) so Hermes can calibrate future briefing topics, length, "
+            "and writing style."
         ),
     )
     async def talaria_list_feed_feedback(
