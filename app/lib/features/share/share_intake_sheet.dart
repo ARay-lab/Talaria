@@ -41,7 +41,7 @@ class _ShareIntakeSheetState extends ConsumerState<ShareIntakeSheet> {
     if (_busy) return;
     final api = ref.read(apiProvider);
     if (api == null) {
-      setState(() => _error = '请先在「设置」中配置服务器地址与 Token');
+      setState(() => _error = '请先配置服务器');
       return;
     }
     setState(() {
@@ -115,15 +115,9 @@ class _ShareIntakeSheetState extends ConsumerState<ShareIntakeSheet> {
                 const TalariaAppBadge(size: 34, elevated: false),
                 const SizedBox(width: 11),
                 Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text('分享给 Hermes', style: textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700)),
-                      Text(
-                        '发送给助手处理，或归档到空间收件箱',
-                        style: textTheme.labelSmall?.copyWith(color: palette.textSubtle),
-                      ),
-                    ],
+                  child: Text(
+                    '分享给 Hermes',
+                    style: textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
                   ),
                 ),
                 IconButton(
@@ -200,7 +194,7 @@ class _ShareIntakeSheetState extends ConsumerState<ShareIntakeSheet> {
               onChanged: (_) => _requestId = _newRequestId(),
               decoration: const InputDecoration(
                 labelText: '附言（可选）',
-                hintText: '告诉 Hermes 为什么值得看，或希望它做什么…',
+                hintText: '添加说明…',
               ),
               maxLines: 2,
             ),

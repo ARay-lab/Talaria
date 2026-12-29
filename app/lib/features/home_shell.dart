@@ -40,6 +40,8 @@ class _HomeShellState extends ConsumerState<HomeShell> {
   StreamSubscription<Map<String, dynamic>>? _eventSub;
   StreamSubscription<bool>? _statusSub;
   bool _openingShare = false;
+  bool _drawerOpen = false;
+  bool _navigatingByNotification = false;
   double _drawerSwipeDx = 0.0;
   bool _drawerOpenedInSwipe = false;
 
@@ -179,8 +181,13 @@ class _HomeShellState extends ConsumerState<HomeShell> {
     if (!mounted || target == null) return;
     final feed = target['feed'] == true;
     final id = target['id'];
-    Navigator.of(context).popUntil((route) => route.isFirst);
-    setState(() => _index = feed ? 1 : 0);
+    _navigatingByNotification = true;
+    try {
+      Navigator.of(context).popUntil((route) => route.isFirst);
+      setState(() => _index = feed ? 1 : 0);
+    } finally {
+      scheduleMicrotask(() => _navigatingByNotification = false);
+    }
     final api = ref.read(apiProvider);
     if (feed) {
       ref.read(feedFilterProvider.notifier).reset();
@@ -196,7 +203,7 @@ class _HomeShellState extends ConsumerState<HomeShell> {
       } catch (_) {
         if (mounted && identical(api, ref.read(apiProvider))) {
           ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('无法打开通知内容，请检查连接或消息是否仍存在')),
+            const SnackBar(content: Text('无法打开通知内容')),
           );
         }
         return;
@@ -227,6 +234,9 @@ class _HomeShellState extends ConsumerState<HomeShell> {
     await Navigator.of(context).push(
       MaterialPageRoute<void>(builder: (_) => const SettingsPage()),
     );
+    if (mounted && !_navigatingByNotification && _index != 0) {
+      setState(() => _index = 0);
+    }
   }
 
   void _openInbox() {
@@ -248,7 +258,7 @@ class _HomeShellState extends ConsumerState<HomeShell> {
               return const Center(
                 child: Padding(
                   padding: EdgeInsets.all(24),
-                  child: Text('无法读取收件箱，请检查服务端版本与连接'),
+                  child: Text('无法读取收件箱'),
                 ),
               );
             }
@@ -502,94 +512,154 @@ class _HomeShellState extends ConsumerState<HomeShell> {
     final unread = feed.unreadCount;
     final hasCompact = ref.watch(commandsProvider).value?.any((c) => c.name == 'compact') ?? false;
     final hasActiveSelection = ref.watch(activeTextSelectionProvider);
+    final statusBarHeight = MediaQuery.paddingOf(context).top;
+    final hasActiveHint = chat.command.isNotEmpty || chat.activity.isNotEmpty || chat.streaming;
+    final chatTopPadding = statusBarHeight + (hasActiveHint ? 118.0 : 102.0);
+    final feedTopPadding = statusBarHeight + 66.0;
+    const statusBarFadeExtra = 14.0;
+    final statusBarScrimHeight = statusBarHeight + statusBarFadeExtra;
     final connectionStatus = ref.watch(serverConnectionStatusProvider);
     final health = ref.watch(serverHealthProvider);
 
-    return Scaffold(
-      key: _scaffoldKey,
-      backgroundColor: p.canvas,
-      drawerEnableOpenDragGesture: !hasActiveSelection,
-      drawerEdgeDragWidth: 64,
-      onDrawerChanged: (opened) {
-        if (opened) _dismissKeyboard();
+    return PopScope(
+      canPop: _index == 0 || _drawerOpen,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && _index != 0) {
+          _dismissKeyboard();
+          setState(() => _index = 0);
+        }
       },
-      drawer: _buildDrawer(context, config, unread, connectionStatus, health),
-      body: Column(
-        children: [
-          _FloatingTopBar(
-            index: _index,
-            config: config,
-            chat: chat,
-            profile: profile,
-            unreadCount: unread,
-            hasCompact: hasCompact,
-            onOpenDrawer: _openDrawer,
-            onTapAssistant: _openAssistantStatusSheet,
-            onChatMenu: _onChatMenu,
-            onRefreshFeed: () => ref.read(feedControllerProvider.notifier).refresh(),
-          ),
-          Expanded(
-            child: RawGestureDetector(
-              behavior: HitTestBehavior.translucent,
-              gestures: hasActiveSelection
-                  ? const <Type, GestureRecognizerFactory>{}
-                  : <Type, GestureRecognizerFactory>{
-                      _RightOnlyHorizontalDragGestureRecognizer:
-                          GestureRecognizerFactoryWithHandlers<
-                              _RightOnlyHorizontalDragGestureRecognizer>(
-                        () => _RightOnlyHorizontalDragGestureRecognizer(debugOwner: this),
-                        (_RightOnlyHorizontalDragGestureRecognizer instance) {
-                          instance
-                            ..dragStartBehavior = DragStartBehavior.down
-                            ..onlyAcceptDragOnThreshold = true
-                            ..onStart = (_) {
-                              _drawerSwipeDx = 0.0;
-                              _drawerOpenedInSwipe = false;
-                            }
-                            ..onUpdate = (details) {
-                              _drawerSwipeDx += details.delta.dx;
-                              if (!_drawerOpenedInSwipe && _drawerSwipeDx >= 48.0) {
-                                _drawerOpenedInSwipe = true;
-                                _openDrawer();
+      child: Scaffold(
+        key: _scaffoldKey,
+        backgroundColor: p.canvas,
+        drawerEnableOpenDragGesture: !hasActiveSelection,
+        drawerEdgeDragWidth: 64,
+        onDrawerChanged: (opened) {
+          if (opened) _dismissKeyboard();
+          if (mounted && _drawerOpen != opened) {
+            setState(() => _drawerOpen = opened);
+          }
+        },
+        drawer: _buildDrawer(context, config, unread, connectionStatus, health),
+        body: Stack(
+          children: [
+            Positioned.fill(
+              child: RawGestureDetector(
+                behavior: HitTestBehavior.translucent,
+                gestures: hasActiveSelection
+                    ? const <Type, GestureRecognizerFactory>{}
+                    : <Type, GestureRecognizerFactory>{
+                        _RightOnlyHorizontalDragGestureRecognizer:
+                            GestureRecognizerFactoryWithHandlers<
+                                _RightOnlyHorizontalDragGestureRecognizer>(
+                          () => _RightOnlyHorizontalDragGestureRecognizer(debugOwner: this),
+                          (_RightOnlyHorizontalDragGestureRecognizer instance) {
+                            instance
+                              ..dragStartBehavior = DragStartBehavior.down
+                              ..onlyAcceptDragOnThreshold = true
+                              ..onStart = (_) {
+                                _drawerSwipeDx = 0.0;
+                                _drawerOpenedInSwipe = false;
                               }
-                            }
-                            ..onEnd = (details) {
-                              final velocity = details.primaryVelocity ?? 0.0;
-                              if (!_drawerOpenedInSwipe &&
-                                  _drawerSwipeDx > 16.0 &&
-                                  velocity > 260.0) {
-                                _drawerOpenedInSwipe = true;
-                                _openDrawer();
+                              ..onUpdate = (details) {
+                                _drawerSwipeDx += details.delta.dx;
+                                if (!_drawerOpenedInSwipe && _drawerSwipeDx >= 48.0) {
+                                  _drawerOpenedInSwipe = true;
+                                  _openDrawer();
+                                }
                               }
-                              _drawerSwipeDx = 0.0;
-                              _drawerOpenedInSwipe = false;
-                            }
-                            ..onCancel = () {
-                              _drawerSwipeDx = 0.0;
-                              _drawerOpenedInSwipe = false;
-                            };
-                        },
-                      ),
-                    },
-              child: IndexedStack(
-                index: _index,
-                children: [
-                  ChatPage(
-                    onOpenSettings: () => unawaited(_openSettings()),
-                    onOpenDrawer: _openDrawer,
-                  ),
-                  feed_page.FeedPage(
-                    onOpenChat: () {
-                      _dismissKeyboard();
-                      setState(() => _index = 0);
-                    },
-                    onOpenSettings: () => unawaited(_openSettings()),
-                  ),
-                ],
+                              ..onEnd = (details) {
+                                final velocity = details.primaryVelocity ?? 0.0;
+                                if (!_drawerOpenedInSwipe &&
+                                    _drawerSwipeDx > 16.0 &&
+                                    velocity > 260.0) {
+                                  _drawerOpenedInSwipe = true;
+                                  _openDrawer();
+                                }
+                                _drawerSwipeDx = 0.0;
+                                _drawerOpenedInSwipe = false;
+                              }
+                              ..onCancel = () {
+                                _drawerSwipeDx = 0.0;
+                                _drawerOpenedInSwipe = false;
+                              };
+                          },
+                        ),
+                      },
+                child: IndexedStack(
+                  index: _index,
+                  children: [
+                    ChatPage(
+                      topContentPadding: chatTopPadding,
+                      onOpenSettings: () => unawaited(_openSettings()),
+                      onOpenDrawer: _openDrawer,
+                    ),
+                    feed_page.FeedPage(
+                      topContentPadding: feedTopPadding,
+                      onOpenChat: () {
+                        _dismissKeyboard();
+                        setState(() => _index = 0);
+                      },
+                      onOpenSettings: () => unawaited(_openSettings()),
+                    ),
+                  ],
+                ),
               ),
             ),
-          ),
-        ],
+            // Lightweight status-bar-only top scrim (status bar + short 14px feather).
+            Positioned(
+              top: 0,
+              left: 0,
+              right: 0,
+              height: statusBarScrimHeight,
+              child: IgnorePointer(
+                child: DecoratedBox(
+                  key: const ValueKey('top-status-bar-fade'),
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      colors: statusBarHeight > 0
+                          ? [
+                              p.canvas,
+                              p.canvas.withValues(alpha: 0.90),
+                              p.canvas.withValues(alpha: 0.0),
+                            ]
+                          : [
+                              p.canvas.withValues(alpha: 0.84),
+                              p.canvas.withValues(alpha: 0.0),
+                            ],
+                      stops: statusBarHeight > 0
+                          ? [0.0, (statusBarHeight / statusBarScrimHeight).clamp(0.0, 0.92), 1.0]
+                          : const [0.0, 1.0],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            Positioned(
+              top: 0,
+              left: 0,
+              right: 0,
+              child: _FloatingTopBar(
+                index: _index,
+                config: config,
+                chat: chat,
+                profile: profile,
+                unreadCount: unread,
+                hasCompact: hasCompact,
+                onOpenDrawer: _openDrawer,
+                onBackToChat: () {
+                  _dismissKeyboard();
+                  setState(() => _index = 0);
+                },
+                onTapAssistant: _openAssistantStatusSheet,
+                onChatMenu: _onChatMenu,
+                onRefreshFeed: () => ref.read(feedControllerProvider.notifier).refresh(),
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -683,14 +753,14 @@ class _HomeShellState extends ConsumerState<HomeShell> {
                     icon: Icons.lightbulb_outline_rounded,
                     inactiveIcon: Icons.lightbulb_outline_rounded,
                     label: '点子',
-                    subtitle: 'AI 可执行提案池 · Phase 2',
+                    subtitle: '即将推出',
                     enabled: false,
                   ),
                   const _DrawerItem(
                     icon: Icons.flag_outlined,
                     inactiveIcon: Icons.flag_outlined,
                     label: '目标',
-                    subtitle: '长期锚点与进展日志 · Phase 2',
+                    subtitle: '即将推出',
                     enabled: false,
                   ),
                 ],
@@ -767,6 +837,7 @@ class _FloatingTopBar extends StatelessWidget {
     required this.unreadCount,
     required this.hasCompact,
     required this.onOpenDrawer,
+    required this.onBackToChat,
     required this.onTapAssistant,
     required this.onChatMenu,
     required this.onRefreshFeed,
@@ -779,59 +850,73 @@ class _FloatingTopBar extends StatelessWidget {
   final int unreadCount;
   final bool hasCompact;
   final VoidCallback onOpenDrawer;
+  final VoidCallback onBackToChat;
   final VoidCallback onTapAssistant;
   final ValueChanged<String> onChatMenu;
   final VoidCallback onRefreshFeed;
 
+  static const double _avatarSize = 58.0;
+  static const double _buttonHitSize = 48.0;
+  static const double _buttonTopOffset = (_avatarSize - _buttonHitSize) / 2;
+
   @override
   Widget build(BuildContext context) {
-    final p = context.talaria;
     final textTheme = Theme.of(context).textTheme;
+    final isChat = index == 0;
 
-    return Container(
-      color: p.canvas,
-      child: SafeArea(
-        bottom: false,
-        child: Padding(
-          padding: EdgeInsets.fromLTRB(16, 8, 16, index == 0 ? 6 : 10),
-          child: Row(
-            crossAxisAlignment: index == 0 ? CrossAxisAlignment.start : CrossAxisAlignment.center,
-            children: [
-              FloatingCircleButton(
-                tooltip: '打开导航',
-                showBadge: unreadCount > 0,
-                onPressed: onOpenDrawer,
-                icon: const MinimalMenuIcon(),
+    return SafeArea(
+      bottom: false,
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(16, 8, 16, isChat ? 4 : 8),
+        child: Row(
+          crossAxisAlignment: isChat ? CrossAxisAlignment.start : CrossAxisAlignment.center,
+          children: [
+            Padding(
+              padding: EdgeInsets.only(top: isChat ? _buttonTopOffset : 0),
+              child: isChat
+                  ? FloatingCircleButton(
+                      tooltip: '打开导航',
+                      showBadge: unreadCount > 0,
+                      onPressed: onOpenDrawer,
+                      icon: const MinimalMenuIcon(),
+                    )
+                  : FloatingCircleButton(
+                      tooltip: '返回',
+                      onPressed: onBackToChat,
+                      icon: const Icon(Icons.arrow_back_ios_new_rounded, size: 18),
+                    ),
+            ),
+            Expanded(
+              child: Center(
+                child: switch (index) {
+                  0 => _AssistantHeroIdentity(
+                      config: config,
+                      chat: chat,
+                      profile: profile,
+                      avatarSize: _avatarSize,
+                      onTap: onTapAssistant,
+                    ),
+                  _ => Text(
+                      '动态',
+                      style: textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
+                    ),
+                },
               ),
-              Expanded(
-                child: Center(
-                  child: switch (index) {
-                    0 => _AssistantHeroIdentity(
-                        config: config,
-                        chat: chat,
-                        profile: profile,
-                        onTap: onTapAssistant,
-                      ),
-                    _ => Text(
-                        '动态',
-                        style: textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
-                      ),
-                  },
-                ),
-              ),
-              if (index == 0)
-                _FloatingMenuButton(
-                  hasCompact: hasCompact,
-                  onSelected: onChatMenu,
-                )
-              else
-                FloatingCircleButton(
-                  tooltip: '刷新动态',
-                  onPressed: onRefreshFeed,
-                  icon: const Icon(Icons.refresh_rounded),
-                ),
-            ],
-          ),
+            ),
+            Padding(
+              padding: EdgeInsets.only(top: isChat ? _buttonTopOffset : 0),
+              child: isChat
+                  ? _FloatingMenuButton(
+                      hasCompact: hasCompact,
+                      onSelected: onChatMenu,
+                    )
+                  : FloatingCircleButton(
+                      tooltip: '刷新动态',
+                      onPressed: onRefreshFeed,
+                      icon: const Icon(Icons.refresh_rounded),
+                    ),
+            ),
+          ],
         ),
       ),
     );
@@ -892,18 +977,20 @@ class _FloatingMenuButton extends StatelessWidget {
   }
 }
 
-/// Muse-inspired centered assistant badge with overlapping floating name pill.
+/// Centered circular assistant avatar with an independent floating name pill below.
 class _AssistantHeroIdentity extends StatelessWidget {
   const _AssistantHeroIdentity({
     required this.config,
     required this.chat,
     required this.profile,
+    required this.avatarSize,
     required this.onTap,
   });
 
   final AppConfig config;
   final ChatState chat;
   final ProfileInfo? profile;
+  final double avatarSize;
   final VoidCallback onTap;
 
   @override
@@ -933,43 +1020,38 @@ class _AssistantHeroIdentity extends StatelessWidget {
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 210, minHeight: 48),
             child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+              padding: const EdgeInsets.fromLTRB(6, 0, 6, 2),
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Stack(
-                    alignment: Alignment.topCenter,
-                    children: [
-                      AssistantAvatar(
-                        avatarUrl: avatar,
-                        size: 46,
-                        thinking: chat.streaming,
-                        elevated: false,
+                  AssistantAvatar(
+                    avatarUrl: avatar,
+                    size: avatarSize,
+                    thinking: chat.streaming,
+                    elevated: true,
+                    circular: true,
+                  ),
+                  const SizedBox(height: 6),
+                  Container(
+                    key: const ValueKey('hero-name-pill'),
+                    constraints: const BoxConstraints(maxWidth: 190),
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 3.5),
+                    decoration: BoxDecoration(
+                      color: p.elevated,
+                      borderRadius: BorderRadius.circular(999),
+                      border: Border.all(color: p.hairline),
+                      boxShadow: p.pillShadow,
+                    ),
+                    child: Text(
+                      name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: textTheme.labelMedium?.copyWith(
+                        color: p.textPrimary,
+                        fontWeight: FontWeight.w700,
+                        height: 1.15,
                       ),
-                      Padding(
-                        padding: const EdgeInsets.only(top: 36),
-                        child: Container(
-                          constraints: const BoxConstraints(maxWidth: 190),
-                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 3.5),
-                          decoration: BoxDecoration(
-                            color: p.elevated,
-                            borderRadius: BorderRadius.circular(999),
-                            border: Border.all(color: p.hairline),
-                            boxShadow: p.pillShadow,
-                          ),
-                          child: Text(
-                            name,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: textTheme.labelMedium?.copyWith(
-                              color: p.textPrimary,
-                              fontWeight: FontWeight.w700,
-                              height: 1.15,
-                            ),
-                          ),
-                        ),
-                      ),
-                    ],
+                    ),
                   ),
                   if (activeHint != null)
                     Padding(
@@ -1187,7 +1269,7 @@ class _MessageSearchDialogState extends State<_MessageSearchDialog> {
               child: query.isEmpty
                   ? Center(
                       child: Text(
-                        '在主对话的连续时间线里查找内容',
+                        '输入关键词搜索',
                         style: Theme.of(context).textTheme.bodySmall?.copyWith(color: p.textSubtle),
                       ),
                     )

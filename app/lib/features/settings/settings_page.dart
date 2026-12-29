@@ -49,7 +49,7 @@ class SettingsPage extends ConsumerWidget {
       ServerConnectionStatus.online => '$model · 在线 · ${hermesHealthLabel(health)}',
       ServerConnectionStatus.degraded => '$model · ${hermesHealthLabel(health)}',
       ServerConnectionStatus.offline =>
-        config.isConfigured ? 'Talaria Server 未连接' : '尚未配置服务器连接',
+        config.isConfigured ? 'Talaria Server 未连接' : '未配置',
     };
     final bottomInset = MediaQuery.viewPaddingOf(context).bottom;
 
@@ -167,7 +167,6 @@ class SettingsPage extends ConsumerWidget {
               _SettingsMenuEntry(
                 icon: Icons.info_outline_rounded,
                 title: '关于 Talaria',
-                value: 'Phase 1',
                 onTap: () => _open(context, const AboutSettingsPage()),
               ),
             ],

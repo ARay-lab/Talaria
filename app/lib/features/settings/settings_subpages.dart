@@ -71,12 +71,10 @@ class SettingsScaffold extends StatelessWidget {
 class _SettingsSection extends StatelessWidget {
   const _SettingsSection({
     required this.title,
-    required this.subtitle,
     required this.children,
   });
 
   final String title;
-  final String subtitle;
   final List<Widget> children;
 
   @override
@@ -88,24 +86,12 @@ class _SettingsSection extends StatelessWidget {
       children: [
         Padding(
           padding: const EdgeInsets.fromLTRB(6, 0, 6, 8),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                title,
-                style: textTheme.titleSmall?.copyWith(
-                  color: p.textPrimary,
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-              if (subtitle.isNotEmpty) ...[
-                const SizedBox(height: 2),
-                Text(
-                  subtitle,
-                  style: textTheme.labelSmall?.copyWith(color: p.textSubtle, height: 1.4),
-                ),
-              ],
-            ],
+          child: Text(
+            title,
+            style: textTheme.titleSmall?.copyWith(
+              color: p.textPrimary,
+              fontWeight: FontWeight.w700,
+            ),
           ),
         ),
         Container(
@@ -222,7 +208,7 @@ class _ConnectionSettingsPageState extends ConsumerState<ConnectionSettingsPage>
       if (!mounted) return;
       setState(() {
         _connectionMessage =
-            config.isConfigured ? '配置已保存，正在后台刷新连接与时间线…' : '配置已保存（尚未填写 Token）';
+            config.isConfigured ? '已保存，正在连接…' : '已保存，缺少 Token';
         _connectionStatus =
             config.isConfigured ? null : ServerConnectionStatus.offline;
       });
@@ -243,7 +229,7 @@ class _ConnectionSettingsPageState extends ConsumerState<ConnectionSettingsPage>
     final config = _collect();
     if (!config.isConfigured) {
       setState(() {
-        _connectionMessage = '请先填写服务器地址和 Bearer Token';
+        _connectionMessage = '请填写地址和 Token';
         _connectionStatus = ServerConnectionStatus.offline;
       });
       return;
@@ -314,7 +300,6 @@ class _ConnectionSettingsPageState extends ConsumerState<ConnectionSettingsPage>
         children: [
           _SettingsSection(
             title: '服务器配置',
-            subtitle: '填写 HomeLab / Tailscale 地址与 Talaria Server 的 Bearer Token',
             children: [
               TextField(
                 controller: _urlController,
@@ -639,7 +624,7 @@ class _AssistantIdentitySettingsPageState extends ConsumerState<AssistantIdentit
             ),
             child: Column(
               children: [
-                AssistantAvatar(avatarUrl: previewAvatar, size: 64),
+                AssistantAvatar(avatarUrl: previewAvatar, size: 64, circular: true),
                 const SizedBox(height: 10),
                 Container(
                   padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
@@ -664,15 +649,14 @@ class _AssistantIdentitySettingsPageState extends ConsumerState<AssistantIdentit
           const SizedBox(height: 16),
           _SettingsSection(
             title: '名称与头像',
-            subtitle: '保存后会持久化到服务端；留空时恢复默认名称与 Talaria 图标',
             children: [
               TextField(
                 controller: _nameController,
                 enabled: !_saving,
                 onChanged: (_) => setState(() => _nameEdited = true),
                 decoration: const InputDecoration(
-                  labelText: '助手名称（可选）',
-                  hintText: '留空则恢复服务端默认名称',
+                  labelText: '助手名称',
+                  hintText: '留空使用默认',
                 ),
               ),
               const SizedBox(height: 12),
@@ -715,8 +699,8 @@ class _AssistantIdentitySettingsPageState extends ConsumerState<AssistantIdentit
                 keyboardType: TextInputType.url,
                 autocorrect: false,
                 decoration: const InputDecoration(
-                  labelText: '头像地址（可选）',
-                  hintText: 'https://example.com/avatar.png 或留空恢复默认',
+                  labelText: '头像地址',
+                  hintText: '图片 URL 或留空恢复默认',
                 ),
               ),
               const SizedBox(height: 14),
@@ -757,7 +741,6 @@ class AppearanceSettingsPage extends ConsumerWidget {
         children: [
           _SettingsSection(
             title: '显示与阅读',
-            subtitle: '调整此设备上的浅深色外观与正文字号',
             children: [
               _SegmentedSettingRow<String>(
                 label: '主题',
@@ -787,7 +770,6 @@ class ChatSettingsPage extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final p = context.talaria;
-    final textTheme = Theme.of(context).textTheme;
     final prefs = ref.watch(displayPrefs);
     final bottomInset = MediaQuery.viewPaddingOf(context).bottom;
 
@@ -798,7 +780,6 @@ class ChatSettingsPage extends ConsumerWidget {
         children: [
           _SettingsSection(
             title: '对话偏好',
-            subtitle: '控制工具调用展示与助手回复期间的发送行为',
             children: [
               _SegmentedSettingRow<String>(
                 label: '工具调用',
@@ -812,11 +793,6 @@ class ChatSettingsPage extends ConsumerWidget {
                 value: prefs['interrupt'] ?? '排队',
                 options: const [('排队', '排队'), ('直接插嘴', '直接插嘴')],
                 onChanged: (v) => ref.read(displayPrefs.notifier).set('interrupt', v),
-              ),
-              const SizedBox(height: 12),
-              Text(
-                '排队会依次发送，等待中的消息仅显示在输入框顶部；直接插嘴会先停止当前回复。',
-                style: textTheme.labelSmall?.copyWith(color: p.textSubtle, height: 1.45),
               ),
             ],
           ),
@@ -879,7 +855,7 @@ class _NotificationSettingsPageState extends ConsumerState<NotificationSettingsP
     await _refreshPermissions();
     if (mounted) {
       ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-        SnackBar(content: Text(ok ? '通知权限已允许' : '请在系统设置中允许 Talaria 通知权限')),
+        SnackBar(content: Text(ok ? '已允许通知' : '请在系统设置中开启通知')),
       );
     }
   }
@@ -889,7 +865,7 @@ class _NotificationSettingsPageState extends ConsumerState<NotificationSettingsP
     await _refreshPermissions();
     if (mounted) {
       ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-        SnackBar(content: Text(ok ? '已引导加入电池优化白名单' : '请在系统电池设置中将 Talaria 设为不限制')),
+        SnackBar(content: Text(ok ? '已加入电池白名单' : '请在系统电池设置中设为不限制')),
       );
     }
   }
@@ -898,7 +874,7 @@ class _NotificationSettingsPageState extends ConsumerState<NotificationSettingsP
     final ok = await NativeBridge.openConnectionNotificationSettings();
     if (!ok && mounted) {
       ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-        const SnackBar(content: Text('暂时无法打开保活通知设置，请在保活通知出现后重试')),
+        const SnackBar(content: Text('保活通知出现后可管理')),
       );
     }
   }
@@ -906,7 +882,6 @@ class _NotificationSettingsPageState extends ConsumerState<NotificationSettingsP
   @override
   Widget build(BuildContext context) {
     final p = context.talaria;
-    final textTheme = Theme.of(context).textTheme;
     final prefs = ref.watch(displayPrefs);
     final bottomInset = MediaQuery.viewPaddingOf(context).bottom;
 
@@ -917,7 +892,6 @@ class _NotificationSettingsPageState extends ConsumerState<NotificationSettingsP
         children: [
           _SettingsSection(
             title: '提醒方式',
-            subtitle: '控制何时在系统通知栏推送新消息提醒',
             children: [
               _SegmentedSettingRow<String>(
                 label: '消息通知',
@@ -930,12 +904,10 @@ class _NotificationSettingsPageState extends ConsumerState<NotificationSettingsP
           const SizedBox(height: 18),
           _SettingsSection(
             title: '系统权限',
-            subtitle: '按需授权以保证后台实时接收主动消息与系统通知',
             children: [
               _PermissionRow(
                 icon: Icons.notifications_active_outlined,
                 title: '通知权限',
-                subtitle: 'Android 13+ 需要授予通知权限',
                 granted: _notificationGranted,
                 onTap: _requestNotification,
               ),
@@ -943,7 +915,7 @@ class _NotificationSettingsPageState extends ConsumerState<NotificationSettingsP
               _PermissionRow(
                 icon: Icons.battery_saver_outlined,
                 title: '电池白名单',
-                subtitle: '将 Talaria 设为不限制电量，避免后台断连',
+                subtitle: '避免后台断连',
                 granted: _batteryIgnored,
                 onTap: _requestBattery,
               ),
@@ -952,18 +924,11 @@ class _NotificationSettingsPageState extends ConsumerState<NotificationSettingsP
                 _PermissionRow(
                   icon: Icons.notifications_paused_outlined,
                   title: '后台保活通知',
-                  subtitle: '在系统设置中单独管理「后台保活连接」通知',
+                  subtitle: '可单独关闭',
                   granted: null,
                   onTap: _openConnectionNotificationSettings,
                 ),
               ],
-              const SizedBox(height: 12),
-              Text(
-                '配置服务器后，后台连接会自动启动并请求低优先级静默通知。'
-                'Android 8 及以上系统首次显示保活通知后，可返回本页单独管理该渠道。'
-                '关闭该渠道不会影响重要提醒与助手主动消息通知，系统仍可能显示前台服务状态。',
-                style: textTheme.labelSmall?.copyWith(color: p.textSubtle, height: 1.45),
-              ),
             ],
           ),
         ],
@@ -976,7 +941,7 @@ class _PermissionRow extends StatelessWidget {
   const _PermissionRow({
     required this.icon,
     required this.title,
-    required this.subtitle,
+    this.subtitle = '',
     required this.granted,
     required this.onTap,
   });
@@ -1022,11 +987,13 @@ class _PermissionRow extends StatelessWidget {
                         fontWeight: FontWeight.w600,
                       ),
                     ),
-                    const SizedBox(height: 2),
-                    Text(
-                      subtitle,
-                      style: textTheme.labelSmall?.copyWith(color: p.textSubtle),
-                    ),
+                    if (subtitle.isNotEmpty) ...[
+                      const SizedBox(height: 2),
+                      Text(
+                        subtitle,
+                        style: textTheme.labelSmall?.copyWith(color: p.textSubtle),
+                      ),
+                    ],
                   ],
                 ),
               ),
@@ -1253,7 +1220,6 @@ class _WakeupSettingsPageState extends ConsumerState<WakeupSettingsPage> {
         children: [
           _SettingsSection(
             title: '无法加载',
-            subtitle: '请确认服务器连接后重试',
             children: [
               if (_error != null)
                 Text(
@@ -1280,7 +1246,6 @@ class _WakeupSettingsPageState extends ConsumerState<WakeupSettingsPage> {
       children: [
         _SettingsSection(
           title: '随机唤醒',
-          subtitle: '服务端会在后台随机预检，条件合适时以独立轻会话让 Hermes 自主判断是否主动联系你',
           children: [
             Row(
               children: [
@@ -1296,13 +1261,13 @@ class _WakeupSettingsPageState extends ConsumerState<WakeupSettingsPage> {
                           fontWeight: FontWeight.w600,
                         ),
                       ),
-                      const SizedBox(height: 2),
-                      Text(
-                        !data.configured
-                            ? '服务端未配置独立唤醒入口，仅可保存设置和试跑预检'
-                            : config.enabled ? '已开启 · 到期后按概率放行' : '已关闭 · 不会触发后台预检',
-                        style: textTheme.labelSmall?.copyWith(color: p.textSubtle),
-                      ),
+                      if (!data.configured) ...[
+                        const SizedBox(height: 2),
+                        Text(
+                          '服务端未配置唤醒',
+                          style: textTheme.labelSmall?.copyWith(color: p.textSubtle),
+                        ),
+                      ],
                     ],
                   ),
                 ),
@@ -1320,11 +1285,6 @@ class _WakeupSettingsPageState extends ConsumerState<WakeupSettingsPage> {
                 color: p.textPrimary,
                 fontWeight: FontWeight.w600,
               ),
-            ),
-            const SizedBox(height: 2),
-            Text(
-              '静默时段内不会唤醒，支持跨午夜或同日区间',
-              style: textTheme.labelSmall?.copyWith(color: p.textSubtle),
             ),
             const SizedBox(height: 10),
             Row(
@@ -1352,7 +1312,6 @@ class _WakeupSettingsPageState extends ConsumerState<WakeupSettingsPage> {
             Divider(height: 22, color: p.hairline),
             _WakeupStepperRow(
               label: '每日唤醒上限',
-              subtitle: '按自然日计数，每天 00:00 清零',
               value: config.maxWakeupsPerDay,
               min: 1,
               max: 20,
@@ -1362,7 +1321,6 @@ class _WakeupSettingsPageState extends ConsumerState<WakeupSettingsPage> {
             Divider(height: 22, color: p.hairline),
             _WakeupStepperRow(
               label: '每日消息条数上限',
-              subtitle: '只统计自主唤醒消息，强制试唤醒可额外发送一条',
               value: config.maxMessagesPerDay,
               min: 1,
               max: 20,
@@ -1388,7 +1346,6 @@ class _WakeupSettingsPageState extends ConsumerState<WakeupSettingsPage> {
         const SizedBox(height: 16),
         _SettingsSection(
           title: '今日状态与最近记录',
-          subtitle: '按配置时区自然日 00:00 清零；保留最近 50 条执行记录',
           children: [
             Wrap(
               spacing: 8,
@@ -1488,22 +1445,12 @@ class _WakeupSettingsPageState extends ConsumerState<WakeupSettingsPage> {
                     Icon(Icons.tune_rounded, size: 20, color: p.textPrimary),
                     const SizedBox(width: 12),
                     Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            '高级设置',
-                            style: textTheme.titleSmall?.copyWith(
-                              color: p.textPrimary,
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                          const SizedBox(height: 2),
-                          Text(
-                            '冷却时长、放行概率、防打扰与补充指引',
-                            style: textTheme.labelSmall?.copyWith(color: p.textSubtle),
-                          ),
-                        ],
+                      child: Text(
+                        '高级设置',
+                        style: textTheme.titleSmall?.copyWith(
+                          color: p.textPrimary,
+                          fontWeight: FontWeight.w700,
+                        ),
                       ),
                     ),
                     Icon(
@@ -1579,7 +1526,7 @@ class _WakeupSettingsPageState extends ConsumerState<WakeupSettingsPage> {
                     onChanged: (value) =>
                         _updateConfig((c) => c.copyWith(customPrompt: value)),
                     decoration: const InputDecoration(
-                      hintText: '留空使用默认通用提示，填写后会追加在默认提示末尾',
+                      hintText: '留空使用默认',
                     ),
                   ),
                 ],
@@ -1647,7 +1594,6 @@ class _WakeupTimeChip extends StatelessWidget {
 class _WakeupStepperRow extends StatelessWidget {
   const _WakeupStepperRow({
     required this.label,
-    required this.subtitle,
     required this.value,
     required this.min,
     required this.max,
@@ -1655,7 +1601,6 @@ class _WakeupStepperRow extends StatelessWidget {
   });
 
   final String label;
-  final String subtitle;
   final int value;
   final int min;
   final int max;
@@ -1668,23 +1613,13 @@ class _WakeupStepperRow extends StatelessWidget {
     return Row(
       children: [
         Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                label,
-                style: textTheme.bodyMedium?.copyWith(
-                  fontSize: 14.5,
-                  color: p.textPrimary,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-              const SizedBox(height: 2),
-              Text(
-                subtitle,
-                style: textTheme.labelSmall?.copyWith(color: p.textSubtle),
-              ),
-            ],
+          child: Text(
+            label,
+            style: textTheme.bodyMedium?.copyWith(
+              fontSize: 14.5,
+              color: p.textPrimary,
+              fontWeight: FontWeight.w600,
+            ),
           ),
         ),
         const SizedBox(width: 8),
@@ -1939,7 +1874,6 @@ class AboutSettingsPage extends ConsumerWidget {
         children: [
           _SettingsSection(
             title: 'Talaria',
-            subtitle: 'Phase 1 · 独立自托管 Hermes 个人助手客户端',
             children: [
               Row(
                 children: [
@@ -1947,8 +1881,11 @@ class AboutSettingsPage extends ConsumerWidget {
                   const SizedBox(width: 12),
                   Expanded(
                     child: Text(
-                      '单一连续时间线 · OpenUI 原生卡片 · 动态 Feed · MCP 主动触达',
-                      style: textTheme.bodySmall?.copyWith(color: p.textMuted, height: 1.45),
+                      '自托管个人助手',
+                      style: textTheme.bodyMedium?.copyWith(
+                        color: p.textPrimary,
+                        fontWeight: FontWeight.w600,
+                      ),
                     ),
                   ),
                 ],

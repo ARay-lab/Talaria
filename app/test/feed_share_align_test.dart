@@ -113,15 +113,14 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.textContaining('监控变化'), findsNothing);
-    expect(find.textContaining('静默汇聚'), findsOneWidget);
-    expect(find.textContaining('调整动态方向'), findsOneWidget);
-
-    await tester.enterText(find.byType(TextField), '多写健康美食，早报精简到 5 条');
-    await tester.tap(find.byTooltip('告诉助手调整动态方向'));
-    await tester.pumpAndSettle();
-
-    expect(openedChat, isTrue);
-    expect(container.read(draftProvider), '请帮我调整动态内容方向与口味：多写健康美食，早报精简到 5 条');
+    expect(find.text('暂无动态'), findsOneWidget);
+    expect(find.text('新动态会出现在这里'), findsOneWidget);
+    expect(find.textContaining('调整动态方向'), findsNothing);
+    expect(find.byType(TextField), findsNothing);
+    expect(find.text('全部'), findsNothing);
+    expect(find.text('未读'), findsNothing);
+    expect(find.text('喜欢'), findsNothing);
+    expect(openedChat, isFalse);
   });
 
   testWidgets('Feed list shows summary only, opens detail page for full markdown, and supports like/dislike & quote',
@@ -180,7 +179,10 @@ void main() {
     expect(find.textContaining('仅在详情页完整展开'), findsNothing);
     expect(find.text('阅读全文'), findsOneWidget);
     expect(find.text('已收藏'), findsNothing);
-    expect(find.text('喜欢'), findsOneWidget);
+    // Filter pills are removed; cards still expose like/dislike icon actions.
+    expect(find.text('全部'), findsNothing);
+    expect(find.text('喜欢'), findsNothing);
+    expect(find.byTooltip('喜欢'), findsWidgets);
 
     // Like first item.
     await tester.tap(find.byTooltip('喜欢').first);
@@ -233,8 +235,8 @@ void main() {
     await tester.tap(find.byTooltip('打开导航'));
     await tester.pumpAndSettle();
 
-    expect(find.text('AI 可执行提案池 · Phase 2'), findsOneWidget);
-    expect(find.text('长期锚点与进展日志 · Phase 2'), findsOneWidget);
+    expect(find.text('即将推出'), findsNWidgets(2));
+    expect(find.textContaining('Phase 2'), findsNothing);
     expect(find.textContaining('灵感沉淀'), findsNothing);
     expect(find.text('长期目标追踪 · Phase 2'), findsNothing);
     expect(find.textContaining('飞鞋'), findsNothing);
@@ -1225,11 +1227,11 @@ void main() {
           if (startLiked) {'id': 1, 'feedback': 'like'},
         ]);
         if (!inDetail) {
-          await tester.tap(find.text('喜欢'));
-          await tester.pumpAndSettle();
-          expect(find.text('跨设备修订号动态'), startLiked ? findsOneWidget : findsNothing);
-          await tester.tap(find.text('全部'));
-          await tester.pumpAndSettle();
+          expect(find.text('跨设备修订号动态'), findsOneWidget);
+          expect(
+            find.byTooltip(startLiked ? '取消喜欢' : '喜欢'),
+            findsOneWidget,
+          );
         }
 
         // Only a fresh tap may use B's revision.
@@ -1289,14 +1291,15 @@ void main() {
     await controller.waitForIdle();
   });
 
-  testWidgets('Switching server clears FeedPage top direction draft input', (tester) async {
+  testWidgets('FeedPage omits direction input bar and reloads cleanly on server switch',
+      (tester) async {
     SharedPreferences.setMockInitialValues({
       'talaria.server_url': 'http://server-a.test',
       'talaria.token': 'tok-a',
     });
     final prefs = await SharedPreferences.getInstance();
     final api = _FeedTestApi(
-      [],
+      [const FeedItem(id: 1, title: '旧动态')],
       config: const AppConfig(serverUrl: 'http://server-a.test', token: 'tok-a'),
     );
     addTearDown(api.close);
@@ -1310,6 +1313,7 @@ void main() {
       ],
     );
     addTearDown(container.dispose);
+    await container.read(feedControllerProvider.notifier).refresh();
 
     await tester.pumpWidget(
       UncontrolledProviderScope(
@@ -1322,13 +1326,14 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    await tester.enterText(find.byType(TextField), 'A-private-direction');
-    await tester.pump();
-    expect(find.text('A-private-direction'), findsOneWidget);
+    expect(find.byType(TextField), findsNothing);
+    expect(find.text('旧动态'), findsOneWidget);
 
+    api.items.clear();
     await container.read(feedControllerProvider.notifier).resetAndLoad();
     await tester.pumpAndSettle();
-    expect(find.text('A-private-direction'), findsNothing);
+    expect(find.text('旧动态'), findsNothing);
+    expect(find.text('暂无动态'), findsOneWidget);
   });
 
   test('Disposing ProviderContainer while cache queue is pending does not throw', () async {

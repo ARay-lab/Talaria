@@ -383,7 +383,7 @@ void main() {
 
   testWidgets('missing wakeup profile allows preflight but disables force', (tester) async {
     final api = await openWakeupSettings(tester, configured: false);
-    expect(find.textContaining('服务端未配置独立唤醒入口'), findsOneWidget);
+    expect(find.text('服务端未配置唤醒'), findsOneWidget);
     await tester.tap(find.text('强制试唤醒一次'));
     await tester.pumpAndSettle();
     expect(api.triggers, isEmpty);

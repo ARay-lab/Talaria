@@ -48,10 +48,12 @@ class FeedPage extends ConsumerStatefulWidget {
   const FeedPage({
     super.key,
     required this.onOpenChat,
+    this.topContentPadding = 0.0,
     this.onOpenSettings,
   });
 
   final VoidCallback onOpenChat;
+  final double topContentPadding;
   final VoidCallback? onOpenSettings;
 
   @override
@@ -59,22 +61,6 @@ class FeedPage extends ConsumerStatefulWidget {
 }
 
 class _FeedPageState extends ConsumerState<FeedPage> {
-  final _customController = TextEditingController();
-
-  @override
-  void dispose() {
-    _customController.dispose();
-    super.dispose();
-  }
-
-  void _adjustDirection() {
-    final text = _customController.text.trim();
-    if (text.isEmpty) return;
-    _customController.clear();
-    ref.read(draftProvider.notifier).set('请帮我调整动态内容方向与口味：$text');
-    widget.onOpenChat();
-  }
-
   void _talkAbout(FeedItem item, {int? expectedFeedGeneration}) {
     if (expectedFeedGeneration != null &&
         expectedFeedGeneration != ref.read(feedControllerProvider).generation) {
@@ -108,115 +94,85 @@ class _FeedPageState extends ConsumerState<FeedPage> {
 
   @override
   Widget build(BuildContext context) {
-    ref.listen<int>(feedControllerProvider.select((s) => s.generation), (_, __) {
-      if (_customController.text.isNotEmpty) {
-        _customController.clear();
-      }
-    });
     final state = ref.watch(feedControllerProvider);
-    final filter = ref.watch(feedFilterProvider);
     final p = context.talaria;
     final textTheme = Theme.of(context).textTheme;
-
-    final filtered = switch (filter) {
-      FeedFilter.all => state.items,
-      FeedFilter.unread => state.items.where((i) => !i.isRead).toList(),
-      FeedFilter.liked => state.items.where((i) => i.isLiked).toList(),
-    };
-
+    final items = state.items;
     final bottomInset = MediaQuery.viewPaddingOf(context).bottom;
+    final topPad = widget.topContentPadding;
 
-    return Column(
+    return Stack(
       children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 4, 16, 10),
-          child: Container(
-            padding: const EdgeInsets.fromLTRB(14, 0, 2, 0),
-            decoration: BoxDecoration(
-              color: p.elevated,
-              borderRadius: BorderRadius.circular(999),
-              border: Border.all(color: p.hairline),
-              boxShadow: p.cardShadow,
-            ),
-            child: Row(
-              children: [
-                const TalariaWingMark(size: 16),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: TextField(
-                    controller: _customController,
-                    onSubmitted: (_) => _adjustDirection(),
-                    textInputAction: TextInputAction.send,
-                    decoration: InputDecoration(
-                      hintText: '调整动态方向，例如：多写健康美食、早报精简到 5 条…',
-                      hintStyle: textTheme.bodySmall?.copyWith(color: p.textSubtle),
-                      filled: false,
-                      isDense: true,
-                      border: InputBorder.none,
-                      enabledBorder: InputBorder.none,
-                      focusedBorder: InputBorder.none,
-                      contentPadding: const EdgeInsets.symmetric(vertical: 12),
+        Positioned.fill(
+          child: RefreshIndicator(
+            edgeOffset: topPad,
+            onRefresh: () => ref.read(feedControllerProvider.notifier).refresh(),
+            child: items.isEmpty
+                ? ListView(
+                    physics: const AlwaysScrollableScrollPhysics(),
+                    padding: EdgeInsets.fromLTRB(28, topPad + 72, 28, 24 + bottomInset),
+                    children: [
+                      if (state.loading)
+                        const Center(child: TalariaWingMark(size: 36, animated: true))
+                      else ...[
+                        Center(
+                          child: Container(
+                            width: 56,
+                            height: 56,
+                            decoration: BoxDecoration(
+                              color: p.surfaceSoft,
+                              shape: BoxShape.circle,
+                            ),
+                            child: Icon(
+                              Icons.dynamic_feed_outlined,
+                              size: 26,
+                              color: p.textSubtle,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 16),
+                        Text(
+                          '暂无动态',
+                          textAlign: TextAlign.center,
+                          style: textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
+                        ),
+                        const SizedBox(height: 6),
+                        Text(
+                          '新动态会出现在这里',
+                          textAlign: TextAlign.center,
+                          style: textTheme.bodySmall?.copyWith(color: p.textMuted, height: 1.5),
+                        ),
+                      ],
+                    ],
+                  )
+                : ListView.builder(
+                    physics: const AlwaysScrollableScrollPhysics(),
+                    padding: EdgeInsets.fromLTRB(
+                      16,
+                      topPad + (state.error != null ? 54 : 6),
+                      16,
+                      24 + bottomInset,
                     ),
-                    style: textTheme.bodySmall?.copyWith(color: p.textPrimary),
+                    itemCount: items.length,
+                    itemBuilder: (context, index) {
+                      final item = items[index];
+                      final gen = state.generation;
+                      return FeedCard(
+                        key: ValueKey('feed-$gen-${item.id}'),
+                        item: item,
+                        generation: gen,
+                        onOpenDetail: () => unawaited(_openDetail(item, expectedGeneration: gen)),
+                        onTalk: () => _talkAbout(item, expectedFeedGeneration: gen),
+                      );
+                    },
                   ),
-                ),
-                SizedBox(
-                  width: 48,
-                  height: 48,
-                  child: IconButton(
-                    tooltip: '告诉助手调整动态方向',
-                    padding: EdgeInsets.zero,
-                    onPressed: _adjustDirection,
-                    icon: Container(
-                      width: 34,
-                      height: 34,
-                      decoration: BoxDecoration(
-                        color: p.accentSoft,
-                        shape: BoxShape.circle,
-                      ),
-                      alignment: Alignment.center,
-                      child: Icon(Icons.arrow_upward_rounded, size: 17, color: p.accent),
-                    ),
-                  ),
-                ),
-              ],
-            ),
           ),
         ),
-        if (state.items.isNotEmpty)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
-            child: Align(
-              alignment: Alignment.centerLeft,
-              child: SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                child: Row(
-                  children: [
-                    _FilterPill(
-                      label: '全部',
-                      selected: filter == FeedFilter.all,
-                      onTap: () => ref.read(feedFilterProvider.notifier).set(FeedFilter.all),
-                    ),
-                    const SizedBox(width: 8),
-                    _FilterPill(
-                      label: state.unreadCount > 0 ? '未读 · ${state.unreadCount}' : '未读',
-                      selected: filter == FeedFilter.unread,
-                      onTap: () => ref.read(feedFilterProvider.notifier).set(FeedFilter.unread),
-                    ),
-                    const SizedBox(width: 8),
-                    _FilterPill(
-                      label: '喜欢',
-                      selected: filter == FeedFilter.liked,
-                      onTap: () => ref.read(feedFilterProvider.notifier).set(FeedFilter.liked),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ),
         if (state.error != null)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+          Positioned(
+            top: topPad + 4,
+            left: 16,
+            right: 16,
             child: Container(
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
               decoration: BoxDecoration(
@@ -239,121 +195,7 @@ class _FeedPageState extends ConsumerState<FeedPage> {
               ),
             ),
           ),
-        Expanded(
-          child: RefreshIndicator(
-            onRefresh: () => ref.read(feedControllerProvider.notifier).refresh(),
-            child: filtered.isEmpty
-                ? ListView(
-                    physics: const AlwaysScrollableScrollPhysics(),
-                    padding: EdgeInsets.fromLTRB(28, 72, 28, 24 + bottomInset),
-                    children: [
-                      if (state.loading)
-                        const Center(child: TalariaWingMark(size: 36, animated: true))
-                      else ...[
-                        Center(
-                          child: Container(
-                            width: 56,
-                            height: 56,
-                            decoration: BoxDecoration(
-                              color: p.surfaceSoft,
-                              shape: BoxShape.circle,
-                            ),
-                            child: Icon(
-                              Icons.dynamic_feed_outlined,
-                              size: 26,
-                              color: p.textSubtle,
-                            ),
-                          ),
-                        ),
-                        const SizedBox(height: 16),
-                        Text(
-                          state.items.isEmpty ? '暂无动态' : '该筛选下暂无动态',
-                          textAlign: TextAlign.center,
-                          style: textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
-                        ),
-                        const SizedBox(height: 6),
-                        Text(
-                          state.items.isEmpty
-                              ? 'Hermes 的定时简报、个性化短文与非紧急汇总会静默汇聚在这里。\n也可以在上方告诉助手你想调整的内容方向与口味。'
-                              : '切换上方筛选标签，查看其他动态条目。',
-                          textAlign: TextAlign.center,
-                          style: textTheme.bodySmall?.copyWith(color: p.textMuted, height: 1.55),
-                        ),
-                      ],
-                    ],
-                  )
-                : ListView.builder(
-                    physics: const AlwaysScrollableScrollPhysics(),
-                    padding: EdgeInsets.fromLTRB(16, 2, 16, 24 + bottomInset),
-                    itemCount: filtered.length,
-                    itemBuilder: (context, index) {
-                      final item = filtered[index];
-                      final gen = state.generation;
-                      return FeedCard(
-                        key: ValueKey('feed-$gen-${item.id}'),
-                        item: item,
-                        generation: gen,
-                        onOpenDetail: () => unawaited(_openDetail(item, expectedGeneration: gen)),
-                        onTalk: () => _talkAbout(item, expectedFeedGeneration: gen),
-                      );
-                    },
-                  ),
-          ),
-        ),
       ],
-    );
-  }
-}
-
-class _FilterPill extends StatelessWidget {
-  const _FilterPill({
-    required this.label,
-    required this.selected,
-    required this.onTap,
-  });
-
-  final String label;
-  final bool selected;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final p = context.talaria;
-    final radius = BorderRadius.circular(999);
-    return Semantics(
-      button: true,
-      selected: selected,
-      enabled: true,
-      child: Material(
-        color: Colors.transparent,
-        borderRadius: radius,
-        child: InkWell(
-          borderRadius: radius,
-          onTap: onTap,
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
-            child: Center(
-              child: AnimatedContainer(
-                duration: const Duration(milliseconds: 160),
-                curve: Curves.easeOutCubic,
-                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
-                decoration: BoxDecoration(
-                  color: selected ? p.textPrimary : p.surfaceSoft,
-                  borderRadius: radius,
-                ),
-                child: Text(
-                  label,
-                  style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                        color: selected ? p.canvas : p.textMuted,
-                        fontWeight: FontWeight.w600,
-                        fontFeatures: const [FontFeature.tabularFigures()],
-                      ),
-                ),
-              ),
-            ),
-          ),
-        ),
-      ),
     );
   }
 }
@@ -378,7 +220,7 @@ class FeedCard extends ConsumerWidget {
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
       ..showSnackBar(
-        const SnackBar(content: Text('已标记不感兴趣，后续将减少此类内容')),
+        const SnackBar(content: Text('已标记不感兴趣')),
       );
   }
 
@@ -616,7 +458,7 @@ class _FeedDetailPageState extends ConsumerState<FeedDetailPage> {
     messenger
       ..hideCurrentSnackBar()
       ..showSnackBar(
-        const SnackBar(content: Text('已标记不感兴趣，后续将减少此类内容')),
+        const SnackBar(content: Text('已标记不感兴趣')),
       );
   }
 

@@ -68,7 +68,7 @@ void main() {
     expect(find.text('和 Hermes 聊聊吧'), findsOneWidget);
     expect(find.textContaining('尚未连接服务器'), findsOneWidget);
     expect(find.text('发消息给 Hermes…'), findsNothing);
-    expect(find.text('先配置服务器，再开始对话'), findsOneWidget);
+    expect(find.text('先配置服务器'), findsOneWidget);
 
     await tester.tap(find.byTooltip('打开导航'));
     await tester.pumpAndSettle();
@@ -109,13 +109,12 @@ void main() {
     expect(find.text('通知权限'), findsOneWidget);
     expect(find.text('电池白名单'), findsOneWidget);
     expect(find.text('后台保活通知'), findsNothing);
-    expect(find.textContaining('首次显示保活通知后'), findsOneWidget);
+    expect(find.textContaining('首次显示保活通知后'), findsNothing);
     keepalivePosted = true;
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     await tester.pumpAndSettle();
     expect(find.text('后台保活通知'), findsOneWidget);
-    expect(find.textContaining('不会影响重要提醒与助手主动消息通知'), findsOneWidget);
     expect(find.text('开启保活'), findsNothing);
     expect(find.text('停止服务'), findsNothing);
     await tester.ensureVisible(find.text('后台保活通知'));
@@ -135,7 +134,8 @@ void main() {
     await tester.tap(find.text('动态').last);
     await tester.pumpAndSettle();
     expect(find.text('暂无动态'), findsOneWidget);
-    expect(find.textContaining('调整动态方向'), findsOneWidget);
+    expect(find.text('新动态会出现在这里'), findsOneWidget);
+    expect(find.textContaining('调整动态方向'), findsNothing);
   });
 
   testWidgets('ShareIntakeSheet rotates client_request_id when note is edited after failure', (tester) async {

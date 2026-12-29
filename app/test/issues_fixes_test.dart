@@ -727,11 +727,11 @@ void main() {
     transform.value = Matrix4.diagonal3Values(2.0, 2.0, 1.0);
     await tester.pump();
 
-    // Outer GestureDetector must have onVerticalDragUpdate == null when zoomed.
-    final outerDetector = tester.widget<GestureDetector>(
-      find.ancestor(of: find.byType(InteractiveViewer), matching: find.byType(GestureDetector)).last,
+    // Outer RawGestureDetector detaches downward dismiss drag when zoomed.
+    final outerDetector = tester.widget<RawGestureDetector>(
+      find.ancestor(of: find.byType(InteractiveViewer), matching: find.byType(RawGestureDetector)).first,
     );
-    expect(outerDetector.onVerticalDragUpdate, isNull);
+    expect(outerDetector.gestures.length, 2); // Only Tap + DoubleTap remain.
 
     // Dragging vertically while zoomed must NOT dismiss the preview.
     await tester.dragFrom(const Offset(400, 300), const Offset(0, 180));
@@ -1787,7 +1787,7 @@ void main() {
     expect(controller.offset, lessThan(settledBottom - 200));
   });
 
-  testWidgets('#43 top header AssistantAvatar disables elevation shadow to keep fade clean',
+  testWidgets('#43 top header AssistantAvatar uses circular elevated avatar with name pill below',
       (tester) async {
     SharedPreferences.setMockInitialValues({
       'talaria.server_url': 'http://fake.test',
@@ -1816,8 +1816,14 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    final avatar = tester.widget<AssistantAvatar>(find.byType(AssistantAvatar).first);
-    expect(avatar.elevated, isFalse);
+    final avatarFinder = find.byType(AssistantAvatar).first;
+    final avatar = tester.widget<AssistantAvatar>(avatarFinder);
+    expect(avatar.circular, isTrue);
+    expect(avatar.size, inInclusiveRange(56.0, 60.0));
+    expect(avatar.elevated, isTrue);
+    final avatarRect = tester.getRect(avatarFinder);
+    final pillRect = tester.getRect(find.byKey(const ValueKey('hero-name-pill')));
+    expect(pillRect.top, greaterThanOrEqualTo(avatarRect.bottom));
   });
 
   testWidgets('#54 & #55: AI bubble has footer copy/quote icons, native SelectionArea, and composer unfocuses on tap/keyboard hide',
