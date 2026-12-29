@@ -1,6 +1,7 @@
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -21,6 +22,29 @@ import 'package:talaria/features/home_shell.dart';
 import 'package:talaria/features/settings/settings_page.dart';
 import 'package:talaria/features/settings/settings_subpages.dart';
 import 'package:talaria/features/share/share_intake_sheet.dart';
+
+class _SavePicker extends FilePickerPlatform {
+  final saves = <({String name, String mime, Uint8List bytes})>[];
+  Uri? result;
+
+  @override
+  Future<Uri?> saveFile({
+    required String fileName,
+    required Uint8List bytes,
+    required String mimeType,
+    String? dialogTitle,
+    String? initialDirectory,
+    List<String>? allowedExtensions,
+    Function(FilePickerStatus)? onFileSaving,
+    DarwinOptions darwinOptions = const DarwinOptions(),
+    WindowsOptions windowsOptions = const WindowsOptions(),
+    LinuxOptions linuxOptions = const LinuxOptions(),
+    WebOptions webOptions = const WebOptions(),
+  }) async {
+    saves.add((name: fileName, mime: mimeType, bytes: bytes));
+    return result;
+  }
+}
 
 class _PolishTestApi extends TalariaApi {
   _PolishTestApi({
@@ -284,6 +308,20 @@ void main() {
     tester.view.resetViewInsets();
     await tester.pumpAndSettle();
 
+    // Rotate with a landscape keyboard, including the AnimatedSize transition.
+    tester.view.physicalSize = const Size(844, 390);
+    tester.view.viewInsets = const FakeViewPadding(bottom: 240);
+    await tester.pump();
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(tester.getSize(fieldFinder).height, greaterThanOrEqualTo(48));
+    expect(tester.widget<TextField>(fieldFinder).controller!.text, multilineDraft);
+    expect(find.byTooltip('缩小输入框').hitTestable(), findsOneWidget);
+    expect(find.byTooltip('发送').hitTestable(), findsOneWidget);
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.resetViewInsets();
+    await tester.pumpAndSettle();
+
     // Tap shrink -> restores normal multiline height and send action.
     await tester.tap(find.byTooltip('缩小输入框'));
     await tester.pumpAndSettle();
@@ -412,7 +450,7 @@ void main() {
           home: const Scaffold(
             body: AttachmentList(
               attachments: [
-                AttachmentInfo(id: 'img1', filename: 'photo.png', kind: 'image'),
+                AttachmentInfo(id: 'img1', filename: 'photo.png', kind: 'image', mimeType: 'image/png'),
               ],
             ),
           ),
@@ -438,6 +476,24 @@ void main() {
     expect(tester.getRect(closeBtn).top, lessThan(100));
     expect(tester.getRect(saveBtn).right, greaterThan(300));
     expect(tester.getRect(saveBtn).bottom, greaterThan(700));
+
+    final previousPicker = FilePickerPlatform.instance;
+    final picker = _SavePicker();
+    FilePickerPlatform.instance = picker;
+    addTearDown(() => FilePickerPlatform.instance = previousPicker);
+    await tester.tap(saveBtn);
+    await tester.pumpAndSettle();
+    expect(picker.saves.single.name, 'photo.png');
+    expect(picker.saves.single.mime, 'image/png');
+    expect(picker.saves.single.bytes, orderedEquals(bytes));
+    expect(find.text('图片已保存'), findsNothing);
+    picker.result = Uri.parse('content://documents/photo.png');
+    await tester.tap(saveBtn);
+    await tester.pumpAndSettle();
+    expect(picker.saves, hasLength(2));
+    expect(find.text('图片已保存'), findsWidgets);
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
 
     double closeOpacity() => tester
         .widget<AnimatedOpacity>(find.byKey(const ValueKey('image-preview-close-opacity')))
@@ -485,10 +541,43 @@ void main() {
     await tester.pumpAndSettle();
     expect(transform.value.getMaxScaleOnAxis(), closeTo(1.0, 0.05));
 
+    // A rejected upward swipe must release the pointer for the next gesture.
+    await tester.dragFrom(const Offset(195, 422), const Offset(0, -150));
+    await tester.pumpAndSettle();
+    expect(viewerFinder, findsOneWidget);
+
     // Single-finger downward swipe dismisses when back at 1.0x.
     await tester.dragFrom(const Offset(195, 422), const Offset(0, 200));
     await tester.pumpAndSettle();
     expect(viewerFinder, findsNothing);
+  });
+
+  testWidgets('File download uses the system picker and keeps the original bytes', (tester) async {
+    final previousPicker = FilePickerPlatform.instance;
+    final picker = _SavePicker()..result = Uri.parse('content://documents/data.bin');
+    FilePickerPlatform.instance = picker;
+    addTearDown(() => FilePickerPlatform.instance = previousPicker);
+    final bytes = Uint8List.fromList([0, 255, 128, 10]);
+    final api = _PolishTestApi(imageBytes: bytes);
+    addTearDown(api.close);
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [apiProvider.overrideWithValue(api)],
+        child: MaterialApp(
+          theme: TalariaTheme.light(),
+          home: const Scaffold(
+            body: AttachmentList(
+              attachments: [AttachmentInfo(id: 'bin', filename: 'dir/data.bin')],
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.byTooltip('下载附件'));
+    await tester.pumpAndSettle();
+    expect(picker.saves.single.name, 'dir_data.bin');
+    expect(picker.saves.single.bytes, orderedEquals(bytes));
+    expect(find.text('附件已保存'), findsOneWidget);
   });
 
   testWidgets('6 & 7: Feed page has no filter/input bar, and back navigation from Feed or Settings returns to Chat',

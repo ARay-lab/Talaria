@@ -1,11 +1,10 @@
 import 'dart:async';
-import 'dart:io';
 
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:path_provider/path_provider.dart';
 
 import '../../core/api_client.dart';
 import '../../core/brand.dart';
@@ -1046,18 +1045,13 @@ final _imageBytes = FutureProvider.autoDispose.family<Uint8List, String>((ref, i
   return Uint8List.fromList(await api.downloadAttachment(id));
 }, retry: (_, _) => null);
 
-Future<File> _saveBytesToDownloads({
-  required List<int> bytes,
-  required String filename,
-}) async {
-  final docs = await getApplicationDocumentsDirectory();
-  final dir = Directory('${docs.path}/talaria_downloads');
-  await dir.create(recursive: true);
-  final rawName = filename.trim().isEmpty ? 'image_${DateTime.now().millisecondsSinceEpoch}.png' : filename.trim();
-  final safeName = rawName.replaceAll(RegExp(r'[\\/:*?"<>|]'), '_');
-  final file = File('${dir.path}/$safeName');
-  await file.writeAsBytes(bytes, flush: true);
-  return file;
+Future<Uri?> _saveAttachment(AttachmentInfo attachment, List<int> bytes) {
+  final name = attachment.filename.trim().replaceAll(RegExp(r'[\\/:*?"<>|]'), '_');
+  return FilePicker.saveFile(
+    fileName: name.isEmpty || name == '.' || name == '..' ? 'attachment_${attachment.id}' : name,
+    mimeType: attachment.mimeType,
+    bytes: bytes is Uint8List ? bytes : Uint8List.fromList(bytes),
+  );
 }
 
 class _AttachmentImage extends ConsumerWidget {
@@ -1079,7 +1073,7 @@ class _AttachmentImage extends ConsumerWidget {
           key: ValueKey(constraints.biggest),
           size: constraints.biggest,
           bytes: bytes,
-          filename: attachment.filename,
+          attachment: attachment,
           semanticLabel: attachment.filename,
         ),
       ),
@@ -1148,12 +1142,12 @@ class _ImagePreviewOverlay extends StatefulWidget {
     super.key,
     required this.size,
     required this.bytes,
-    required this.filename,
+    required this.attachment,
     required this.semanticLabel,
   });
 
   final Uint8List bytes;
-  final String filename;
+  final AttachmentInfo attachment;
   final String semanticLabel;
 
   @override
@@ -1299,11 +1293,10 @@ class _ImagePreviewOverlayState extends State<_ImagePreviewOverlay>
     setState(() => _saving = true);
     final messenger = ScaffoldMessenger.maybeOf(scaffoldContext);
     try {
-      final file = await _saveBytesToDownloads(
-        bytes: widget.bytes,
-        filename: widget.filename,
-      );
-      messenger?.showSnackBar(SnackBar(content: Text('已保存到 ${file.path}')));
+      final saved = await _saveAttachment(widget.attachment, widget.bytes);
+      if (saved != null && messenger != null && messenger.mounted) {
+        messenger.showSnackBar(const SnackBar(content: Text('图片已保存')));
+      }
     } catch (e) {
       messenger?.showSnackBar(SnackBar(content: Text('保存失败：$e')));
     } finally {
@@ -1546,24 +1539,23 @@ class _PreviewOverlayCircleButton extends StatelessWidget {
 class _DownOnlyVerticalDragGestureRecognizer extends VerticalDragGestureRecognizer {
   _DownOnlyVerticalDragGestureRecognizer({super.debugOwner});
 
-  final Set<int> _pointers = <int>{};
+  int? _pointer;
 
   @override
   void addAllowedPointer(PointerDownEvent event) {
-    _pointers.add(event.pointer);
-    if (_pointers.length > 1) {
+    if (_pointer != null) {
       resolve(GestureDisposition.rejected);
       return;
     }
+    _pointer = event.pointer;
     super.addAllowedPointer(event);
   }
 
+  // Losing the gesture arena stops tracking before the finger lifts.
   @override
-  void handleEvent(PointerEvent event) {
-    if (event is PointerUpEvent || event is PointerCancelEvent) {
-      _pointers.remove(event.pointer);
-    }
-    super.handleEvent(event);
+  void stopTrackingPointer(int pointer) {
+    if (_pointer == pointer) _pointer = null;
+    super.stopTrackingPointer(pointer);
   }
 
   @override
@@ -1571,10 +1563,6 @@ class _DownOnlyVerticalDragGestureRecognizer extends VerticalDragGestureRecogniz
     PointerDeviceKind pointerDeviceKind,
     double? deviceTouchSlop,
   ) {
-    if (_pointers.length > 1) {
-      resolve(GestureDisposition.rejected);
-      return false;
-    }
     final slop = computeHitSlop(pointerDeviceKind, gestureSettings);
     if (globalDistanceMoved < -slop * 0.5) {
       resolve(GestureDisposition.rejected);
@@ -1641,11 +1629,10 @@ class _FileAttachmentTile extends ConsumerWidget {
               final messenger = ScaffoldMessenger.maybeOf(context);
               try {
                 final bytes = await api.downloadAttachment(attachment.id);
-                final file = await _saveBytesToDownloads(
-                  bytes: bytes,
-                  filename: attachment.filename,
-                );
-                messenger?.showSnackBar(SnackBar(content: Text('已保存到 ${file.path}')));
+                final saved = await _saveAttachment(attachment, bytes);
+                if (saved != null && messenger != null && messenger.mounted) {
+                  messenger.showSnackBar(const SnackBar(content: Text('附件已保存')));
+                }
               } catch (e) {
                 messenger?.showSnackBar(SnackBar(content: Text('下载失败：$e')));
               }

@@ -621,12 +621,19 @@ class _ComposerState extends ConsumerState<Composer> with WidgetsBindingObserver
             ],
             ];
             final multiline = _needsMultilineLayout(context, constraints.maxWidth);
-            final useTwoRow = _expanded || multiline;
-            final showExpandButton = useTwoRow;
+            final showExpandButton = _expanded || multiline;
             const expandBarHeight = 42.0; // 36px button + 6px bottom gap.
             // Keep space for a scrollable quote, queue or attachment strip.
             const minEditorHeight = 104.0; // One line, action row and padding.
-            final reservedExpandHeight = showExpandButton ? expandBarHeight : 0.0;
+            // With a landscape keyboard, keep the actions beside the editor.
+            final inlineActions = showExpandButton &&
+                constraints.maxHeight < minEditorHeight + expandBarHeight;
+            final useTwoRow = showExpandButton && !inlineActions;
+            final expandButton = _ExpandComposerButton(
+              expanded: _expanded,
+              onPressed: () => setState(() => _expanded = !_expanded),
+            );
+            final reservedExpandHeight = useTwoRow ? expandBarHeight : 0.0;
             final extrasHeight = extras.isEmpty
                 ? 0.0
                 : (constraints.maxHeight - minEditorHeight - reservedExpandHeight)
@@ -640,7 +647,9 @@ class _ComposerState extends ConsumerState<Composer> with WidgetsBindingObserver
                 : (MediaQuery.sizeOf(context).height - keyboardInset).clamp(0.0, double.infinity);
             final targetExpandedHeight =
                 keyboardInset > 0 ? (availableHeight * 0.55) : (availableHeight * 0.50);
-            final expandedHeight = targetExpandedHeight.clamp(0.0, maxHeight);
+            final expandedHeight = inlineActions || maxHeight < minEditorHeight
+                ? maxHeight
+                : targetExpandedHeight.clamp(minEditorHeight, maxHeight);
 
             final capsule = AnimatedSize(
               duration: const Duration(milliseconds: 220),
@@ -697,8 +706,9 @@ class _ComposerState extends ConsumerState<Composer> with WidgetsBindingObserver
                         children: [
                           addButton,
                           Expanded(
-                            child: buildInputField(_fieldPadding, expanded: false),
+                            child: buildInputField(_fieldPadding, expanded: _expanded),
                           ),
+                          if (inlineActions) SizedBox(height: 48, child: Center(child: expandButton)),
                           actionButton,
                         ],
                       ),
@@ -718,18 +728,19 @@ class _ComposerState extends ConsumerState<Composer> with WidgetsBindingObserver
                       ),
                     ),
                   ),
-                if (showExpandButton)
+                if (useTwoRow)
                   Padding(
                     padding: const EdgeInsets.only(right: 4, bottom: 6),
                     child: Align(
                       alignment: Alignment.centerRight,
-                      child: _ExpandComposerButton(
-                        expanded: _expanded,
-                        onPressed: () => setState(() => _expanded = !_expanded),
-                      ),
+                      child: expandButton,
                     ),
                   ),
-                capsule,
+                // Clamp the animation itself when rotation shrinks the viewport.
+                ConstrainedBox(
+                  constraints: BoxConstraints(maxHeight: maxHeight),
+                  child: capsule,
+                ),
               ],
             );
           },
