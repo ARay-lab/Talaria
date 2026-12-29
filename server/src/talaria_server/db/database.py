@@ -184,6 +184,48 @@ class Database:
 
         await self._migrate_goals(conn)
         await self._migrate_ideas(conn)
+        await self._migrate_wakeup(conn)
+
+    async def _migrate_wakeup(self, conn: aiosqlite.Connection) -> None:
+        # Fresh installs already created the tables via SCHEMA_SQL; older databases
+        # get the same idempotent DDL here so upgrades never require manual steps.
+        await conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS app_settings (
+                key TEXT PRIMARY KEY,
+                value_json TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+            """
+        )
+        await conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS wakeup_state (
+                id INTEGER PRIMARY KEY CHECK(id = 1),
+                day_key TEXT NOT NULL,
+                am_wakeups INTEGER NOT NULL DEFAULT 0,
+                pm_wakeups INTEGER NOT NULL DEFAULT 0,
+                daily_sent INTEGER NOT NULL DEFAULT 0,
+                last_wakeup_at TEXT,
+                last_sent_at TEXT,
+                last_check_at TEXT,
+                updated_at TEXT NOT NULL
+            )
+            """
+        )
+        await conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS wakeup_logs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                checked_at TEXT NOT NULL,
+                triggered INTEGER NOT NULL DEFAULT 0,
+                outcome TEXT NOT NULL,
+                reason TEXT NOT NULL DEFAULT "",
+                sent_message_id INTEGER,
+                details_json TEXT NOT NULL DEFAULT '{}'
+            )
+            """
+        )
 
     async def _migrate_goals(self, conn: aiosqlite.Connection) -> None:
         cols = await self._table_columns(conn, "goals")

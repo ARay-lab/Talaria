@@ -190,6 +190,7 @@ class HermesClient:
         headers = {}
         if settings.hermes_api_key:
             headers["Authorization"] = f"Bearer {settings.hermes_api_key}"
+        self._wakeup_transport = transport
         self._owns_client = client is None
         self._client = client or httpx.AsyncClient(
             base_url=settings.hermes_base_url.rstrip("/"),
@@ -344,6 +345,56 @@ class HermesClient:
                 )
             async for event in iter_hermes_events(response.aiter_lines()):
                 yield event
+
+    async def wakeup_turn(
+        self,
+        prompt: str,
+        *,
+        conversation: str,
+        session_key: str,
+    ) -> str:
+        """Run a one-off lightweight Hermes session for autonomous wakeups.
+
+        This never writes to Talaria's chat history; Hermes may still call the
+        Talaria MCP tools (e.g. ``talaria_send_wakeup_message``) during the run.
+        """
+        if not self.settings.wakeup_configured:
+            raise HermesError("未配置独立的唤醒服务")
+        payload = {
+            "model": self.settings.hermes_model,
+            "input": prompt,
+            "stream": True,
+            "store": False,
+            "conversation": conversation,
+        }
+        headers = {
+            "Accept": "text/event-stream",
+            "X-Hermes-Session-Key": session_key,
+        }
+        text = ""
+        # Do not inherit the main client's bearer token, cookies or base URL.
+        headers["Authorization"] = f"Bearer {self.settings.wakeup_hermes_key}"
+        async with httpx.AsyncClient(
+            base_url=self.settings.wakeup_hermes_url,
+            timeout=httpx.Timeout(self.settings.hermes_timeout_seconds, connect=10.0),
+            transport=self._wakeup_transport,
+            trust_env=False,
+        ) as client, client.stream(
+            "POST", "/v1/responses", json=payload, headers=headers
+        ) as response:
+            if response.status_code >= 400:
+                body = await response.aread()
+                raise HermesError(
+                    f"Hermes API {response.status_code}: {_extract_error(body, response.status_code)}"
+                )
+            async for event in iter_hermes_events(response.aiter_lines()):
+                if event.kind == "delta":
+                    text += event.text
+                elif event.kind == "completed":
+                    return event.text or text
+                elif event.kind in {"failed", "cancelled"}:
+                    raise HermesError(event.error or "Hermes 唤醒失败")
+        raise HermesError("Hermes 唤醒流结束，未收到完成事件")
 
     async def get_commands(self) -> list[dict[str, Any]]:
         try:

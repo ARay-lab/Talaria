@@ -103,6 +103,24 @@ Tools:
 
 All `/mcp` requests require `Authorization: Bearer <TALARIA_TOKEN>`.
 
+## Optional autonomous wakeups
+
+Use a separate Hermes profile or instance with a different API URL and API key.
+Set `TALARIA_WAKEUP_HERMES_URL`, `TALARIA_WAKEUP_HERMES_KEY` and a unique
+`TALARIA_WAKEUP_MCP_TOKEN` on Talaria Server. Configure that profile using
+[the wakeup MCP example](../hermes-skill/wakeup.config.example.yaml). Give it
+only the wakeup token and no access to the main profile's tools or credentials.
+Restart Talaria Server and reload MCP in the dedicated profile.
+
+The dedicated endpoint `/mcp/wakeup` accepts only the wakeup token and exposes
+only `talaria_send_wakeup_message(text, wakeup_id)`. Without isolation settings,
+preflight and configuration remain available, but scheduled and forced calls
+are disabled. Set `TALARIA_WAKEUP_SCHEDULER_ENABLED=false` to disable just the timer.
+
+Manual callers should keep the same `client_request_id` on retries. SQLite
+retains a small receipt for each admitted manual request beyond the 50 recent
+logs so an interrupted response cannot cause a second send.
+
 ## REST / SSE / WebSocket summary
 
 All REST and WS endpoints require Bearer auth. WSS accepts `Authorization` header

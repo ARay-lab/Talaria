@@ -9,6 +9,7 @@ import 'package:path_provider/path_provider.dart';
 import '../../core/api_client.dart';
 import '../../core/brand.dart';
 import '../../core/config.dart';
+import '../../core/models.dart';
 import '../../core/native_bridge.dart';
 import '../../core/providers.dart';
 import '../../core/theme.dart';
@@ -930,6 +931,874 @@ class _PermissionRow extends StatelessWidget {
       ),
     );
   }
+}
+
+final wakeupSettingsProvider = FutureProvider<WakeupSettingsData?>((ref) async {
+  final api = ref.watch(apiProvider);
+  if (api == null) return null;
+  try {
+    return await api.getWakeupSettings();
+  } on TalariaApiException {
+    return null;
+  }
+});
+
+/// Subpage 7: Randomized autonomous wakeup settings.
+class WakeupSettingsPage extends ConsumerStatefulWidget {
+  const WakeupSettingsPage({super.key});
+
+  @override
+  ConsumerState<WakeupSettingsPage> createState() => _WakeupSettingsPageState();
+}
+
+class _WakeupSettingsPageState extends ConsumerState<WakeupSettingsPage> {
+  final TextEditingController _customPromptController = TextEditingController();
+  WakeupSettingsData? _data;
+  WakeupConfig? _config;
+  bool _loading = true;
+  bool _saving = false;
+  bool _triggering = false;
+  bool _advancedExpanded = false;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    Future.microtask(_load);
+  }
+
+  @override
+  void dispose() {
+    _customPromptController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _load() async {
+    final api = ref.read(apiProvider);
+    if (api == null) {
+      if (mounted) {
+        setState(() {
+          _loading = false;
+          _error = '尚未配置服务器连接';
+        });
+      }
+      return;
+    }
+    if (mounted) {
+      setState(() {
+        _loading = true;
+        _error = null;
+      });
+    }
+    try {
+      final data = await api.getWakeupSettings();
+      if (!mounted) return;
+      _applyData(data);
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _loading = false;
+          _error = '加载随机唤醒设置失败：$e';
+        });
+      }
+    }
+  }
+
+  void _applyData(WakeupSettingsData data, {bool syncConfig = true}) {
+    if (!mounted) return;
+    setState(() {
+      if (syncConfig) {
+        _config = data.config;
+        _customPromptController.text = data.config.customPrompt;
+        _data = data;
+      } else {
+        _data = WakeupSettingsData(
+          configured: data.configured,
+          config: _data?.config ?? data.config,
+          state: data.state,
+          recentLogs: data.recentLogs,
+        );
+      }
+      _loading = false;
+      _error = null;
+    });
+  }
+
+  void _updateConfig(WakeupConfig Function(WakeupConfig) update) {
+    final config = _config;
+    if (config == null) return;
+    setState(() => _config = update(config));
+  }
+
+  void _toast(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  Future<void> _save() async {
+    if (_saving || _config == null) return;
+    final api = ref.read(apiProvider);
+    if (api == null) {
+      _toast('尚未配置服务器连接');
+      return;
+    }
+    setState(() => _saving = true);
+    try {
+      final baseline = _data!.config.toJson();
+      final changes = _config!.toJson()
+        ..removeWhere((key, value) => baseline[key] == value);
+      final updated = await api.patchWakeupSettings(changes);
+      if (!mounted) return;
+      _applyData(updated);
+      ref.invalidate(wakeupSettingsProvider);
+      _toast('随机唤醒设置已保存');
+    } catch (e) {
+      _toast('保存失败：$e');
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  Future<void> _trigger({required bool dryRun, required bool force}) async {
+    if (_triggering) return;
+    final api = ref.read(apiProvider);
+    if (api == null) {
+      _toast('尚未配置服务器连接');
+      return;
+    }
+    setState(() => _triggering = true);
+    try {
+      final result = await api.triggerWakeup(dryRun: dryRun, force: force);
+      if (!mounted) return;
+      _applyData(result.data, syncConfig: false);
+      ref.invalidate(wakeupSettingsProvider);
+      final label = result.log?.outcomeLabel ?? '已执行';
+      final reason = result.log?.reason.trim() ?? '';
+      final prefix = dryRun ? '试跑预检' : '试唤醒';
+      _toast(reason.isEmpty ? '$prefix：$label' : '$prefix：$label · $reason');
+    } catch (e) {
+      _toast('执行失败：$e');
+    } finally {
+      if (mounted) setState(() => _triggering = false);
+    }
+  }
+
+  Future<void> _pickTime({required bool start}) async {
+    final config = _config;
+    if (config == null) return;
+    final raw = start ? config.quietStart : config.quietEnd;
+    final parts = raw.split(':');
+    final initial = TimeOfDay(
+      hour: int.tryParse(parts.isNotEmpty ? parts[0] : '') ?? (start ? 23 : 8),
+      minute: int.tryParse(parts.length > 1 ? parts[1] : '') ?? 0,
+    );
+    final picked = await showTimePicker(
+      context: context,
+      initialTime: initial,
+      helpText: start ? '选择静默开始时间' : '选择静默结束时间',
+      builder: (context, child) => MediaQuery(
+        data: MediaQuery.of(context).copyWith(alwaysUse24HourFormat: true),
+        child: child ?? const SizedBox.shrink(),
+      ),
+    );
+    if (picked == null || !mounted) return;
+    final hour = picked.hour.toString().padLeft(2, '0');
+    final minute = picked.minute.toString().padLeft(2, '0');
+    final formatted = '$hour:$minute';
+    _updateConfig(
+      (c) => start ? c.copyWith(quietStart: formatted) : c.copyWith(quietEnd: formatted),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final bottomInset = MediaQuery.viewPaddingOf(context).bottom;
+    return SettingsScaffold(
+      title: '随机唤醒',
+      body: _buildBody(context, bottomInset),
+    );
+  }
+
+  Widget _buildBody(BuildContext context, double bottomInset) {
+    final p = context.talaria;
+    final textTheme = Theme.of(context).textTheme;
+    final padding = EdgeInsets.fromLTRB(16, 4, 16, 36 + bottomInset);
+    if (_loading && _config == null) {
+      return const Center(child: CircularProgressIndicator());
+    }
+    final config = _config;
+    if (config == null) {
+      return ListView(
+        padding: padding,
+        children: [
+          _SettingsSection(
+            title: '无法加载',
+            subtitle: '请确认服务器连接后重试',
+            children: [
+              if (_error != null)
+                Text(
+                  _error!,
+                  style: textTheme.bodySmall?.copyWith(color: p.danger, height: 1.4),
+                ),
+              const SizedBox(height: 12),
+              FilledButton.icon(
+                onPressed: _loading ? null : _load,
+                icon: const Icon(Icons.refresh_rounded, size: 17),
+                label: const Text('重试'),
+              ),
+            ],
+          ),
+        ],
+      );
+    }
+    final data = _data ?? const WakeupSettingsData();
+    final state = data.state;
+    final logs = data.recentLogs;
+
+    return ListView(
+      padding: padding,
+      children: [
+        _SettingsSection(
+          title: '随机唤醒',
+          subtitle: '服务端会在后台随机预检，条件合适时以独立轻会话让 Hermes 自主判断是否主动联系你',
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        '启用随机唤醒',
+                        style: textTheme.bodyMedium?.copyWith(
+                          fontSize: 14.5,
+                          color: p.textPrimary,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        !data.configured
+                            ? '服务端未配置独立唤醒入口，仅可保存设置和试跑预检'
+                            : config.enabled ? '已开启 · 到期后按概率放行' : '已关闭 · 不会触发后台预检',
+                        style: textTheme.labelSmall?.copyWith(color: p.textSubtle),
+                      ),
+                    ],
+                  ),
+                ),
+                Switch(
+                  value: config.enabled,
+                  onChanged: (value) => _updateConfig((c) => c.copyWith(enabled: value)),
+                ),
+              ],
+            ),
+            Divider(height: 22, color: p.hairline),
+            Text(
+              '睡眠静默',
+              style: textTheme.bodyMedium?.copyWith(
+                fontSize: 14.5,
+                color: p.textPrimary,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            const SizedBox(height: 2),
+            Text(
+              '静默时段内不会唤醒，支持跨午夜或同日区间',
+              style: textTheme.labelSmall?.copyWith(color: p.textSubtle),
+            ),
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                Expanded(
+                  child: _WakeupTimeChip(
+                    label: '开始',
+                    time: config.quietStart,
+                    onTap: () => _pickTime(start: true),
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                  child: Icon(Icons.arrow_forward_rounded, size: 18, color: p.textSubtle),
+                ),
+                Expanded(
+                  child: _WakeupTimeChip(
+                    label: '结束',
+                    time: config.quietEnd,
+                    onTap: () => _pickTime(start: false),
+                  ),
+                ),
+              ],
+            ),
+            Divider(height: 22, color: p.hairline),
+            _WakeupStepperRow(
+              label: '每半天唤醒上限',
+              subtitle: '00:00–11:59 与 12:00–23:59 分别计数',
+              value: config.maxWakeupsPerHalfDay,
+              min: 1,
+              max: 10,
+              onChanged: (value) =>
+                  _updateConfig((c) => c.copyWith(maxWakeupsPerHalfDay: value)),
+            ),
+            Divider(height: 22, color: p.hairline),
+            _WakeupStepperRow(
+              label: '每日消息条数上限',
+              subtitle: '只统计自主唤醒消息，强制试唤醒可额外发送一条',
+              value: config.maxMessagesPerDay,
+              min: 1,
+              max: 20,
+              onChanged: (value) =>
+                  _updateConfig((c) => c.copyWith(maxMessagesPerDay: value)),
+            ),
+            const SizedBox(height: 14),
+            FilledButton.icon(
+              onPressed: _saving ? null : _save,
+              icon: _saving
+                  ? const SizedBox(
+                      width: 15,
+                      height: 15,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.check_rounded, size: 17),
+              label: Text(_saving ? '保存中…' : '保存设置'),
+            ),
+          ],
+        ),
+        const SizedBox(height: 16),
+        _buildAdvancedCard(context, config),
+        const SizedBox(height: 16),
+        _SettingsSection(
+          title: '今日状态与最近记录',
+          subtitle: '按配置时区自然日 00:00 清零；保留最近 50 条执行记录',
+          children: [
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                _WakeupStatusPill(label: '上午已唤醒', value: '${state.amWakeups} 次'),
+                _WakeupStatusPill(label: '下午已唤醒', value: '${state.pmWakeups} 次'),
+                _WakeupStatusPill(label: '今日已发送', value: '${state.dailySent} 条'),
+              ],
+            ),
+            const SizedBox(height: 12),
+            _WakeupStatusLine(label: '统计日期', value: state.dayKey.isEmpty ? '—' : state.dayKey),
+            _WakeupStatusLine(label: '上次唤醒', value: _formatIsoTime(state.lastWakeupAt)),
+            _WakeupStatusLine(label: '上次发送', value: _formatIsoTime(state.lastSentAt)),
+            if (state.timezone != null && state.timezone!.isNotEmpty)
+              _WakeupStatusLine(label: '时区', value: state.timezone!),
+            Divider(height: 22, color: p.hairline),
+            Text(
+              '最近执行记录',
+              style: textTheme.bodyMedium?.copyWith(
+                fontSize: 14.5,
+                color: p.textPrimary,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            const SizedBox(height: 8),
+            if (logs.isEmpty)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 6),
+                child: Text(
+                  '暂无执行记录',
+                  style: textTheme.bodySmall?.copyWith(color: p.textSubtle),
+                ),
+              )
+            else ...[
+              for (var i = 0; i < logs.take(10).length; i++) ...[
+                if (i > 0) Divider(height: 16, color: p.hairline),
+                _WakeupLogRow(log: logs[i]),
+              ],
+              if (logs.length > 10)
+                Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: Text(
+                    '仅显示最近 10 条，共 ${logs.length} 条',
+                    style: textTheme.labelSmall?.copyWith(color: p.textSubtle),
+                  ),
+                ),
+            ],
+            const SizedBox(height: 16),
+            OutlinedButton.icon(
+              onPressed: _triggering ? null : () => _trigger(dryRun: true, force: false),
+              icon: _triggering
+                  ? const SizedBox(
+                      width: 15,
+                      height: 15,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.fact_check_outlined, size: 17),
+              label: const Text('试跑预检'),
+            ),
+            const SizedBox(height: 10),
+            FilledButton.tonalIcon(
+              style: FilledButton.styleFrom(
+                backgroundColor: p.surfaceSoft,
+                foregroundColor: p.textPrimary,
+              ),
+              onPressed: _triggering || !data.configured ? null : () => _trigger(dryRun: false, force: true),
+              icon: const Icon(Icons.bolt_rounded, size: 17),
+              label: const Text('强制试唤醒一次'),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget _buildAdvancedCard(BuildContext context, WakeupConfig config) {
+    final p = context.talaria;
+    final textTheme = Theme.of(context).textTheme;
+    return Container(
+      decoration: BoxDecoration(
+        color: p.elevated,
+        borderRadius: BorderRadius.circular(24),
+        boxShadow: p.cardShadow,
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Material(
+            color: Colors.transparent,
+            child: InkWell(
+              onTap: () => setState(() => _advancedExpanded = !_advancedExpanded),
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Row(
+                  children: [
+                    Icon(Icons.tune_rounded, size: 20, color: p.textPrimary),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            '高级设置',
+                            style: textTheme.titleSmall?.copyWith(
+                              color: p.textPrimary,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            '冷却时长、放行概率、防打扰与补充指引',
+                            style: textTheme.labelSmall?.copyWith(color: p.textSubtle),
+                          ),
+                        ],
+                      ),
+                    ),
+                    Icon(
+                      _advancedExpanded
+                          ? Icons.expand_less_rounded
+                          : Icons.expand_more_rounded,
+                      color: p.textSubtle,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          if (_advancedExpanded)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Divider(height: 1, color: p.hairline),
+                  const SizedBox(height: 14),
+                  _WakeupSliderSetting(
+                    label: '冷却时长（小时）',
+                    valueText: '${config.cooldownHours.toStringAsFixed(1)} 小时',
+                    value: config.cooldownHours.clamp(0.5, 24.0).toDouble(),
+                    min: 0.5,
+                    max: 24.0,
+                    divisions: 47,
+                    onChanged: (v) {
+                      final rounded = (v * 2).round() / 2;
+                      _updateConfig((c) => c.copyWith(cooldownHours: rounded));
+                    },
+                  ),
+                  const SizedBox(height: 8),
+                  _WakeupSliderSetting(
+                    label: '放行概率（%）',
+                    valueText: '${(config.probability * 100).round()}%',
+                    value: config.probability.clamp(0.05, 1.0).toDouble(),
+                    min: 0.05,
+                    max: 1.0,
+                    divisions: 19,
+                    onChanged: (v) {
+                      final rounded = (v * 100).round() / 100;
+                      _updateConfig((c) => c.copyWith(probability: rounded));
+                    },
+                  ),
+                  const SizedBox(height: 8),
+                  _WakeupSliderSetting(
+                    label: '聊天后防打扰（分钟）',
+                    valueText: '${config.recentChatGraceMinutes} 分钟',
+                    value: config.recentChatGraceMinutes.clamp(0, 240).toDouble(),
+                    min: 0,
+                    max: 240,
+                    divisions: 24,
+                    onChanged: (v) {
+                      final rounded = (v / 10).round() * 10;
+                      _updateConfig((c) => c.copyWith(recentChatGraceMinutes: rounded));
+                    },
+                  ),
+                  const SizedBox(height: 10),
+                  Text(
+                    '补充指引（可选）',
+                    style: textTheme.bodySmall?.copyWith(
+                      color: p.textPrimary,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  TextField(
+                    controller: _customPromptController,
+                    minLines: 2,
+                    maxLines: 4,
+                    onChanged: (value) =>
+                        _updateConfig((c) => c.copyWith(customPrompt: value)),
+                    decoration: const InputDecoration(
+                      hintText: '留空使用默认通用提示，填写后会追加在默认提示末尾',
+                    ),
+                  ),
+                ],
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _WakeupTimeChip extends StatelessWidget {
+  const _WakeupTimeChip({
+    required this.label,
+    required this.time,
+    required this.onTap,
+  });
+
+  final String label;
+  final String time;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.talaria;
+    final textTheme = Theme.of(context).textTheme;
+    return Material(
+      color: p.surfaceSoft,
+      borderRadius: BorderRadius.circular(14),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          child: Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      label,
+                      style: textTheme.labelSmall?.copyWith(color: p.textSubtle),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      time,
+                      style: textTheme.titleMedium?.copyWith(
+                        color: p.textPrimary,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              Icon(Icons.schedule_rounded, size: 18, color: p.textSubtle),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _WakeupStepperRow extends StatelessWidget {
+  const _WakeupStepperRow({
+    required this.label,
+    required this.subtitle,
+    required this.value,
+    required this.min,
+    required this.max,
+    required this.onChanged,
+  });
+
+  final String label;
+  final String subtitle;
+  final int value;
+  final int min;
+  final int max;
+  final ValueChanged<int> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.talaria;
+    final textTheme = Theme.of(context).textTheme;
+    return Row(
+      children: [
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                label,
+                style: textTheme.bodyMedium?.copyWith(
+                  fontSize: 14.5,
+                  color: p.textPrimary,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              const SizedBox(height: 2),
+              Text(
+                subtitle,
+                style: textTheme.labelSmall?.copyWith(color: p.textSubtle),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(width: 8),
+        IconButton(
+          tooltip: '减少$label',
+          visualDensity: VisualDensity.compact,
+          onPressed: value > min ? () => onChanged(value - 1) : null,
+          icon: const Icon(Icons.remove_circle_outline_rounded, size: 21),
+        ),
+        Container(
+          constraints: const BoxConstraints(minWidth: 30),
+          alignment: Alignment.center,
+          child: Text(
+            '$value',
+            style: textTheme.titleSmall?.copyWith(
+              color: p.textPrimary,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+        ),
+        IconButton(
+          tooltip: '增加$label',
+          visualDensity: VisualDensity.compact,
+          onPressed: value < max ? () => onChanged(value + 1) : null,
+          icon: const Icon(Icons.add_circle_outline_rounded, size: 21),
+        ),
+      ],
+    );
+  }
+}
+
+class _WakeupSliderSetting extends StatelessWidget {
+  const _WakeupSliderSetting({
+    required this.label,
+    required this.valueText,
+    required this.value,
+    required this.min,
+    required this.max,
+    required this.divisions,
+    required this.onChanged,
+  });
+
+  final String label;
+  final String valueText;
+  final double value;
+  final double min;
+  final double max;
+  final int divisions;
+  final ValueChanged<double> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.talaria;
+    final textTheme = Theme.of(context).textTheme;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                label,
+                style: textTheme.bodySmall?.copyWith(
+                  color: p.textPrimary,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+            Text(
+              valueText,
+              style: textTheme.labelSmall?.copyWith(
+                color: p.accent,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ],
+        ),
+        Slider(
+          value: value,
+          min: min,
+          max: max,
+          divisions: divisions,
+          onChanged: onChanged,
+        ),
+      ],
+    );
+  }
+}
+
+class _WakeupStatusPill extends StatelessWidget {
+  const _WakeupStatusPill({required this.label, required this.value});
+
+  final String label;
+  final String value;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.talaria;
+    final textTheme = Theme.of(context).textTheme;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+      decoration: BoxDecoration(
+        color: p.surfaceSoft,
+        borderRadius: BorderRadius.circular(14),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(label, style: textTheme.labelSmall?.copyWith(color: p.textSubtle)),
+          const SizedBox(height: 2),
+          Text(
+            value,
+            style: textTheme.titleSmall?.copyWith(
+              color: p.textPrimary,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _WakeupStatusLine extends StatelessWidget {
+  const _WakeupStatusLine({required this.label, required this.value});
+
+  final String label;
+  final String value;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.talaria;
+    final textTheme = Theme.of(context).textTheme;
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 3),
+      child: Row(
+        children: [
+          Text(label, style: textTheme.bodySmall?.copyWith(color: p.textMuted)),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Text(
+              value,
+              textAlign: TextAlign.right,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: textTheme.bodySmall?.copyWith(
+                color: p.textPrimary,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _WakeupLogRow extends StatelessWidget {
+  const _WakeupLogRow({required this.log});
+
+  final WakeupLogEntry log;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.talaria;
+    final textTheme = Theme.of(context).textTheme;
+    final (fg, bg) = switch (log.outcome) {
+      'woken_sent' => (p.success, p.successSoft),
+      'woken_error' => (p.danger, p.dangerSoft),
+      'dry_run_ready' => (p.accent, p.accentSoft),
+      _ => (p.textMuted, p.surfaceSoft),
+    };
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(
+              child: Wrap(
+                spacing: 6,
+                runSpacing: 4,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                    decoration: BoxDecoration(
+                      color: bg,
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                    child: Text(
+                      log.outcomeLabel,
+                      style: textTheme.labelSmall?.copyWith(
+                        color: fg,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                  if (log.sentMessageId != null)
+                    Text(
+                      '消息 #${log.sentMessageId}',
+                      style: textTheme.labelSmall?.copyWith(color: p.textSubtle),
+                    ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 8),
+            Text(
+              _formatIsoTime(log.checkedAt),
+              style: textTheme.labelSmall?.copyWith(color: p.textSubtle),
+            ),
+          ],
+        ),
+        if (log.reason.trim().isNotEmpty) ...[
+          const SizedBox(height: 4),
+          Text(
+            log.reason,
+            style: textTheme.bodySmall?.copyWith(color: p.textMuted, height: 1.35),
+          ),
+        ],
+      ],
+    );
+  }
+}
+
+String _formatIsoTime(String? raw) {
+  if (raw == null || raw.trim().isEmpty) return '暂无';
+  final parsed = DateTime.tryParse(raw);
+  if (parsed == null) return raw;
+  final local = parsed.toLocal();
+  String two(int value) => value.toString().padLeft(2, '0');
+  return '${two(local.month)}-${two(local.day)} ${two(local.hour)}:${two(local.minute)}';
 }
 
 /// Subpage 6: About Talaria.

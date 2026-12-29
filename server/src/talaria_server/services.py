@@ -16,6 +16,7 @@ from talaria_server.hermes import HermesError
 from .db.repository import public_attachment
 from .interactions import build_interaction_receipt
 from .turns import ChatService, Conflict
+from .wakeup import WakeupService
 
 
 class NotFound(LookupError):
@@ -43,8 +44,10 @@ class Services:
         self.hermes = hermes
         self.commands = commands
         self.chat = ChatService(self)
+        self.wakeup = WakeupService(self)
 
     async def close(self) -> None:
+        await self.wakeup.close()
         await self.chat.close()
         with suppress(Exception):
             await self.commands.close()
@@ -354,15 +357,18 @@ class Services:
         *,
         notify_level: str = "normal",
         openui_dsl: str | None = None,
+        wakeup_id: str | None = None,
     ) -> tuple[dict[str, Any], Event]:
         segment = await self.repo.get_or_create_active_segment()
-        message = await self.repo.add_message(
-            segment["id"],
-            "assistant",
-            text,
-            openui_dsl=openui_dsl,
-            source_type="proactive",
-        )
+        if wakeup_id is not None:
+            message = await self.wakeup.add_message(
+                wakeup_id, segment["id"], text, openui_dsl
+            )
+        else:
+            message = await self.repo.add_message(
+                segment["id"], "assistant", text,
+                openui_dsl=openui_dsl, source_type="proactive",
+            )
         notify = {
             "level": notify_level,
             "title": self.settings.assistant_name,

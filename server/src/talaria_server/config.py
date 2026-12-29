@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
+from urllib.parse import urlsplit
 
 
 def _bool_env(name: str, default: bool = False) -> bool:
@@ -37,7 +38,34 @@ class Settings:
     assistant_name: str = "Hermes"
     assistant_avatar_url: str | None = None
     max_attachment_bytes: int = 5 * 1024 * 1024
+    wakeup_scheduler_enabled: bool = True
+    wakeup_hermes_url: str | None = None
+    wakeup_hermes_key: str | None = None
+    wakeup_mcp_token: str | None = None
     log_level: str = "INFO"
+
+    @property
+    def wakeup_configured(self) -> bool:
+        # The regular profile has unrestricted notification tools.
+        if not self.wakeup_hermes_url or not self.wakeup_hermes_key or not self.wakeup_mcp_token:
+            return False
+        try:
+            url = urlsplit(self.wakeup_hermes_url)
+            main = urlsplit(self.hermes_base_url)
+            if url.scheme not in {"http", "https"} or not url.hostname or url.username is not None:
+                return False
+            if url.query or url.fragment:
+                return False
+            if (url.hostname, url.port, url.path.rstrip("/")) == (
+                main.hostname, main.port, main.path.rstrip("/")
+            ):
+                return False
+        except ValueError:
+            return False
+        credentials = {self.wakeup_hermes_key, self.wakeup_mcp_token}
+        return len(credentials) == 2 and credentials.isdisjoint(
+            {self.talaria_token, self.hermes_api_key}
+        )
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -61,5 +89,9 @@ class Settings:
             assistant_name=os.getenv("TALARIA_ASSISTANT_NAME", "Hermes"),
             assistant_avatar_url=os.getenv("TALARIA_ASSISTANT_AVATAR_URL"),
             max_attachment_bytes=int(os.getenv("TALARIA_MAX_ATTACHMENT_BYTES", str(5 * 1024 * 1024))),
+            wakeup_hermes_url=os.getenv("TALARIA_WAKEUP_HERMES_URL", "").strip().rstrip("/"),
+            wakeup_hermes_key=os.getenv("TALARIA_WAKEUP_HERMES_KEY", "").strip(),
+            wakeup_mcp_token=os.getenv("TALARIA_WAKEUP_MCP_TOKEN", "").strip(),
+            wakeup_scheduler_enabled=_bool_env("TALARIA_WAKEUP_SCHEDULER_ENABLED", True),
             log_level=os.getenv("TALARIA_LOG_LEVEL", "INFO"),
         )

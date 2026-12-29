@@ -16,12 +16,13 @@ from talaria_server.api import interactions as interactions_api
 from talaria_server.api import messages as messages_api
 from talaria_server.api import profile as profile_api
 from talaria_server.api import share as share_api
+from talaria_server.api import wakeup as wakeup_api
 from talaria_server.api import ws as ws_api
 from talaria_server.config import Settings
 from talaria_server.db import Database, Repository
 from talaria_server.events import EventBus
 from talaria_server.hermes import CommandService, HermesClient
-from talaria_server.mcp import create_mcp_server
+from talaria_server.mcp import create_mcp_server, create_wakeup_mcp_server
 from talaria_server.services import Services
 from talaria_server.turns import Conflict
 
@@ -36,11 +37,11 @@ class McpBearerMiddleware:
         self.token = token
 
     async def __call__(self, scope, receive, send):
-        if scope.get("type") == "http" and scope.get("path", "").rstrip("/") == "/mcp":
+        if scope.get("type") == "http":
             headers = {k.lower(): v for k, v in scope.get("headers", [])}
             auth = headers.get(b"authorization", b"").decode("latin-1")
             provided = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
-            if not provided or not hmac.compare_digest(provided, self.token):
+            if not provided or not hmac.compare_digest(provided.encode(), self.token.encode()):
                 response = JSONResponse(
                     status_code=401,
                     content={"detail": "Invalid or missing bearer token"},
@@ -58,6 +59,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     mcp = create_mcp_server(services_ref)
     mcp_asgi = mcp.streamable_http_app(
         streamable_http_path="/mcp",
+        stateless_http=True,
+        json_response=True,
+        host="0.0.0.0",
+    )
+
+    wakeup_mcp = create_wakeup_mcp_server(services_ref)
+    wakeup_asgi = wakeup_mcp.streamable_http_app(
+        streamable_http_path="/mcp/wakeup",
         stateless_http=True,
         json_response=True,
         host="0.0.0.0",
@@ -88,7 +97,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.hermes = hermes
         app.state.commands = commands
         app.state.services = services
+        app.state.wakeup = services.wakeup
         app.state.mcp = mcp
+        app.state.wakeup_mcp = wakeup_mcp
+        if settings.wakeup_scheduler_enabled and settings.wakeup_configured:
+            services.wakeup.start_scheduler()
 
         mcp_started = asyncio.Event()
         mcp_stop = asyncio.Event()
@@ -96,7 +109,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
         async def run_mcp_lifespan() -> None:
             try:
-                async with mcp_asgi.router.lifespan_context(mcp_asgi):
+                async with (
+                    mcp_asgi.router.lifespan_context(mcp_asgi),
+                    wakeup_asgi.router.lifespan_context(wakeup_asgi),
+                ):
                     mcp_started.set()
                     await mcp_stop.wait()
             except BaseException as exc:  # noqa: BLE001
@@ -125,8 +141,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app = FastAPI(title="Talaria Server", version=__version__, lifespan=lifespan)
     app.state.settings = settings
-    app.router.routes.extend(mcp_asgi.routes)
-    app.add_middleware(McpBearerMiddleware, token=settings.talaria_token)
+    # Bind authentication to the matched route, including behind a URL prefix.
+    def register_mcp(asgi, token: str) -> None:
+        for route in asgi.routes:
+            route.app = McpBearerMiddleware(route.app, token)
+            app.router.routes.append(route)
+
+    register_mcp(mcp_asgi, settings.talaria_token)
+    if settings.wakeup_configured:
+        register_mcp(wakeup_asgi, settings.wakeup_mcp_token)
 
     for router in (
         messages_api.router,
@@ -135,6 +158,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         share_api.router,
         feed_api.router,
         profile_api.router,
+        wakeup_api.router,
         events_api.router,
         ws_api.router,
     ):

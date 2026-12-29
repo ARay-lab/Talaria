@@ -6,6 +6,11 @@ int _asInt(dynamic v, [int fallback = 0]) {
   return int.tryParse('$v') ?? fallback;
 }
 
+double _asDouble(dynamic v, [double fallback = 0]) {
+  if (v is num) return v.toDouble();
+  return double.tryParse('$v') ?? fallback;
+}
+
 bool _asBool(dynamic v) => v == true || v == 1 || v == '1' || v == 'true';
 
 String? _parseOptionalString(dynamic v) {
@@ -400,6 +405,227 @@ class ProfileInfo {
         'hermes_reachable': hermesReachable,
         'model': model,
       };
+}
+
+class WakeupConfig {
+  const WakeupConfig({
+    this.enabled = true,
+    this.timezone = 'Asia/Shanghai',
+    this.quietStart = '23:00',
+    this.quietEnd = '08:30',
+    this.maxWakeupsPerHalfDay = 2,
+    this.maxMessagesPerDay = 4,
+    this.cooldownHours = 3.0,
+    this.probability = 0.2,
+    this.recentChatGraceMinutes = 30,
+    this.customPrompt = '',
+  });
+
+  final bool enabled;
+  final String timezone;
+  final String quietStart;
+  final String quietEnd;
+  final int maxWakeupsPerHalfDay;
+  final int maxMessagesPerDay;
+  final double cooldownHours;
+  final double probability;
+  final int recentChatGraceMinutes;
+  final String customPrompt;
+
+  String get summaryLabel =>
+      enabled ? '已开启 · $quietStart–$quietEnd 静默' : '已关闭';
+
+  factory WakeupConfig.fromJson(Map<String, dynamic> json) {
+    return WakeupConfig(
+      enabled: json['enabled'] == null ? true : _asBool(json['enabled']),
+      timezone: '${json['timezone'] ?? 'Asia/Shanghai'}',
+      quietStart: '${json['quiet_start'] ?? '23:00'}',
+      quietEnd: '${json['quiet_end'] ?? '08:30'}',
+      maxWakeupsPerHalfDay: _asInt(json['max_wakeups_per_half_day'], 2),
+      maxMessagesPerDay: _asInt(json['max_messages_per_day'], 4),
+      cooldownHours: _asDouble(json['cooldown_hours'], 3.0),
+      probability: _asDouble(json['probability'], 0.2),
+      recentChatGraceMinutes: _asInt(json['recent_chat_grace_minutes'], 30),
+      customPrompt: '${json['custom_prompt'] ?? ''}',
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'enabled': enabled,
+        'timezone': timezone,
+        'quiet_start': quietStart,
+        'quiet_end': quietEnd,
+        'max_wakeups_per_half_day': maxWakeupsPerHalfDay,
+        'max_messages_per_day': maxMessagesPerDay,
+        'cooldown_hours': cooldownHours,
+        'probability': probability,
+        'recent_chat_grace_minutes': recentChatGraceMinutes,
+        'custom_prompt': customPrompt,
+      };
+
+  WakeupConfig copyWith({
+    bool? enabled,
+    String? timezone,
+    String? quietStart,
+    String? quietEnd,
+    int? maxWakeupsPerHalfDay,
+    int? maxMessagesPerDay,
+    double? cooldownHours,
+    double? probability,
+    int? recentChatGraceMinutes,
+    String? customPrompt,
+  }) {
+    return WakeupConfig(
+      enabled: enabled ?? this.enabled,
+      timezone: timezone ?? this.timezone,
+      quietStart: quietStart ?? this.quietStart,
+      quietEnd: quietEnd ?? this.quietEnd,
+      maxWakeupsPerHalfDay: maxWakeupsPerHalfDay ?? this.maxWakeupsPerHalfDay,
+      maxMessagesPerDay: maxMessagesPerDay ?? this.maxMessagesPerDay,
+      cooldownHours: cooldownHours ?? this.cooldownHours,
+      probability: probability ?? this.probability,
+      recentChatGraceMinutes: recentChatGraceMinutes ?? this.recentChatGraceMinutes,
+      customPrompt: customPrompt ?? this.customPrompt,
+    );
+  }
+}
+
+class WakeupState {
+  const WakeupState({
+    this.dayKey = '',
+    this.amWakeups = 0,
+    this.pmWakeups = 0,
+    this.dailySent = 0,
+    this.lastWakeupAt,
+    this.lastSentAt,
+    this.lastCheckAt,
+    this.updatedAt,
+    this.timezone,
+    this.currentHalf = 'am',
+  });
+
+  final String dayKey;
+  final int amWakeups;
+  final int pmWakeups;
+  final int dailySent;
+  final String? lastWakeupAt;
+  final String? lastSentAt;
+  final String? lastCheckAt;
+  final String? updatedAt;
+  final String? timezone;
+  final String currentHalf;
+
+  factory WakeupState.fromJson(Map<String, dynamic> json) {
+    return WakeupState(
+      dayKey: '${json['day_key'] ?? ''}',
+      amWakeups: _asInt(json['am_wakeups']),
+      pmWakeups: _asInt(json['pm_wakeups']),
+      dailySent: _asInt(json['daily_sent']),
+      lastWakeupAt: _parseOptionalString(json['last_wakeup_at']),
+      lastSentAt: _parseOptionalString(json['last_sent_at']),
+      lastCheckAt: _parseOptionalString(json['last_check_at']),
+      updatedAt: _parseOptionalString(json['updated_at']),
+      timezone: _parseOptionalString(json['timezone']),
+      currentHalf: '${json['current_half'] ?? 'am'}',
+    );
+  }
+}
+
+class WakeupLogEntry {
+  const WakeupLogEntry({
+    required this.id,
+    this.checkedAt = '',
+    this.triggered = false,
+    this.outcome = '',
+    this.reason = '',
+    this.sentMessageId,
+    this.details = const {},
+  });
+
+  final int id;
+  final String checkedAt;
+  final bool triggered;
+  final String outcome;
+  final String reason;
+  final int? sentMessageId;
+  final Map<String, dynamic> details;
+
+  String get outcomeLabel => switch (outcome) {
+        'woken_sent' => '已发送',
+        'woken_silent' => '保持静默',
+        'woken_error' => '唤醒异常',
+        'skipped_disabled' => '已关闭',
+        'skipped_unconfigured' => '唤醒服务未配置',
+        'skipped_config_changed' => '配置已变更',
+        'skipped_active_chat' => '活跃对话避让',
+        'skipped_quiet_hours' => '静默时段',
+        'skipped_daily_limit' => '每日上限',
+        'skipped_half_day_limit' => '半天上限',
+        'skipped_cooldown' => '冷却中',
+        'skipped_probability' => '概率未命中',
+        'dry_run_ready' => '预检通过',
+        _ => outcome.isEmpty ? '未知' : outcome,
+      };
+
+  bool get isSent => outcome == 'woken_sent';
+  bool get isError => outcome == 'woken_error';
+  bool get isSilent => outcome == 'woken_silent';
+
+  factory WakeupLogEntry.fromJson(Map<String, dynamic> json) {
+    final rawSent = json['sent_message_id'];
+    final sent = rawSent == null ? null : _asInt(rawSent);
+    return WakeupLogEntry(
+      id: _asInt(json['id']),
+      checkedAt: '${json['checked_at'] ?? ''}',
+      triggered: _asBool(json['triggered']),
+      outcome: '${json['outcome'] ?? ''}',
+      reason: '${json['reason'] ?? ''}',
+      sentMessageId: sent != null && sent > 0 ? sent : null,
+      details: _asMap(json['details'] ?? json['details_json']),
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'checked_at': checkedAt,
+        'triggered': triggered,
+        'outcome': outcome,
+        'reason': reason,
+        'sent_message_id': sentMessageId,
+        'details': details,
+      };
+}
+
+class WakeupSettingsData {
+  const WakeupSettingsData({
+    this.configured = true,
+    this.config = const WakeupConfig(),
+    this.state = const WakeupState(),
+    this.recentLogs = const [],
+  });
+
+  final bool configured;
+  final WakeupConfig config;
+  final WakeupState state;
+  final List<WakeupLogEntry> recentLogs;
+
+  factory WakeupSettingsData.fromJson(Map<String, dynamic> json) {
+    final rawConfig = _asMap(json['config']);
+    return WakeupSettingsData(
+      configured: json['configured'] != false,
+      config: rawConfig.isEmpty ? const WakeupConfig() : WakeupConfig.fromJson(rawConfig),
+      state: WakeupState.fromJson(_asMap(json['state'])),
+      recentLogs:
+          _asMapList(json['recent_logs']).map(WakeupLogEntry.fromJson).toList(),
+    );
+  }
+}
+
+class WakeupTriggerResult {
+  const WakeupTriggerResult({required this.data, this.log});
+
+  final WakeupSettingsData data;
+  final WakeupLogEntry? log;
 }
 
 class SseFrame {

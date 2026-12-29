@@ -387,6 +387,61 @@ class TalariaApi {
     return ProfileInfo.fromJson((data as Map).cast<String, dynamic>());
   }
 
+  Future<WakeupSettingsData> getWakeupSettings() async {
+    final response = await _client
+        .get(config.endpoint('/api/v1/settings/wakeup'), headers: _auth)
+        .timeout(const Duration(seconds: 15));
+    final data = await _decode(response);
+    return WakeupSettingsData.fromJson((data as Map).cast<String, dynamic>());
+  }
+
+  Future<WakeupSettingsData> patchWakeupSettings(Map<String, dynamic> changes) async {
+    final response = await _client
+        .patch(
+          config.endpoint('/api/v1/settings/wakeup'),
+          headers: {..._auth, 'Content-Type': 'application/json'},
+          body: jsonEncode(changes),
+        )
+        .timeout(const Duration(seconds: 15));
+    final data = await _decode(response);
+    return WakeupSettingsData.fromJson((data as Map).cast<String, dynamic>());
+  }
+
+  // A timeout can leave the server running. Retry the same action with its
+  // original identity until a result arrives, even if the page was reopened.
+  final _pendingWakeups = <(bool, bool), String>{};
+
+  Future<WakeupTriggerResult> triggerWakeup({
+    bool dryRun = false,
+    bool force = false,
+  }) async {
+    final action = (dryRun, force);
+    final requestId = _pendingWakeups.putIfAbsent(
+      action,
+      () => 'wakeup-${DateTime.now().microsecondsSinceEpoch}',
+    );
+    final response = await _client
+        .post(
+          config.endpoint('/api/v1/settings/wakeup/trigger'),
+          headers: {..._auth, 'Content-Type': 'application/json'},
+          body: jsonEncode({
+            'dry_run': dryRun,
+            'force': force,
+            'client_request_id': requestId,
+          }),
+        )
+        .timeout(const Duration(seconds: 150));
+    final data = (await _decode(response) as Map).cast<String, dynamic>();
+    if (_pendingWakeups[action] == requestId) _pendingWakeups.remove(action);
+    final rawLog = data['log'];
+    return WakeupTriggerResult(
+      data: WakeupSettingsData.fromJson(data),
+      log: rawLog is Map
+          ? WakeupLogEntry.fromJson(rawLog.cast<String, dynamic>())
+          : null,
+    );
+  }
+
   Future<AttachmentInfo> uploadAttachment({
     required String filename,
     required List<int> bytes,

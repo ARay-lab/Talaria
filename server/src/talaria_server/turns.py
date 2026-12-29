@@ -84,6 +84,7 @@ class ChatService:
         self.repo = services.repo
         self._active: dict[int, Turn] = {}
         self.admission = asyncio.Lock()
+        self.admission_count = 0
         self.execution = asyncio.Lock()
 
     async def resolve_attachments(self, ids):
@@ -185,6 +186,7 @@ class ChatService:
                         },
                     )
                 )
+            self.admission_count += 1
             self._active[turn.id] = turn
             turn.push("message.user", message=msg, request_id=key)
             turn.task = asyncio.create_task(
