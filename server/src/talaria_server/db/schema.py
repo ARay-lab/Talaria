@@ -16,6 +16,7 @@ CREATE TABLE IF NOT EXISTS messages (
     tool_trace_json TEXT NOT NULL DEFAULT '[]',
     quote_ref_json TEXT,
     attachments_json TEXT NOT NULL DEFAULT '[]',
+    interaction_json TEXT,
     source_type TEXT NOT NULL DEFAULT 'user',
     context_consumed_at TEXT,
     created_at TEXT NOT NULL

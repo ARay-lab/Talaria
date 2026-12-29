@@ -14,6 +14,7 @@ from talaria_server.events import EventBus
 from talaria_server.hermes import HermesError
 
 from .db.repository import public_attachment
+from .interactions import build_interaction_receipt
 from .turns import ChatService, Conflict
 
 
@@ -386,7 +387,7 @@ class Services:
         action = {
             field: payload.get(field) for field in ("card_id", "message_id", "feed_item_id", "action_id")
         }
-        action["payload"] = payload.get("payload") or {}
+        action["payload"] = dict(payload.get("payload") or {})
         if payload.get("values") is not None:
             action["payload"]["values"] = payload["values"]
         # Legacy clients emit every change. Only a committed action opens a turn.
@@ -403,12 +404,13 @@ class Services:
             if action["message_id"]
             else await self.repo.get_feed_item(action["feed_item_id"])
         )
-        context = (source.get("content_md") or source.get("title") or "")[:500]
-        text = f"卡片回复 · {context}\n\n" + json.dumps(action, ensure_ascii=False)
+        content_md, hermes_text, interaction_meta = build_interaction_receipt(action, source)
         turn = await self.chat.submit(
-            text,
+            content_md,
             source_type="interaction",
             interaction=action,
+            interaction_meta=interaction_meta,
+            hermes_text=hermes_text,
             client_request_id=payload.get("client_request_id"),
         )
         return {**action, **turn, "id": turn["interaction_id"]}
