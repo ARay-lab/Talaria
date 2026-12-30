@@ -53,7 +53,7 @@ Arguments:
 - `source_tag` (string, default `agent`): e.g. `cron`, `briefing`, `digest`, `memory`.
 - `priority` (string, default `normal`): `low`, `normal`, `important`.
 - `topic` (string, optional): stable topic/category label for the item, e.g. `health`, `ai`, `finance`. Use consistent topic names so per-topic feedback stats stay meaningful; the client uses topic to pick a soft theme badge and per-topic feedback filtering.
-- `notify_level` (string, default `silent`): defaults to `silent` (no push notification, unread badge only). Leave as `silent` for normal Feed items.
+- `notify_level` (string, default `silent`): accepted for backwards compatibility, but Feed is **always silent** — Talaria server force-overrides it to `None` and never emits a push notification, even if `urgent` is passed.
 
 Feed writing guidelines:
 - Keep short updates as short posts: the list card reads the summary/body inline and only shows a "全文 ›" link when the body is truncated or `content_md` is clearly longer than `summary`.
@@ -74,6 +74,43 @@ durable preferences into Hindsight memory when appropriate).
 Arguments:
 - `limit` (integer, default `20`): maximum number of recent feedback items to return (1–100).
 - `feedback` (string, optional): filter by `"like"` or `"dislike"`, or omit for both.
+
+### `talaria_get_feed_preferences`
+
+Read the assistant's structured, zero-maintenance Feed taste profile:
+`revision`, `boost_topics`, `muted_topics`, `style_notes`, plus recent
+`by_topic` like/dislike aggregates. Topic labels are normalized across common
+Chinese/English synonyms (for example `人工智能` / `AI` → `ai`,
+`健康` / `health` → `health`). No arguments.
+
+### `talaria_update_feed_preferences`
+
+Incrementally update the taste profile without overwriting the whole document.
+Every call increments `revision`. Topics are normalized before storage.
+
+Arguments:
+- `add_boost` (array of strings, optional): add preferred topics.
+- `remove_boost` (array of strings, optional): remove preferred topics.
+- `add_muted` (array of strings, optional): hard-block topics from future dynamic generation.
+- `remove_muted` (array of strings, optional): unblock topics.
+- `style_notes` (string, optional): replace the tone/style note (max 4000 chars).
+
+### `talaria_trigger_feed_refresh`
+
+When the user explicitly asks in chat to generate fresh Feed items (for
+example “来点动态”“再发 3 条关于太空的”), call this tool instead of blocking the
+chat to write articles. It returns immediately and runs in the background;
+Talaria enforces a global serial queue and the daily total hard cap.
+
+Arguments:
+- `count` (integer, default `1`): number of items to generate, 1–5.
+- `focus_hint` (string, optional): the user's requested direction/topic for this refresh.
+- `request_key` (string, optional): idempotency key for retries of the same request.
+
+Explicit chat triggers intentionally skip the normal cooldown and unread
+backlog limits, but they still respect the daily hard cap, request idempotency
+and the background-recursion guard. Never call this from a background
+generation/autonomous session.
 
 ### `talaria_list_goals`
 
@@ -143,9 +180,10 @@ Arguments:
 
 ## Notification discipline
 
-- `urgent`: only for time-critical issues explicitly requested by the user.
-- `important`: meaningful alerts or overdue commitments.
-- `normal`: normal proactive updates.
+- **Feed is always silent**: `talaria_publish_feed`, `POST /api/v1/feed`, chat triggers and autonomous generation all emit `notify = None`; dynamic Feed items never push notifications regardless of `notify_level`.
+- `urgent`: only for time-critical issues explicitly requested by the user (chat messages only).
+- `important`: meaningful alerts or overdue commitments (chat messages only).
+- `normal`: normal proactive updates (chat messages only).
 - `silent`: no push notification; feed/chat updates only.
 - Do not send duplicate notices for the same event. Prefer one Feed card over many chat messages.
 - Never expose secrets, API keys, tokens or raw private memory in message text or OpenUI cards.
@@ -188,10 +226,35 @@ Conventions for actions:
 
 ## Workflow patterns
 
-- **Cron morning brief / personalized digest**: call `talaria_list_feed_feedback` first to check recent likes/dislikes and `by_topic` stats, then publish one quiet Feed item via `talaria_publish_feed` with a clear `topic`, `source_tag: "cron"` (or `"briefing"`), `notify_level: "silent"`, a crisp `summary`, full `content_md`, and optionally a lightweight OpenUI metric card.
+- **User asks in chat to generate Feed items**: call `talaria_trigger_feed_refresh(count=1..5, focus_hint="...")` and reply briefly that it is being generated in the background. Do not block the conversation writing items inline, and do **not** create a Hermes cron just for repeating daily Feed generation — Talaria Server already schedules autonomous dynamic generation with budget/backlog/cooldown guards.
+- **User asks to adjust Feed taste**: read `talaria_get_feed_preferences` if needed and apply only the incremental change with `talaria_update_feed_preferences` (add/remove boost or muted topics, style notes). Normal likes/dislikes also guide future generation; no manual form is needed.
+- **Scheduled brief / personalized digest**: call `talaria_list_feed_feedback` / `talaria_get_feed_preferences` first to check taste profile and `by_topic` stats, then publish one quiet Feed item via `talaria_publish_feed` with a clear `topic`, `source_tag: "cron"` (or `"briefing"`), a crisp `summary`, full `content_md`, and optionally a lightweight OpenUI metric card. Remember Feed is always silent.
 - **Urgent alert / monitor threshold breach / due reminder**: always use `talaria_send_message` with `notify_level: "important"` or `"urgent"` so the user is notified immediately in the main chat timeline (do **not** send urgent alerts to Feed).
 - **Direct check-in / completed long task**: `talaria_send_message` with a concise Markdown summary.
-- **User asks to adjust Feed topics or taste**: update the user's preferences / Hindsight memory or cron prompt in the main conversation; do not fake a Feed card for ordinary conversational replies.
+- **User asks to adjust Feed topics or taste**: update the structured taste profile with `talaria_update_feed_preferences` (and Hindsight memory when appropriate); do not fake a Feed card for ordinary conversational replies.
+
+## Autonomous Feed generation windows
+
+Talaria Server reuses the main Hermes `/v1/responses` and main `talaria` MCP
+(`/mcp`) to run isolated background generation turns (`store: false`, random
+`talaria-feed-<date>-...` conversation, `X-Hermes-Session-Key: <main>:feed`,
+prompt starts with `[动态自主生成 · ...]`). No extra Hermes profile or cron is
+required — do not configure another Hermes cron to duplicate daily dynamics.
+
+- The generation prompt carries the local weekday/time, taste profile and
+  recent feedback stats, up to 25 recent Feed items from the last 7 days
+  (including archived/disliked) with topic-frequency distribution, and only
+  `allow_proactive=1` active goals as optional inspiration. Broaden topics,
+  avoid echo chambers and consecutive same-topic clustering; active goals are
+  only one optional dimension and sensitive goal details must never be put into
+  external search queries.
+- During that background turn, **only reply with the requested JSON**
+  (`{"items": [...]}` or `{"items": []}`). Never call
+  `talaria_send_message`, `talaria_send_wakeup_message`,
+  `talaria_publish_feed`, `talaria_trigger_feed_refresh`, or other write tools;
+  the server validates media/dedup/muted topics and persists silently.
+- Chat-triggered and autonomous Feed items are always silent, never push
+  notifications, and are never generated from a manual button in the client.
 
 ## Autonomous check-in windows
 

@@ -10,6 +10,93 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 _HHMM_RE = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
 _ATTACHMENT_PATH_PREFIX = "/api/v1/attachments/"
 
+_TOPIC_SYNONYMS: dict[str, str] = {
+    "ai": "ai",
+    "人工智能": "ai",
+    "大模型": "ai",
+    "llm": "ai",
+    "artificial intelligence": "ai",
+    "health": "health",
+    "健康": "health",
+    "养生": "health",
+    "wellness": "health",
+    "医疗": "health",
+    "睡眠": "health",
+    "sleep": "health",
+    "tech": "tech",
+    "technology": "tech",
+    "技术": "tech",
+    "科技": "tech",
+    "编程": "tech",
+    "开发": "tech",
+    "code": "tech",
+    "dev": "tech",
+    "finance": "finance",
+    "财经": "finance",
+    "金融": "finance",
+    "理财": "finance",
+    "投资": "finance",
+    "sport": "sport",
+    "sports": "sport",
+    "运动": "sport",
+    "健身": "sport",
+    "fitness": "sport",
+    "跑步": "sport",
+    "life": "life",
+    "生活": "life",
+    "日常": "life",
+    "家庭": "life",
+    "reading": "reading",
+    "阅读": "reading",
+    "读书": "reading",
+    "book": "reading",
+    "news": "news",
+    "资讯": "news",
+    "新闻": "news",
+    "homelab": "homelab",
+    "server": "homelab",
+    "服务器": "homelab",
+    "运维": "homelab",
+    "infra": "homelab",
+    "docker": "homelab",
+    "food": "food",
+    "美食": "food",
+    "饮食": "food",
+    "食谱": "food",
+    "recipe": "food",
+    "travel": "travel",
+    "旅行": "travel",
+    "旅游": "travel",
+    "work": "work",
+    "工作": "work",
+    "职场": "work",
+    "career": "work",
+    "learn": "learn",
+    "learning": "learn",
+    "study": "learn",
+    "学习": "learn",
+    "课程": "learn",
+}
+
+
+def normalize_topic(value: Any) -> str | None:
+    """Normalize a Feed topic label for storage, aggregation and muted matching."""
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        value = str(value)
+    cleaned = re.sub(r"\s+", " ", value.strip()).lower()
+    if not cleaned:
+        return None
+    mapped = _TOPIC_SYNONYMS.get(cleaned)
+    if mapped:
+        return mapped
+    underscored = cleaned.replace("_", " ").replace("-", " ")
+    underscored = re.sub(r"\s+", " ", underscored).strip()
+    if underscored in _TOPIC_SYNONYMS:
+        return _TOPIC_SYNONYMS[underscored]
+    return cleaned
+
 
 def normalize_feed_media(media: list[dict[str, Any]] | None) -> list[dict[str, Any]] | None:
     """Validate and copy Feed media items with safe URL schemes only."""
@@ -128,11 +215,8 @@ class FeedCreate(BaseModel):
 
     @field_validator("topic")
     @classmethod
-    def normalize_topic(cls, value: str | None) -> str | None:
-        if value is None:
-            return None
-        cleaned = value.strip()
-        return cleaned or None
+    def normalize_topic_field(cls, value: str | None) -> str | None:
+        return normalize_topic(value)
 
 
 class FeedPatch(BaseModel):
@@ -163,6 +247,23 @@ class FeedFeedback(BaseModel):
         if (self.client_id is None) != (self.client_seq is None):
             raise ValueError("client_id and client_seq must be provided together")
         return self
+
+
+class FeedReadBatch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    item_ids: list[int] = Field(default_factory=list, max_length=500)
+
+    @field_validator("item_ids")
+    @classmethod
+    def valid_item_ids(cls, value: list[int]) -> list[int]:
+        return [int(item) for item in value if isinstance(item, int) and not isinstance(item, bool) and item > 0]
+
+
+class FeedAutonomyPatch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool
 
 
 class GoalCreate(BaseModel):

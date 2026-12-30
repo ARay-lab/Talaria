@@ -385,10 +385,13 @@ class WakeupService:
                 or await self._recent_chat(now, config["recent_chat_grace_minutes"])
             ):
                 raise ValueError("已有聊天活动，取消唤醒消息")
+            # A single wakeup window may emit at most one message, whether natural
+            # or manually forced. Enforced inside the serialized/send-locked
+            # transaction so concurrent MCP callbacks cannot bypass it.
+            if self._sent_ids:
+                raise ValueError("本次唤醒最多发送一条消息")
             limit = config["max_messages_per_day"]
             if self._forced:
-                if self._sent_ids:
-                    raise ValueError("强制试唤醒最多发送一条消息")
                 state = await self._effective_state(day)
                 limit = max(limit, state["daily_sent"] + 1)
             elif in_quiet_hours(local, config["quiet_start"], config["quiet_end"]):

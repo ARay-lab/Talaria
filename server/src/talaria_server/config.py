@@ -38,6 +38,8 @@ class Settings:
     assistant_avatar_url: str | None = None
     max_attachment_bytes: int = 5 * 1024 * 1024
     wakeup_scheduler_enabled: bool = True
+    feed_autonomy_scheduler_enabled: bool = True
+    feed_autonomy_timeout_seconds: float = 180.0
     log_level: str = "INFO"
 
     @classmethod
@@ -63,5 +65,11 @@ class Settings:
             assistant_avatar_url=os.getenv("TALARIA_ASSISTANT_AVATAR_URL"),
             max_attachment_bytes=int(os.getenv("TALARIA_MAX_ATTACHMENT_BYTES", str(5 * 1024 * 1024))),
             wakeup_scheduler_enabled=_bool_env("TALARIA_WAKEUP_SCHEDULER_ENABLED", True),
+            feed_autonomy_scheduler_enabled=_bool_env(
+                "TALARIA_FEED_AUTONOMY_SCHEDULER_ENABLED", True
+            ),
+            feed_autonomy_timeout_seconds=float(
+                os.getenv("TALARIA_FEED_AUTONOMY_TIMEOUT_SECONDS", "180")
+            ),
             log_level=os.getenv("TALARIA_LOG_LEVEL", "INFO"),
         )

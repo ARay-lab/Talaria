@@ -33,11 +33,46 @@ class FeedPage extends ConsumerStatefulWidget {
 }
 
 class _FeedPageState extends ConsumerState<FeedPage> {
+  final Set<int> _pendingBatchReadIds = {};
+  Timer? _batchReadDebounce;
+
+  @override
+  void dispose() {
+    _batchReadDebounce?.cancel();
+    super.dispose();
+  }
+
+  void _markAfterInteraction(FeedItem item, {int? expectedGeneration}) {
+    if (item.isRead) return;
+    unawaited(
+      ref.read(feedControllerProvider.notifier).markRead(
+            item,
+            expectedGeneration: expectedGeneration,
+          ),
+    );
+  }
+
+  void _queueBatchRead(int itemId) {
+    if (!mounted) return;
+    final state = ref.read(feedControllerProvider);
+    final item = state.items.where((entry) => entry.id == itemId).firstOrNull;
+    if (item == null || item.isRead) return;
+    _pendingBatchReadIds.add(itemId);
+    _batchReadDebounce?.cancel();
+    _batchReadDebounce = Timer(const Duration(milliseconds: 250), () {
+      final ids = _pendingBatchReadIds.toList(growable: false);
+      _pendingBatchReadIds.clear();
+      if (ids.isEmpty || !mounted) return;
+      unawaited(ref.read(feedControllerProvider.notifier).markReadBatch(ids));
+    });
+  }
+
   void _talkAbout(FeedItem item, {int? expectedFeedGeneration}) {
     if (expectedFeedGeneration != null &&
         expectedFeedGeneration != ref.read(feedControllerProvider).generation) {
       return;
     }
+    _markAfterInteraction(item, expectedGeneration: expectedFeedGeneration);
     ref.read(pendingQuoteProvider.notifier).set(
           PendingQuote(
             title: item.title,
@@ -132,12 +167,18 @@ class _FeedPageState extends ConsumerState<FeedPage> {
                     itemBuilder: (context, index) {
                       final item = items[index];
                       final gen = state.generation;
-                      return FeedCard(
-                        key: ValueKey('feed-$gen-${item.id}'),
-                        item: item,
-                        generation: gen,
-                        onOpenDetail: () => unawaited(_openDetail(item, expectedGeneration: gen)),
-                        onTalk: () => _talkAbout(item, expectedFeedGeneration: gen),
+                      return FeedDwellTracker(
+                        key: ValueKey('feed-dwell-$gen-${item.id}'),
+                        itemId: item.id,
+                        isUnread: !item.isRead,
+                        onDwell: _queueBatchRead,
+                        child: FeedCard(
+                          key: ValueKey('feed-$gen-${item.id}'),
+                          item: item,
+                          generation: gen,
+                          onOpenDetail: () => unawaited(_openDetail(item, expectedGeneration: gen)),
+                          onTalk: () => _talkAbout(item, expectedFeedGeneration: gen),
+                        ),
                       );
                     },
                   ),
@@ -210,6 +251,13 @@ class FeedCard extends ConsumerWidget {
       ..showSnackBar(
         const SnackBar(content: Text('已复制正文')),
       );
+  }
+
+  Future<void> _handleLike(FeedController notifier) async {
+    if (!item.isRead) {
+      await notifier.markRead(item, expectedGeneration: generation);
+    }
+    await notifier.toggleLike(item, expectedGeneration: generation);
   }
 
   @override
@@ -359,9 +407,7 @@ class FeedCard extends ConsumerWidget {
                 const SizedBox(height: 2),
                 FeedActionBar(
                   liked: item.isLiked,
-                  onLike: () => unawaited(
-                    notifier.toggleLike(item, expectedGeneration: generation),
-                  ),
+                  onLike: () => unawaited(_handleLike(notifier)),
                   onTalk: onTalk,
                   topic: item.topic,
                 ),
@@ -413,14 +459,28 @@ class _FeedDetailPageState extends ConsumerState<FeedDetailPage> {
         _closeStaleRoute();
         return;
       }
-      if (!widget.item.isRead) {
+      final current = ref
+              .read(feedControllerProvider)
+              .items
+              .where((entry) => entry.id == widget.item.id)
+              .firstOrNull ??
+          widget.item;
+      if (!current.isRead) {
         unawaited(
           ref
               .read(feedControllerProvider.notifier)
-              .markRead(widget.item, expectedGeneration: _openedGeneration),
+              .markRead(current, expectedGeneration: _openedGeneration),
         );
       }
     });
+  }
+
+  Future<void> _handleLike(FeedItem current) async {
+    final notifier = ref.read(feedControllerProvider.notifier);
+    if (!current.isRead) {
+      await notifier.markRead(current, expectedGeneration: _openedGeneration);
+    }
+    await notifier.toggleLike(current, expectedGeneration: _openedGeneration);
   }
 
   Future<void> _handleDislike(FeedItem current) async {
@@ -674,12 +734,7 @@ class _FeedDetailPageState extends ConsumerState<FeedDetailPage> {
                 padding: const EdgeInsets.fromLTRB(12, 4, 8, 4),
                 child: FeedActionBar(
                   liked: current.isLiked,
-                  onLike: () => unawaited(
-                    notifier.toggleLike(
-                      current,
-                      expectedGeneration: _openedGeneration,
-                    ),
-                  ),
+                  onLike: () => unawaited(_handleLike(current)),
                   onTalk: () {
                     Navigator.of(context).pop();
                     widget.onTalk(current);

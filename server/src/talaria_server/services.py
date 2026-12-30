@@ -24,8 +24,9 @@ from talaria_server.goal_context import (
 from talaria_server.hermes import HermesError
 
 from .db.repository import public_attachment
+from .feed_autonomy import FeedAutonomyService, content_fingerprint
 from .interactions import build_interaction_receipt
-from .schemas import normalize_feed_media
+from .schemas import normalize_feed_media, normalize_topic
 from .turns import ChatService, Conflict
 from .wakeup import WakeupService
 
@@ -64,6 +65,7 @@ class Services:
         self.commands = commands
         self.chat = ChatService(self)
         self.wakeup = WakeupService(self)
+        self.feed_autonomy = FeedAutonomyService(self)
         self.health_poll_interval = HERMES_HEALTH_POLL_SECONDS
         self._health_state: dict[str, Any] = {"status": "unknown", "reachable": False}
         self._health_initialized = False
@@ -71,6 +73,7 @@ class Services:
 
     async def close(self) -> None:
         await self.stop_health_monitor()
+        await self.feed_autonomy.close()
         await self.wakeup.close()
         await self.chat.close()
         with suppress(Exception):
@@ -403,37 +406,87 @@ class Services:
         priority: str = "normal",
         topic: str | None = None,
         notify_level: str = "silent",
+        origin: str = "external",
+        dedup_hash: str | None = None,
+        source_urls: list[str] | None = None,
+        created_at: str | None = None,
     ) -> tuple[dict[str, Any], Event]:
-        cleaned_topic = topic.strip() if isinstance(topic, str) else None
-        if cleaned_topic == "":
-            cleaned_topic = None
+        # Feed items are always silent: notify_level is accepted for backwards
+        # compatibility but never forwarded into the event notification envelope.
+        del notify_level
+        cleaned_topic = normalize_topic(topic)
         resolved_media = await self.resolve_feed_media(
             media=media,
             attachment_ids=attachment_ids,
         )
-        item = await self.repo.create_feed_item(
-            title=title,
-            summary=summary,
-            content_md=content_md,
-            openui_dsl=openui_dsl,
-            media=resolved_media,
-            source_tag=source_tag,
-            priority=priority,
-            topic=cleaned_topic,
-        )
-        notify = None
-        if notify_level and notify_level != "silent":
-            notify = {
-                "level": notify_level,
-                "title": title,
-                "body": (summary or content_md)[:160],
-            }
-        event = await self.emit(
-            "feed.created",
-            {"feed_item": item, "feed_item_id": item["id"]},
-            notify=notify,
-        )
+        fingerprint = dedup_hash or content_fingerprint(title, summary, content_md)
+        async with self.repo.db.transaction():
+            item = await self.repo.create_feed_item(
+                title=title,
+                summary=summary,
+                content_md=content_md,
+                openui_dsl=openui_dsl,
+                media=resolved_media,
+                source_tag=source_tag,
+                priority=priority,
+                topic=cleaned_topic,
+                origin=origin,
+                dedup_hash=fingerprint,
+                source_urls=source_urls,
+                created_at=created_at,
+            )
+            event = await self.repo.append_event(
+                "feed.created",
+                {"feed_item": item, "feed_item_id": item["id"]},
+                notify=None,
+            )
+        await self.bus.publish(event)
         return item, event
+
+    async def mark_feed_read_batch(self, item_ids: list[int]) -> dict[str, Any]:
+        ids = [int(item_id) for item_id in dict.fromkeys(item_ids) if int(item_id) > 0]
+        if not ids:
+            return {
+                "updated": 0,
+                "item_ids": [],
+                "unread_count": await self.repo.unread_feed_count(),
+            }
+        async with self.repo.db.transaction():
+            updated = await self.repo.mark_feed_read_batch(ids)
+            unread = await self.repo.unread_feed_count()
+            event = None
+            if updated:
+                event = await self.repo.append_event(
+                    "feed.updated",
+                    {
+                        "item_ids": updated,
+                        "changes": {"is_read": True},
+                        "unread_count": unread,
+                    },
+                    notify=None,
+                )
+        if event is not None:
+            await self.bus.publish(event)
+        return {"updated": len(updated), "item_ids": updated, "unread_count": unread}
+
+    async def mark_all_feed_read(self) -> dict[str, Any]:
+        async with self.repo.db.transaction():
+            updated = await self.repo.mark_all_feed_read()
+            unread = await self.repo.unread_feed_count()
+            event = None
+            if updated:
+                event = await self.repo.append_event(
+                    "feed.updated",
+                    {
+                        "item_ids": updated,
+                        "changes": {"is_read": True},
+                        "unread_count": unread,
+                    },
+                    notify=None,
+                )
+        if event is not None:
+            await self.bus.publish(event)
+        return {"updated": len(updated), "item_ids": updated, "unread_count": unread}
 
     async def update_feed(
         self,
@@ -507,6 +560,20 @@ class Services:
 
     async def feedback_by_topic(self) -> list[dict[str, Any]]:
         return await self.repo.feedback_by_topic()
+
+    async def get_feed_preferences(self) -> dict[str, Any]:
+        return await self.feed_autonomy.preferences_payload()
+
+    async def update_feed_preferences(self, **changes: Any) -> dict[str, Any]:
+        preferences = await self.feed_autonomy.update_preferences(**changes)
+        return {
+            "preferences": preferences,
+            **preferences,
+            "by_topic": await self.repo.feedback_by_topic(),
+        }
+
+    async def clear_feed_preferences(self) -> dict[str, Any]:
+        return await self.feed_autonomy.clear_preferences()
 
     async def publish_proactive_message(
         self,

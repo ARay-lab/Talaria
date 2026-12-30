@@ -74,10 +74,30 @@ CREATE TABLE IF NOT EXISTS feed_items (
     feedback_client_seq INTEGER,
     feedback_client_seqs_json TEXT NOT NULL DEFAULT '{}',
     is_archived INTEGER NOT NULL DEFAULT 0,
+    origin TEXT NOT NULL DEFAULT 'external',
+    dedup_hash TEXT,
+    source_urls_json TEXT NOT NULL DEFAULT '[]',
+    read_at TEXT,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_feed_created ON feed_items(id DESC);
+
+CREATE TABLE IF NOT EXISTS autonomous_runs (
+    run_id TEXT PRIMARY KEY,
+    job_type TEXT NOT NULL,
+    request_key TEXT UNIQUE,
+    trigger_source TEXT NOT NULL,
+    status TEXT NOT NULL,
+    started_at TEXT NOT NULL,
+    finished_at TEXT,
+    published_count INTEGER NOT NULL DEFAULT 0,
+    outcome TEXT NOT NULL DEFAULT "",
+    error_code TEXT,
+    details_json TEXT NOT NULL DEFAULT "{}"
+);
+CREATE INDEX IF NOT EXISTS idx_autonomous_runs_started ON autonomous_runs(started_at DESC);
+CREATE INDEX IF NOT EXISTS idx_autonomous_runs_status ON autonomous_runs(status);
 
 CREATE TABLE IF NOT EXISTS goals (
     id INTEGER PRIMARY KEY AUTOINCREMENT,

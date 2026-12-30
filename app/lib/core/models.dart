@@ -336,6 +336,154 @@ class FeedPage {
   final int unreadCount;
 }
 
+List<String> _asStringList(dynamic value) {
+  if (value is List) {
+    return value
+        .map((e) => '$e'.trim())
+        .where((e) => e.isNotEmpty)
+        .toList(growable: false);
+  }
+  return const [];
+}
+
+class FeedPreferences {
+  const FeedPreferences({
+    this.revision = 1,
+    this.boostTopics = const [],
+    this.mutedTopics = const [],
+    this.styleNotes = '',
+  });
+
+  final int revision;
+  final List<String> boostTopics;
+  final List<String> mutedTopics;
+  final String styleNotes;
+
+  bool get isEmpty =>
+      boostTopics.isEmpty && mutedTopics.isEmpty && styleNotes.trim().isEmpty;
+
+  factory FeedPreferences.fromJson(Map<String, dynamic> json) {
+    return FeedPreferences(
+      revision: _asInt(json['revision'], 1),
+      boostTopics: _asStringList(json['boost_topics']),
+      mutedTopics: _asStringList(json['muted_topics']),
+      styleNotes: '${json['style_notes'] ?? ''}',
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'revision': revision,
+        'boost_topics': boostTopics,
+        'muted_topics': mutedTopics,
+        'style_notes': styleNotes,
+      };
+}
+
+class FeedAutonomyRun {
+  const FeedAutonomyRun({
+    required this.runId,
+    this.jobType = '',
+    this.triggerSource = '',
+    this.status = '',
+    this.startedAt = '',
+    this.finishedAt,
+    this.publishedCount = 0,
+    this.outcome = '',
+    this.errorCode,
+    this.details = const {},
+  });
+
+  final String runId;
+  final String jobType;
+  final String triggerSource;
+  final String status;
+  final String startedAt;
+  final String? finishedAt;
+  final int publishedCount;
+  final String outcome;
+  final String? errorCode;
+  final Map<String, dynamic> details;
+
+  String get outcomeLabel {
+    if (status == 'unknown' || outcome == 'unknown') return '状态未知';
+    if (publishedCount > 0) return '生成 $publishedCount 条';
+    return switch (outcome) {
+      'empty' => '暂无合适内容',
+      'skipped_unread_backlog' => '未读已满跳过',
+      'skipped_daily_limit' => '今日额度已满',
+      'skipped_cooldown' => '冷却中跳过',
+      'skipped_disabled' => '自动生成已关闭',
+      'skipped_active_chat' => '主对话进行中，已让路',
+      'error' => '生成异常',
+      'published' => '已生成',
+      _ => status == 'running'
+          ? '生成中…'
+          : outcome.isEmpty
+              ? '未知'
+              : outcome,
+    };
+  }
+
+  factory FeedAutonomyRun.fromJson(Map<String, dynamic> json) {
+    return FeedAutonomyRun(
+      runId: '${json['run_id'] ?? ''}',
+      jobType: '${json['job_type'] ?? ''}',
+      triggerSource: '${json['trigger_source'] ?? ''}',
+      status: '${json['status'] ?? ''}',
+      startedAt: '${json['started_at'] ?? ''}',
+      finishedAt: _parseOptionalString(json['finished_at']),
+      publishedCount: _asInt(json['published_count']),
+      outcome: '${json['outcome'] ?? ''}',
+      errorCode: _parseOptionalString(json['error_code']),
+      details: _asMap(json['details'] ?? json['details_json']),
+    );
+  }
+}
+
+class FeedAutonomyData {
+  const FeedAutonomyData({
+    this.enabled = true,
+    this.policy = const {},
+    this.recentRuns = const [],
+    this.preferences = const FeedPreferences(),
+  });
+
+  final bool enabled;
+  final Map<String, dynamic> policy;
+  final List<FeedAutonomyRun> recentRuns;
+  final FeedPreferences preferences;
+
+  String get summaryLabel => enabled ? '已开启 · 静默生成' : '已关闭';
+
+  factory FeedAutonomyData.fromJson(Map<String, dynamic> json) {
+    final rawPrefs = _asMap(json['preferences']);
+    return FeedAutonomyData(
+      enabled: json['enabled'] != false,
+      policy: _asMap(json['policy']),
+      recentRuns: _asMapList(json['recent_runs'])
+          .map(FeedAutonomyRun.fromJson)
+          .toList(growable: false),
+      preferences: rawPrefs.isEmpty
+          ? const FeedPreferences()
+          : FeedPreferences.fromJson(rawPrefs),
+    );
+  }
+
+  FeedAutonomyData copyWith({
+    bool? enabled,
+    Map<String, dynamic>? policy,
+    List<FeedAutonomyRun>? recentRuns,
+    FeedPreferences? preferences,
+  }) {
+    return FeedAutonomyData(
+      enabled: enabled ?? this.enabled,
+      policy: policy ?? this.policy,
+      recentRuns: recentRuns ?? this.recentRuns,
+      preferences: preferences ?? this.preferences,
+    );
+  }
+}
+
 class SlashCommand {
   const SlashCommand({
     required this.name,

@@ -23,6 +23,7 @@ def settings(tmp_path: Path) -> Settings:
         hermes_command_bridge_url=None,
         commands_file=None,
         wakeup_scheduler_enabled=False,
+        feed_autonomy_scheduler_enabled=False,
     )
 
 
