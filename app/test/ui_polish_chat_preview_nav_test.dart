@@ -174,28 +174,36 @@ void main() {
         container.read(chatControllerProvider).copyWith(messages: messages);
     await tester.pumpAndSettle();
 
-    // 1) Top avatar is circular (56-60px), soft elevated, aligned with side circular buttons,
-    // and name pill sits strictly below the avatar without overlapping it.
+    // 1) Top avatar is circular (82px), soft elevated, its visible top edge aligns strictly
+    // with the side 46px circular buttons (inside 48px hit box -> +1px inset), and the
+    // plump borderless name pill bites ~10px upward into the bottom of the avatar.
     final avatarFinder = find.byType(AssistantAvatar).first;
     final avatar = tester.widget<AssistantAvatar>(avatarFinder);
     expect(avatar.circular, isTrue);
-    expect(avatar.size, inInclusiveRange(56.0, 60.0));
+    expect(avatar.size, 82.0);
     expect(avatar.elevated, isTrue);
 
     final avatarRect = tester.getRect(avatarFinder);
     final leftBtnRect = tester.getRect(find.byTooltip('打开导航'));
     final rightBtnRect = tester.getRect(find.byTooltip('会话操作'));
-    final pillRect = tester.getRect(find.byKey(const ValueKey('hero-name-pill')));
+    final pillFinder = find.byKey(const ValueKey('hero-name-pill'));
+    final pillRect = tester.getRect(pillFinder);
+    final pillDecoration =
+        tester.widget<Container>(pillFinder).decoration! as BoxDecoration;
 
-    expect((leftBtnRect.center.dy - avatarRect.center.dy).abs(), lessThan(1.0));
-    expect((rightBtnRect.center.dy - avatarRect.center.dy).abs(), lessThan(1.0));
-    expect(pillRect.top, greaterThanOrEqualTo(avatarRect.bottom));
+    // Visible 46px circle sits 1px below the 48px hit target top.
+    expect((avatarRect.top - (leftBtnRect.top + 1.0)).abs(), lessThan(0.5));
+    expect((avatarRect.top - (rightBtnRect.top + 1.0)).abs(), lessThan(0.5));
+    // Plump borderless badge pill bites ~10px upward into the bottom of the 82px avatar.
+    expect(avatarRect.bottom - pillRect.top, closeTo(10.0, 1.0));
+    expect(pillRect.bottom, greaterThan(avatarRect.bottom));
+    expect(pillDecoration.border, isNull);
     expect(find.text('Aria'), findsOneWidget);
 
-    // 2) Top status-bar scrim is only statusBarHeight + ~14px, not covering the whole top bar.
+    // 2) Status bar keeps lightweight top fade (statusBarHeight + 14px) without a tall header veil.
     final topFadeRect = tester.getRect(find.byKey(const ValueKey('top-status-bar-fade')));
     expect(topFadeRect.top, closeTo(0.0, 0.5));
-    expect(topFadeRect.height, closeTo(44.0 + 14.0, 2.0));
+    expect(topFadeRect.height, closeTo(44.0 + 14.0, 1.0));
 
     // Bottom composer has no background gradient veil and ListView spans full screen height.
     final composerFinder = find.byType(Composer);
@@ -726,16 +734,12 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Phase 1'), findsNothing);
 
-    // Appearance subpage: no verbose subtitle.
-    await tester.tap(find.text('外观'));
+    // Merged General & Appearance subpage: no verbose subtitles.
+    await tester.tap(find.text('通用与外观'));
     await tester.pumpAndSettle();
+    expect(find.text('显示与阅读'), findsOneWidget);
+    expect(find.text('对话交互'), findsOneWidget);
     expect(find.textContaining('调整此设备上'), findsNothing);
-    await tester.tap(find.byTooltip('返回'));
-    await tester.pumpAndSettle();
-
-    // Chat subpage: no verbose explanation.
-    await tester.tap(find.text('对话'));
-    await tester.pumpAndSettle();
     expect(find.textContaining('等待中的消息仅显示'), findsNothing);
     await tester.tap(find.byTooltip('返回'));
     await tester.pumpAndSettle();

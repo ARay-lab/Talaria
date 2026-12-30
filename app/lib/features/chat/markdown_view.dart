@@ -2,11 +2,13 @@ import 'dart:async';
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:markdown/markdown.dart' as md;
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/links.dart';
 import '../../core/theme.dart';
+import 'image_preview.dart';
 
 class MarkdownView extends StatelessWidget {
   const MarkdownView(
@@ -187,19 +189,35 @@ List<Widget> _buildBlocks(
         ),
       );
     } else if (tag == 'p') {
-      widgets.add(
-        Padding(
-          padding: EdgeInsets.only(bottom: compact ? 4 : 8),
-          child: _RichParagraph(
-            spans: _inlineSpans(
-              context,
-              _childrenOf(node),
-              style,
-              onUserBubble: onUserBubble,
+      final children = _childrenOf(node);
+      final standaloneImages = _extractStandaloneImages(children);
+      if (standaloneImages != null) {
+        widgets.add(
+          SelectionContainer.disabled(
+            child: Padding(
+              padding: EdgeInsets.only(bottom: compact ? 6 : 10),
+              child: _MarkdownImageGroup(
+                images: standaloneImages,
+                onUserBubble: onUserBubble,
+              ),
             ),
           ),
-        ),
-      );
+        );
+      } else {
+        widgets.add(
+          Padding(
+            padding: EdgeInsets.only(bottom: compact ? 4 : 8),
+            child: _RichParagraph(
+              spans: _inlineSpans(
+                context,
+                children,
+                style,
+                onUserBubble: onUserBubble,
+              ),
+            ),
+          ),
+        );
+      }
     } else if (tag == 'pre') {
       final codeElement =
           _childrenOf(node).whereType<md.Element>().where((e) => e.tag == 'code').firstOrNull;
@@ -477,13 +495,34 @@ List<InlineSpan> _inlineSpans(
       case 'br':
         spans.add(const TextSpan(text: '\n'));
       case 'img':
-        final alt = node.attributes['alt'] ?? '图片';
-        spans.add(
-          TextSpan(
-            text: '[$alt]',
-            style: style.copyWith(color: onUserBubble ? p.userBubbleText : p.accent),
-          ),
-        );
+        final src = (node.attributes['src'] ?? '').trim();
+        final alt = (node.attributes['alt'] ?? '').trim();
+        final attachmentId = _extractManagedAttachmentId(src);
+        if (attachmentId != null || isSafeHttpUrl(src)) {
+          spans.add(
+            WidgetSpan(
+              alignment: PlaceholderAlignment.middle,
+              child: SelectionContainer.disabled(
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 4),
+                  child: _MarkdownImage(
+                    src: src,
+                    alt: alt.isEmpty ? '图片' : alt,
+                    onUserBubble: onUserBubble,
+                  ),
+                ),
+              ),
+            ),
+          );
+        } else {
+          final fallback = alt.isEmpty ? '图片' : alt;
+          spans.add(
+            TextSpan(
+              text: '[$fallback]',
+              style: style.copyWith(color: onUserBubble ? p.userBubbleText : p.accent),
+            ),
+          );
+        }
       case 'input':
         break;
       default:
@@ -805,3 +844,270 @@ class _CodeBlockViewState extends State<CodeBlockView> {
 
 List<md.Node> _childrenOf(md.Node node) =>
     node is md.Element ? (node.children ?? const <md.Node>[]) : const <md.Node>[];
+
+final _managedAttachmentIdRegex = RegExp(r'^[a-zA-Z0-9_-]+$');
+
+String? _extractManagedAttachmentId(String raw) {
+  final trimmed = raw.trim();
+  if (trimmed.isEmpty) return null;
+  final uri = Uri.tryParse(trimmed);
+  if (uri == null || uri.scheme.isNotEmpty || uri.host.isNotEmpty) return null;
+  if (!uri.path.startsWith('/api/v1/attachments/')) return null;
+  final id = uri.path.substring('/api/v1/attachments/'.length).split('/').first;
+  return _managedAttachmentIdRegex.hasMatch(id) ? id : null;
+}
+
+class _MarkdownImageSpec {
+  const _MarkdownImageSpec({required this.src, required this.alt});
+  final String src;
+  final String alt;
+
+  String? get attachmentId => _extractManagedAttachmentId(src);
+  bool get isSupported => attachmentId != null || isSafeHttpUrl(src);
+}
+
+List<_MarkdownImageSpec>? _extractStandaloneImages(List<md.Node> children) {
+  final images = <_MarkdownImageSpec>[];
+  for (final child in children) {
+    if (child is md.Text) {
+      if (child.text.trim().isNotEmpty) return null;
+    } else if (child is md.Element && child.tag == 'img') {
+      final src = (child.attributes['src'] ?? '').trim();
+      final alt = (child.attributes['alt'] ?? '').trim();
+      final spec = _MarkdownImageSpec(src: src, alt: alt.isEmpty ? '图片' : alt);
+      if (!spec.isSupported) return null;
+      images.add(spec);
+    } else if (child is md.Element && child.tag == 'br') {
+      continue;
+    } else {
+      return null;
+    }
+  }
+  return images.isEmpty ? null : images;
+}
+
+class _MarkdownImageGroup extends StatelessWidget {
+  const _MarkdownImageGroup({
+    required this.images,
+    required this.onUserBubble,
+  });
+
+  final List<_MarkdownImageSpec> images;
+  final bool onUserBubble;
+
+  @override
+  Widget build(BuildContext context) {
+    if (images.length == 1) {
+      return _MarkdownImage(
+        src: images.first.src,
+        alt: images.first.alt,
+        onUserBubble: onUserBubble,
+        allImages: images,
+        index: 0,
+      );
+    }
+    return Wrap(
+      spacing: 8,
+      runSpacing: 8,
+      children: [
+        for (var i = 0; i < images.length; i++)
+          _MarkdownImage(
+            src: images[i].src,
+            alt: images[i].alt,
+            onUserBubble: onUserBubble,
+            allImages: images,
+            index: i,
+            maxWidth: 148,
+            maxHeight: 148,
+          ),
+      ],
+    );
+  }
+}
+
+class _MarkdownImage extends StatelessWidget {
+  const _MarkdownImage({
+    required this.src,
+    required this.alt,
+    required this.onUserBubble,
+    this.allImages,
+    this.index = 0,
+    this.maxWidth = 280,
+    this.maxHeight = 240,
+  });
+
+  final String src;
+  final String alt;
+  final bool onUserBubble;
+  final List<_MarkdownImageSpec>? allImages;
+  final int index;
+  final double maxWidth;
+  final double maxHeight;
+
+  bool _hasProviderScope(BuildContext context) {
+    try {
+      ProviderScope.containerOf(context, listen: false);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  List<ImagePreviewItem> _previewItems({Uint8List? loadedBytes}) {
+    final specs = allImages ?? [_MarkdownImageSpec(src: src, alt: alt)];
+    return [
+      for (var i = 0; i < specs.length; i++)
+        if (specs[i].attachmentId != null)
+          if (i == index && loadedBytes != null)
+            ImagePreviewItem(
+              image: MemoryImage(loadedBytes),
+              semanticLabel: specs[i].alt,
+              bytes: loadedBytes,
+              filename: specs[i].alt,
+              mimeType: 'image/png',
+              fallbackName: 'attachment_${specs[i].attachmentId}',
+            )
+          else
+            ImagePreviewItem.managed(
+              attachmentId: specs[i].attachmentId!,
+              semanticLabel: specs[i].alt,
+              filename: specs[i].alt,
+              mimeType: 'image/png',
+            )
+        else
+          ImagePreviewItem(
+            image: NetworkImage(specs[i].src),
+            semanticLabel: specs[i].alt,
+          ),
+    ];
+  }
+
+  Widget _placeholder(BuildContext context, {required bool loading}) {
+    final p = context.talaria;
+    return Container(
+      constraints: BoxConstraints(
+        minWidth: 120,
+        maxWidth: maxWidth,
+        minHeight: loading ? 110 : 52,
+      ),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        color: onUserBubble ? p.elevated.withValues(alpha: 0.42) : p.surfaceSoft,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: p.hairline),
+      ),
+      child: loading
+          ? const Center(
+              child: SizedBox(
+                width: 20,
+                height: 20,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              ),
+            )
+          : Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  Icons.broken_image_outlined,
+                  size: 18,
+                  color: onUserBubble ? p.userBubbleText : p.textSubtle,
+                ),
+                const SizedBox(width: 6),
+                Flexible(
+                  child: Text(
+                    alt.isEmpty ? '图片无法加载' : alt,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                          color: onUserBubble ? p.userBubbleText : p.textMuted,
+                        ),
+                  ),
+                ),
+              ],
+            ),
+    );
+  }
+
+  Widget _frame(BuildContext context, Widget child, {VoidCallback? onTap}) {
+    final p = context.talaria;
+    return ConstrainedBox(
+      constraints: BoxConstraints(maxWidth: maxWidth, maxHeight: maxHeight),
+      child: Material(
+        color: Colors.transparent,
+        borderRadius: BorderRadius.circular(14),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(14),
+          onTap: onTap,
+          child: Container(
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: p.hairline),
+            ),
+            clipBehavior: Clip.antiAlias,
+            child: child,
+          ),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final attachmentId = _extractManagedAttachmentId(src);
+    if (attachmentId != null) {
+      if (!_hasProviderScope(context)) {
+        return _placeholder(context, loading: false);
+      }
+      return Consumer(
+        builder: (context, ref, _) {
+          final asyncBytes = ref.watch(attachmentBytesProvider(attachmentId));
+          return asyncBytes.when(
+            loading: () => _placeholder(context, loading: true),
+            error: (_, _) => _placeholder(context, loading: false),
+            data: (bytes) => _frame(
+              context,
+              Image.memory(
+                bytes,
+                fit: BoxFit.cover,
+                semanticLabel: alt,
+                errorBuilder: (_, _, _) => _placeholder(context, loading: false),
+              ),
+              onTap: () => unawaited(
+                showImagePreview(
+                  context,
+                  _previewItems(loadedBytes: bytes),
+                  initialIndex: index,
+                ),
+              ),
+            ),
+          );
+        },
+      );
+    }
+
+    if (!isSafeHttpUrl(src)) {
+      return _placeholder(context, loading: false);
+    }
+
+    return _frame(
+      context,
+      Image.network(
+        src,
+        fit: BoxFit.cover,
+        semanticLabel: alt,
+        loadingBuilder: (context, child, progress) =>
+            progress == null ? child : _placeholder(context, loading: true),
+        errorBuilder: (_, _, _) => _placeholder(context, loading: false),
+      ),
+      onTap: _hasProviderScope(context)
+          ? () => unawaited(
+                showImagePreview(
+                  context,
+                  _previewItems(),
+                  initialIndex: index,
+                ),
+              )
+          : null,
+    );
+  }
+}

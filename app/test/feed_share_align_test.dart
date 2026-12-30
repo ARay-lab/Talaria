@@ -123,7 +123,7 @@ void main() {
     expect(openedChat, isFalse);
   });
 
-  testWidgets('Feed list shows summary only, opens detail page for full markdown, and supports like/dislike & quote',
+  testWidgets('Feed list renders frameless short post without detail flow and supports like/dislike & quote',
       (tester) async {
     SharedPreferences.setMockInitialValues({
       'talaria.server_url': 'http://fake.test',
@@ -135,7 +135,8 @@ void main() {
         id: 1,
         title: '早间慢读简报',
         summary: '这是一段精炼摘要',
-        contentMd: '## 完整正文标题\n\n这里是仅在详情页完整展开的长文段落内容。',
+        contentMd: '## 完整正文标题\n\n这里是完整短帖内容。',
+        sourceUrls: ['https://arxiv.org/abs/2501.00001'],
         sourceTag: 'briefing',
       ),
       const FeedItem(
@@ -173,13 +174,11 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    // List view shows summary and hides full long markdown body until detail is opened.
     expect(find.text('早间慢读简报'), findsOneWidget);
     expect(find.text('这是一段精炼摘要'), findsOneWidget);
-    expect(find.textContaining('仅在详情页完整展开'), findsNothing);
-    expect(find.text('全文 ›'), findsOneWidget);
+    expect(find.text('全文 ›'), findsNothing);
+    expect(find.text('arxiv.org ↗'), findsOneWidget);
     expect(find.text('已收藏'), findsNothing);
-    // Filter pills are removed; cards still expose like/dislike icon actions.
     expect(find.text('全部'), findsNothing);
     expect(find.text('喜欢'), findsNothing);
     expect(find.byTooltip('喜欢'), findsWidgets);
@@ -198,21 +197,14 @@ void main() {
     expect(api.feedbackCalls.last, (2, 'dislike'));
     expect(find.text('不太感兴趣的推送'), findsNothing);
 
-    // Tap first card to open detail page -> marks read and renders full markdown.
-    await tester.tap(find.text('早间慢读简报'));
-    await tester.pumpAndSettle();
-    expect(api.readCalls, contains(1));
-    expect(find.text('动态详情'), findsOneWidget);
-    expect(find.textContaining('仅在详情页完整展开'), findsOneWidget);
-
-    // Quote to chat from detail page.
-    await tester.tap(find.text('讨论'));
+    // Quote to chat directly from the frameless short post.
+    await tester.tap(find.text('聊聊').first);
     await tester.pumpAndSettle();
     expect(openedChat, isTrue);
     expect(container.read(pendingQuoteProvider)?.feedItemId, 1);
   });
 
-  testWidgets('Drawer enables Goals and keeps Ideas as the only placeholder',
+  testWidgets('Drawer enables Goals and hides disabled Ideas placeholder',
       (tester) async {
     SharedPreferences.setMockInitialValues({});
     final prefs = await SharedPreferences.getInstance();
@@ -237,7 +229,8 @@ void main() {
     await tester.tap(find.byTooltip('打开导航'));
     await tester.pumpAndSettle();
 
-    expect(find.text('即将推出'), findsOneWidget);
+    expect(find.text('点子'), findsNothing);
+    expect(find.text('即将推出'), findsNothing);
     expect(find.textContaining('Phase 2'), findsNothing);
     expect(find.textContaining('灵感沉淀'), findsNothing);
     expect(find.text('长期目标追踪 · Phase 2'), findsNothing);
@@ -246,7 +239,7 @@ void main() {
     expect(find.byTooltip('设置'), findsOneWidget);
   });
 
-  testWidgets('MessageBubble places copy, reply, and time outside below the bubble container',
+  testWidgets('MessageBubble keeps lightweight copy/reply on AI bubble and hides user footer & per-bubble time',
       (tester) async {
     SharedPreferences.setMockInitialValues({});
     final prefs = await SharedPreferences.getInstance();
@@ -289,23 +282,15 @@ void main() {
     final copies = find.byTooltip('复制消息内容');
     final replies = find.byTooltip('引用并回复');
     expect(bubbles, findsNWidgets(2));
-    expect(copies, findsNWidgets(2));
-    expect(replies, findsNWidgets(2));
+    // Only the AI bubble renders the lightweight footer actions; per-message timestamps are removed.
+    expect(copies, findsOneWidget);
+    expect(replies, findsOneWidget);
+    expect(find.text('18:00'), findsNothing);
+    expect(find.text('18:01'), findsNothing);
 
-    // Footer actions must sit outside and below each bubble container.
-    for (var i = 0; i < 2; i++) {
-      expect(
-        find.descendant(of: bubbles.at(i), matching: find.byTooltip('复制消息内容')),
-        findsNothing,
-      );
-      expect(
-        find.descendant(of: bubbles.at(i), matching: find.byTooltip('引用并回复')),
-        findsNothing,
-      );
-      final bubbleBottom = tester.getBottomLeft(bubbles.at(i)).dy;
-      final copyTop = tester.getTopLeft(copies.at(i)).dy;
-      expect(copyTop, greaterThanOrEqualTo(bubbleBottom));
-    }
+    final aiBubbleBottom = tester.getBottomLeft(bubbles.at(1)).dy;
+    final copyTop = tester.getTopLeft(copies.first).dy;
+    expect(copyTop, greaterThanOrEqualTo(aiBubbleBottom));
   });
 
   test('Switching servers isolates real Drift feed cache, same-URL token change, and hides plaintext token',
@@ -719,7 +704,7 @@ void main() {
     }
   });
 
-  testWidgets('Popping FeedDetailPage within same connection preserves in-flight OpenUI response',
+  testWidgets('In-flight OpenUI response on FeedPage list completes cleanly under same connection',
       (tester) async {
     SharedPreferences.setMockInitialValues({
       'talaria.server_url': 'http://server-a.test',
@@ -752,17 +737,9 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    // Enter detail, trigger OpenUI action, pop back to list before response arrives.
-    await tester.tap(find.text('含交互卡片动态'));
-    await tester.pumpAndSettle();
     await tester.tap(find.text('确认执行'));
     await tester.pump();
 
-    Navigator.of(tester.element(find.text('动态详情'))).pop();
-    await tester.pumpAndSettle();
-    expect(find.text('动态详情'), findsNothing);
-
-    // Complete response under same connection -> Chat accepts it and list reflects submitted state.
     openUiCompleter.complete({
       'card_id': 'feed-1',
       'turn_id': 77,
@@ -1523,14 +1500,12 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    // Open detail page and trigger in-flight OpenUI action.
-    await tester.tap(find.text('含交互卡片动态'));
-    await tester.pumpAndSettle();
+    // Trigger in-flight OpenUI action directly on FeedPage list.
     await tester.tap(find.text('确认执行'));
     await tester.pump();
 
-    // Push an extra route above FeedDetailPage, then switch server (reset controllers).
-    final nav = Navigator.of(tester.element(find.text('动态详情')));
+    // Push an overlay route, then switch server (reset controllers).
+    final nav = Navigator.of(tester.element(find.text('含交互卡片动态')));
     nav.push(MaterialPageRoute<void>(builder: (_) => const Scaffold(body: Text('顶层设置页'))));
     await tester.pumpAndSettle();
     expect(find.text('顶层设置页'), findsOneWidget);
@@ -1541,14 +1516,12 @@ void main() {
     ]);
     await tester.pumpAndSettle();
 
-    // Pending quote cleared and top overlay route remains intact while stale detail route is removed.
+    // Pending quote cleared and top overlay route remains intact.
     expect(container.read(pendingQuoteProvider), isNull);
     expect(find.text('顶层设置页'), findsOneWidget);
 
-    // Popping the top overlay lands back on FeedPage (stale FeedDetailPage is gone).
     nav.pop();
     await tester.pumpAndSettle();
-    expect(find.text('动态详情'), findsNothing);
 
     // Late OpenUI response from old connection must be ignored and not pollute new ChatState.
     openUiCompleter.complete({
@@ -1671,19 +1644,12 @@ void main() {
     expect(find.textContaining(r'$1'), findsNothing);
     expect(find.textContaining('标签'), findsOneWidget);
     expect(find.textContaining('图片'), findsOneWidget);
-
-    await tester.tap(find.text('无摘要链接卡片'));
-    await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
 
-    // Trigger failing like inside detail page -> error banner must be visible on detail page.
+    // Trigger failing like -> error banner must be visible on FeedPage.
     await tester.tap(find.byTooltip('喜欢'));
     await tester.pumpAndSettle();
     expect(find.textContaining('网络中断'), findsOneWidget);
-
-    await tester.tap(find.byTooltip('关闭提示'));
-    await tester.pumpAndSettle();
-    expect(find.textContaining('网络中断'), findsNothing);
   });
 
   test('Cross-device and reconnect stale feedback writes are rejected via feedback_rev while live updates succeed', () async {

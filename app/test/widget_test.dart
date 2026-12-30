@@ -32,7 +32,7 @@ void main() {
     await tester.ensureVisible(find.byTooltip('设置'));
     await tester.tap(find.byTooltip('设置'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('外观'));
+    await tester.tap(find.text('通用与外观'));
     await tester.pumpAndSettle();
     expect(find.text('特大'), findsOneWidget);
     expect(tester.takeException(), isNull);
@@ -74,22 +74,24 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('对话'), findsOneWidget);
     expect(find.text('动态'), findsOneWidget);
-    expect(find.text('点子'), findsOneWidget);
+    expect(find.text('点子'), findsNothing);
+    expect(find.text('即将推出'), findsNothing);
     expect(find.text('目标'), findsOneWidget);
     expect(find.text('空间收件箱'), findsOneWidget);
     expect(find.byTooltip('设置'), findsOneWidget);
     expect(find.textContaining('飞鞋'), findsNothing);
     expect(find.textContaining('实时连接'), findsNothing);
 
-    // Open independent Settings route and inspect Muse-style grouped entries (#26, #27, #39).
+    // Open independent Settings route and inspect grouped entries.
     await tester.ensureVisible(find.byTooltip('设置'));
     await tester.tap(find.byTooltip('设置'));
     await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('settings-assistant-card')), findsOneWidget);
     expect(find.text('连接'), findsOneWidget);
-    expect(find.text('助手形象'), findsOneWidget);
-    expect(find.text('外观'), findsOneWidget);
-    expect(find.text('对话'), findsOneWidget);
-    expect(find.text('通知'), findsOneWidget);
+    expect(find.text('助手形象'), findsNothing);
+    expect(find.text('通用与外观'), findsOneWidget);
+    expect(find.text('外观'), findsNothing);
+    expect(find.text('通知与后台'), findsOneWidget);
     expect(find.text('关于 Talaria'), findsOneWidget);
     expect(find.text('开启保活'), findsNothing);
     expect(find.text('停止服务'), findsNothing);
@@ -103,22 +105,25 @@ void main() {
     await tester.tap(find.byTooltip('返回'));
     await tester.pumpAndSettle();
 
-    // Enter Notification subpage (permissions moved here, no manual keep-alive buttons).
-    await tester.tap(find.text('通知'));
+    // Enter Notification & Background subpage (permissions moved here, no manual keep-alive buttons).
+    await tester.tap(find.text('通知与后台'));
     await tester.pumpAndSettle();
+    expect(find.text('后台与系统权限'), findsOneWidget);
     expect(find.text('通知权限'), findsOneWidget);
-    expect(find.text('电池白名单'), findsOneWidget);
-    expect(find.text('后台保活通知'), findsNothing);
+    expect(find.text('后台运行权限'), findsOneWidget);
+    expect(find.text('允许后台不受限运行，避免漏收消息'), findsOneWidget);
+    expect(find.text('「后台运行」状态通知'), findsNothing);
     expect(find.textContaining('首次显示保活通知后'), findsNothing);
     keepalivePosted = true;
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     await tester.pumpAndSettle();
-    expect(find.text('后台保活通知'), findsOneWidget);
+    expect(find.text('「后台运行」状态通知'), findsOneWidget);
+    expect(find.text('可在系统设置中隐藏状态栏常驻提示'), findsOneWidget);
     expect(find.text('开启保活'), findsNothing);
     expect(find.text('停止服务'), findsNothing);
-    await tester.ensureVisible(find.text('后台保活通知'));
-    await tester.tap(find.text('后台保活通知'));
+    await tester.ensureVisible(find.text('「后台运行」状态通知'));
+    await tester.tap(find.text('「后台运行」状态通知'));
     await tester.pumpAndSettle();
     expect(openedKeepaliveSettings, isTrue);
     await tester.tap(find.byTooltip('返回'));

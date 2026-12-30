@@ -264,18 +264,18 @@ class TalariaAppBadge extends StatelessWidget {
         borderRadius: circular ? null : BorderRadius.circular(radius),
         border: Border.all(
           color: dark
-              ? const Color(0xFF7088FF).withValues(alpha: circular ? 0.28 : 0.24)
-              : Colors.white.withValues(alpha: circular ? 0.24 : 0.14),
-          width: circular ? 1.0 : 0.9,
+              ? Colors.white.withValues(alpha: circular ? 0.16 : 0.24)
+              : (circular ? Colors.white : Colors.white.withValues(alpha: 0.14)),
+          width: circular ? (dark ? 1.5 : 2.0) : 0.9,
         ),
         boxShadow: elevated
             ? [
                 BoxShadow(
                   color: dark
-                      ? Colors.black.withValues(alpha: circular ? 0.34 : 0.45)
-                      : const Color(0xFF1E2866).withValues(alpha: circular ? 0.14 : 0.22),
+                      ? Colors.black.withValues(alpha: circular ? 0.42 : 0.45)
+                      : const Color(0xFF1E2866).withValues(alpha: circular ? 0.16 : 0.22),
                   blurRadius: size * (circular ? 0.28 : 0.42),
-                  offset: Offset(0, size * (circular ? 0.08 : 0.14)),
+                  offset: Offset(0, size * (circular ? 0.10 : 0.14)),
                 ),
               ]
             : null,
@@ -369,10 +369,10 @@ class AssistantAvatar extends ConsumerWidget {
             ? [
                 BoxShadow(
                   color: dark
-                      ? Colors.black.withValues(alpha: circular ? 0.32 : 0.45)
-                      : const Color(0xFF1E2866).withValues(alpha: circular ? 0.12 : 0.18),
+                      ? Colors.black.withValues(alpha: circular ? 0.42 : 0.45)
+                      : const Color(0xFF1E2866).withValues(alpha: circular ? 0.16 : 0.18),
                   blurRadius: size * (circular ? 0.28 : 0.42),
-                  offset: Offset(0, size * (circular ? 0.08 : 0.14)),
+                  offset: Offset(0, size * (circular ? 0.10 : 0.14)),
                 ),
               ]
             : null,
@@ -383,8 +383,8 @@ class AssistantAvatar extends ConsumerWidget {
               border: Border.all(
                 color: dark
                     ? Colors.white.withValues(alpha: 0.16)
-                    : Colors.black.withValues(alpha: 0.07),
-                width: 1.0,
+                    : Colors.white,
+                width: dark ? 1.5 : 2.0,
               ),
             )
           : null,

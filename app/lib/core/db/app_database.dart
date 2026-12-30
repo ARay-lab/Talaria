@@ -221,6 +221,13 @@ class AppDatabase extends _$AppDatabase {
       }
       await setMeta('feed_media', _jsonEncode({for (final f in visible) f.id.toString(): f.media}));
       await setMeta(
+        'feed_source_urls',
+        _jsonEncode({
+          for (final f in visible)
+            if (f.sourceUrls.isNotEmpty) f.id.toString(): f.sourceUrls,
+        }),
+      );
+      await setMeta(
         'feed_feedback',
         _jsonEncode({
           for (final f in visible)
@@ -258,6 +265,7 @@ class AppDatabase extends _$AppDatabase {
         if (currentServer != serverKey) return const FeedPage();
       }
       final media = _decodeJson(await getMeta('feed_media') ?? '{}', {}) as Map;
+      final sourceUrlsMap = _decodeJson(await getMeta('feed_source_urls') ?? '{}', {}) as Map;
       final feedbackMap = _decodeJson(await getMeta('feed_feedback') ?? '{}', {}) as Map;
       final feedbackRevMap = _decodeJson(await getMeta('feed_feedback_rev') ?? '{}', {}) as Map;
       final topicMap = _decodeJson(await getMeta('feed_topics') ?? '{}', {}) as Map;
@@ -273,6 +281,10 @@ class AppDatabase extends _$AppDatabase {
               final fb = feedbackMap[r.id.toString()]?.toString();
               final rev = (feedbackRevMap[r.id.toString()] as num?)?.toInt() ?? 0;
               final topicRaw = topicMap[r.id.toString()]?.toString().trim();
+              final rawUrls = sourceUrlsMap[r.id.toString()];
+              final sourceUrls = rawUrls is List
+                  ? rawUrls.map((e) => '$e'.trim()).where((e) => e.isNotEmpty).toList()
+                  : const <String>[];
               return FeedItem(
                 id: r.id,
                 title: r.title,
@@ -280,6 +292,7 @@ class AppDatabase extends _$AppDatabase {
                 contentMd: r.contentMd,
                 openuiDsl: r.openuiDsl,
                 media: (media[r.id.toString()] as List? ?? []).cast<Map<String, dynamic>>(),
+                sourceUrls: sourceUrls,
                 sourceTag: r.sourceTag,
                 priority: r.priority,
                 topic: topicRaw == null || topicRaw.isEmpty ? null : topicRaw,

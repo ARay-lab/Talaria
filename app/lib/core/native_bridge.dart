@@ -59,13 +59,19 @@ class NativeBridge {
     }
   }
 
-  static Future<void> syncConfig(AppConfig config, {String? assistantName, int? initialCursor}) async {
+  static Future<void> syncConfig(
+    AppConfig config, {
+    String? assistantName,
+    String? assistantAvatarUrl,
+    int? initialCursor,
+  }) async {
     try {
       await _channel.invokeMethod<void>('syncConfig', {
         if (initialCursor != null) 'initialCursor': initialCursor,
         'baseUrl': config.baseUrl,
         'token': config.token,
         'assistantName': assistantName ?? config.assistantNameOverride,
+        'assistantAvatarUrl': assistantAvatarUrl ?? '',
       });
     } on MissingPluginException {
       // Tests/desktop builds do not ship the Android service.

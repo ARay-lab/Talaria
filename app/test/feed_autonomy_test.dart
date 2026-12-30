@@ -292,14 +292,15 @@ void main() {
     expect(cleared.revision, 9);
   });
 
-  testWidgets('unread feed auto-marks read on like, discussion and detail', (tester) async {
-    for (final action in ['like', 'talk', 'detail']) {
+  testWidgets('unread feed auto-marks read on like, talk and source link tap', (tester) async {
+    for (final action in ['like', 'talk', 'source']) {
       final api = _FeedAutonomyApi(
         items: [
           const FeedItem(
             id: 1,
             title: '未读动态',
             summary: '短帖内容',
+            sourceUrls: ['https://arxiv.org/abs/2501.00001'],
             topic: 'ai',
           ),
         ],
@@ -313,14 +314,13 @@ void main() {
         expect(api.feedbackCalls.last, (1, 'like'));
         expect(api.readCalls, contains(1));
       } else if (action == 'talk') {
-        await tester.tap(find.text('讨论'));
+        await tester.tap(find.text('聊聊'));
         await tester.pumpAndSettle();
         expect(api.readCalls, contains(1));
         expect(container.read(pendingQuoteProvider)?.feedItemId, 1);
       } else {
         await tester.tap(find.text('未读动态'));
         await tester.pumpAndSettle();
-        expect(find.text('动态详情'), findsOneWidget);
         expect(api.readCalls, contains(1));
       }
       expect(container.read(feedControllerProvider).unreadCount, 0);

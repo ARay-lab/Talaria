@@ -38,7 +38,7 @@ class MainActivity : FlutterActivity() {
     override fun onResume() {
         super.onResume()
         ServicePrefs.setAppForeground(true)
-        NotificationHelper.clearChatHistory()
+        NotificationHelper.clearDeliveredNotifications(this)
     }
 
     override fun onPause() {
@@ -66,7 +66,9 @@ class MainActivity : FlutterActivity() {
                         val baseUrl = call.argument<String>("baseUrl")?.trim().orEmpty()
                         val token = call.argument<String>("token")?.trim().orEmpty()
                         val assistantName = call.argument<String>("assistantName")
-                        ServicePrefs.saveConfig(this, baseUrl, token, assistantName)
+                        val assistantAvatarUrl = call.argument<String>("assistantAvatarUrl")
+                        ServicePrefs.saveConfig(this, baseUrl, token, assistantName, assistantAvatarUrl)
+                        NotificationHelper.refreshAvatarAsync(this)
                         val initialCursor = call.argument<Number>("initialCursor")?.toLong()
                         if (initialCursor != null) ServicePrefs.setBootstrap(this, baseUrl, initialCursor)
                         ServicePrefs.setEnabled(this, true)

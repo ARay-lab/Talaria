@@ -9,22 +9,34 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Canvas
-import android.graphics.drawable.BitmapDrawable
+import android.graphics.Paint
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffXfermode
+import android.graphics.Rect
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.Person
 import androidx.core.content.ContextCompat
+import androidx.core.graphics.drawable.IconCompat
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.io.File
+import java.io.FileOutputStream
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 object NotificationHelper {
     const val CONNECTION_NOTIFICATION_ID = 1001
     private const val CHAT_NOTIFICATION_ID = 2001
-    private const val FEED_SUMMARY_NOTIFICATION_ID = 2002
     private const val BRAND_COLOR = 0xFF4F5FD5.toInt()
     private const val URGENT_COLOR = 0xFFD93848.toInt()
     private const val GROUP_KEY_CHAT = "com.talaria.notifications.CHAT"
-    private const val GROUP_KEY_FEED = "com.talaria.notifications.FEED"
     private const val MAX_CHAT_HISTORY = 6
+    private const val AVATAR_TARGET_PX = 192
+    private const val AVATAR_CACHE_FILE = "assistant_avatar_circle.png"
+    private const val AVATAR_URL_FILE = "assistant_avatar_url.txt"
 
     private data class ChatEntry(
         val sender: String,
@@ -33,8 +45,21 @@ object NotificationHelper {
     )
 
     private val chatHistory = ArrayDeque<ChatEntry>()
+    private val avatarLock = Any()
+    private val avatarExecutor = Executors.newSingleThreadExecutor()
+    private val avatarHttpClient = OkHttpClient.Builder()
+        .connectTimeout(8, TimeUnit.SECONDS)
+        .readTimeout(10, TimeUnit.SECONDS)
+        .build()
+
     @Volatile
-    private var cachedLargeIcon: Bitmap? = null
+    private var cachedAvatarUrl: String? = null
+
+    @Volatile
+    private var cachedAvatarBitmap: Bitmap? = null
+
+    @Volatile
+    private var inFlightAvatarUrl: String? = null
 
     fun clearChatHistory() {
         synchronized(chatHistory) {
@@ -42,25 +67,166 @@ object NotificationHelper {
         }
     }
 
-    private fun largeIcon(context: Context): Bitmap? {
-        cachedLargeIcon?.let { return it }
-        return try {
-            val drawable = context.applicationInfo.loadIcon(context.packageManager)
-            val bmp = if (drawable is BitmapDrawable && drawable.bitmap != null) {
-                drawable.bitmap
-            } else {
-                val width = drawable.intrinsicWidth.coerceAtLeast(96)
-                val height = drawable.intrinsicHeight.coerceAtLeast(96)
-                Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).also { canvasBmp ->
-                    val canvas = Canvas(canvasBmp)
-                    drawable.setBounds(0, 0, canvas.width, canvas.height)
-                    drawable.draw(canvas)
+    /**
+     * Cancels all delivered notifications except the persistent foreground
+     * keep-alive service notification ([CONNECTION_NOTIFICATION_ID]) and clears
+     * stacked unread chat history.
+     */
+    fun clearDeliveredNotifications(context: Context) {
+        clearChatHistory()
+        val manager = context.getSystemService(NotificationManager::class.java) ?: return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            try {
+                for (sbn in manager.activeNotifications) {
+                    if (sbn.id != CONNECTION_NOTIFICATION_ID) {
+                        manager.cancel(sbn.tag, sbn.id)
+                    }
+                }
+                return
+            } catch (_: Exception) {
+            }
+        }
+        manager.cancel(CHAT_NOTIFICATION_ID)
+    }
+
+    fun refreshAvatarAsync(context: Context) {
+        val appContext = context.applicationContext
+        val baseUrl = ServicePrefs.baseUrl(appContext)
+        val rawAvatar = ServicePrefs.assistantAvatarUrl(appContext)
+        val resolvedUrl = BackgroundPolicy.resolveAvatarUrl(baseUrl, rawAvatar)
+
+        if (resolvedUrl == null) {
+            synchronized(avatarLock) {
+                cachedAvatarUrl = null
+                cachedAvatarBitmap = null
+                inFlightAvatarUrl = null
+            }
+            avatarExecutor.execute { clearDiskAvatarCache(appContext) }
+            return
+        }
+
+        synchronized(avatarLock) {
+            if (cachedAvatarUrl == resolvedUrl && cachedAvatarBitmap != null) return
+            if (inFlightAvatarUrl == resolvedUrl) return
+            inFlightAvatarUrl = resolvedUrl
+        }
+
+        val token = ServicePrefs.token(appContext)
+        avatarExecutor.execute {
+            try {
+                val diskBitmap = readDiskAvatarCache(appContext, resolvedUrl)
+                if (diskBitmap != null) {
+                    synchronized(avatarLock) {
+                        if (inFlightAvatarUrl == resolvedUrl) {
+                            cachedAvatarUrl = resolvedUrl
+                            cachedAvatarBitmap = diskBitmap
+                            inFlightAvatarUrl = null
+                        }
+                    }
+                    return@execute
+                }
+
+                val requestBuilder = Request.Builder().url(resolvedUrl)
+                if (token.isNotEmpty() && BackgroundPolicy.shouldAttachBearerToken(baseUrl, resolvedUrl)) {
+                    requestBuilder.header("Authorization", "Bearer $token")
+                }
+                avatarHttpClient.newCall(requestBuilder.build()).execute().use { response ->
+                    if (!response.isSuccessful) return@use
+                    val bytes = response.body?.bytes() ?: return@use
+                    val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return@use
+                    val circular = createCircularBitmap(decoded, AVATAR_TARGET_PX)
+                    if (circular !== decoded) decoded.recycle()
+                    writeDiskAvatarCache(appContext, resolvedUrl, circular)
+                    synchronized(avatarLock) {
+                        if (inFlightAvatarUrl == resolvedUrl) {
+                            cachedAvatarUrl = resolvedUrl
+                            cachedAvatarBitmap = circular
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+            } finally {
+                synchronized(avatarLock) {
+                    if (inFlightAvatarUrl == resolvedUrl) {
+                        inFlightAvatarUrl = null
+                    }
                 }
             }
-            cachedLargeIcon = bmp
-            bmp
+        }
+    }
+
+    private fun customAvatarBitmap(context: Context): Bitmap? {
+        val appContext = context.applicationContext
+        val resolvedUrl = BackgroundPolicy.resolveAvatarUrl(
+            ServicePrefs.baseUrl(appContext),
+            ServicePrefs.assistantAvatarUrl(appContext),
+        ) ?: return null
+
+        synchronized(avatarLock) {
+            if (cachedAvatarUrl == resolvedUrl && cachedAvatarBitmap != null) {
+                return cachedAvatarBitmap
+            }
+        }
+
+        val fromDisk = readDiskAvatarCache(appContext, resolvedUrl)
+        if (fromDisk != null) {
+            synchronized(avatarLock) {
+                cachedAvatarUrl = resolvedUrl
+                cachedAvatarBitmap = fromDisk
+            }
+            return fromDisk
+        }
+
+        refreshAvatarAsync(appContext)
+        return null
+    }
+
+    private fun createCircularBitmap(source: Bitmap, targetPx: Int): Bitmap {
+        val minSide = minOf(source.width, source.height).coerceAtLeast(1)
+        val outSize = minSide.coerceAtMost(targetPx).coerceAtLeast(1)
+        val output = Bitmap.createBitmap(outSize, outSize, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(output)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        val radius = outSize / 2f
+        canvas.drawCircle(radius, radius, radius, paint)
+        paint.xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_IN)
+        val left = (source.width - minSide) / 2
+        val top = (source.height - minSide) / 2
+        val srcRect = Rect(left, top, left + minSide, top + minSide)
+        val dstRect = Rect(0, 0, outSize, outSize)
+        canvas.drawBitmap(source, srcRect, dstRect, paint)
+        return output
+    }
+
+    private fun readDiskAvatarCache(context: Context, expectedUrl: String): Bitmap? {
+        return try {
+            val urlFile = File(context.cacheDir, AVATAR_URL_FILE)
+            val pngFile = File(context.cacheDir, AVATAR_CACHE_FILE)
+            if (!urlFile.exists() || !pngFile.exists()) return null
+            if (urlFile.readText().trim() != expectedUrl) return null
+            BitmapFactory.decodeFile(pngFile.absolutePath)
         } catch (_: Exception) {
             null
+        }
+    }
+
+    private fun writeDiskAvatarCache(context: Context, url: String, bitmap: Bitmap) {
+        try {
+            val pngFile = File(context.cacheDir, AVATAR_CACHE_FILE)
+            val urlFile = File(context.cacheDir, AVATAR_URL_FILE)
+            FileOutputStream(pngFile).use { out ->
+                bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+            }
+            urlFile.writeText(url)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun clearDiskAvatarCache(context: Context) {
+        try {
+            File(context.cacheDir, AVATAR_CACHE_FILE).delete()
+            File(context.cacheDir, AVATAR_URL_FILE).delete()
+        } catch (_: Exception) {
         }
     }
 
@@ -83,29 +249,23 @@ object NotificationHelper {
             "重要提醒",
             NotificationManager.IMPORTANCE_HIGH,
         ).apply {
-            description = "需要立刻处理的重要提醒、紧急告警"
+            description = "需要立即处理的紧急提醒与告警"
             enableVibration(true)
             enableLights(true)
             lightColor = URGENT_COLOR
         }
         val proactive = NotificationChannel(
             BackgroundPolicy.CHANNEL_PROACTIVE,
-            "助手主动消息",
+            "新消息",
             NotificationManager.IMPORTANCE_DEFAULT,
         ).apply {
-            description = "Hermes 主动发来的消息与任务完成通知"
+            description = "收到新回复或助手发来的消息时提醒"
             enableLights(true)
             lightColor = BRAND_COLOR
         }
-        val feed = NotificationChannel(
-            BackgroundPolicy.CHANNEL_FEED,
-            "动态简报",
-            NotificationManager.IMPORTANCE_LOW,
-        ).apply {
-            description = "定时简报、监控变化与 Feed 新动态（低打扰）"
-            setShowBadge(false)
-        }
-        manager.createNotificationChannels(listOf(urgent, proactive, feed))
+        manager.createNotificationChannels(listOf(urgent, proactive))
+        // Clean up the deprecated feed briefing channel on existing installs.
+        manager.deleteNotificationChannel(BackgroundPolicy.CHANNEL_FEED)
     }
 
     // Only create this channel when the service is about to enter the foreground.
@@ -114,10 +274,10 @@ object NotificationHelper {
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
         val connection = NotificationChannel(
             connectionChannelId(context),
-            "后台保活连接（静默）",
+            "后台运行",
             NotificationManager.IMPORTANCE_LOW,
         ).apply {
-            description = "保持与自托管 Talaria Server 的 WSS 长连接；静默运行，不影响重要提醒与助手主动消息"
+            description = "保持消息实时接收，可在系统设置中隐藏"
             setShowBadge(false)
             setSound(null, null)
             enableVibration(false)
@@ -132,7 +292,6 @@ object NotificationHelper {
         val manager = context.getSystemService(NotificationManager::class.java) ?: return false
         val id = connectionChannelId(context)
         val channel = manager.getNotificationChannel(id) ?: return false
-        // startForeground can defer posting. Channel existence alone is insufficient.
         return BackgroundPolicy.canOpenConnectionSettings(
             blocked = channel.importance == NotificationManager.IMPORTANCE_NONE,
             foregroundPosted = manager.activeNotifications.any {
@@ -164,7 +323,7 @@ object NotificationHelper {
         val builder = NotificationCompat.Builder(context, connectionChannelId(context))
             .setSmallIcon(R.drawable.ic_notification_talaria)
             .setColor(BRAND_COLOR)
-            .setContentTitle("Talaria")
+            .setContentTitle("Talaria 后台运行中")
             .setContentText(statusText)
             .setOngoing(true)
             .setSilent(true)
@@ -208,17 +367,15 @@ object NotificationHelper {
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
         ensureChannels(context)
 
-        val feed = type.startsWith("feed.")
         val urgent = channel == BackgroundPolicy.CHANNEL_URGENT
         val assistant = ServicePrefs.assistantName(context)
         val displayTitle = title.ifBlank { assistant }
         val preview = BackgroundPolicy.formatNotificationPreview(body).ifBlank { displayTitle }
         val now = System.currentTimeMillis()
-        val icon = largeIcon(context)
+        // Only attach custom assistant avatar; never fall back to the app icon as largeIcon.
+        val avatar = customAvatarBitmap(context)
 
-        // Merge non-urgent chat messages into one MessagingStyle conversation card so
-        // consecutive assistant messages update cleanly instead of spamming the shade.
-        if (!feed && !urgent) {
+        if (!urgent) {
             val entries = synchronized(chatHistory) {
                 chatHistory.addLast(ChatEntry(displayTitle, preview, now))
                 while (chatHistory.size > MAX_CHAT_HISTORY) {
@@ -226,22 +383,11 @@ object NotificationHelper {
                 }
                 chatHistory.toList()
             }
-            val me = Person.Builder().setName("我").build()
-            val messagingStyle = NotificationCompat.MessagingStyle(me)
-            if (entries.size > 1) {
-                messagingStyle.setConversationTitle("$assistant · ${entries.size} 条新消息")
-            }
-            for (entry in entries) {
-                val sender = Person.Builder().setName(entry.sender).build()
-                messagingStyle.addMessage(entry.text, entry.timestampMs, sender)
-            }
             val builder = NotificationCompat.Builder(context, channel)
                 .setSmallIcon(R.drawable.ic_notification_talaria)
                 .setColor(BRAND_COLOR)
                 .setContentTitle(displayTitle)
                 .setContentText(preview)
-                .setSubText("对话")
-                .setStyle(messagingStyle)
                 .setGroup(GROUP_KEY_CHAT)
                 .setNumber(entries.size)
                 .setWhen(now)
@@ -250,53 +396,54 @@ object NotificationHelper {
                 .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
                 .setCategory(NotificationCompat.CATEGORY_MESSAGE)
                 .setPriority(NotificationCompat.PRIORITY_DEFAULT)
-            if (icon != null) builder.setLargeIcon(icon)
+
+            if (entries.size == 1) {
+                builder.setStyle(
+                    NotificationCompat.BigTextStyle()
+                        .setBigContentTitle(displayTitle)
+                        .bigText(preview),
+                )
+            } else {
+                val me = Person.Builder().setName("我").build()
+                val messagingStyle = NotificationCompat.MessagingStyle(me)
+                    .setConversationTitle("$assistant · ${entries.size} 条新消息")
+                val avatarIcon = avatar?.let { IconCompat.createWithBitmap(it) }
+                for (entry in entries) {
+                    val personBuilder = Person.Builder().setName(entry.sender)
+                    if (avatarIcon != null) personBuilder.setIcon(avatarIcon)
+                    messagingStyle.addMessage(entry.text, entry.timestampMs, personBuilder.build())
+                }
+                builder.setStyle(messagingStyle)
+            }
+            if (avatar != null) builder.setLargeIcon(avatar)
             launchIntent(context, CHAT_NOTIFICATION_ID, targetId, false)?.let { builder.setContentIntent(it) }
             manager.notify(CHAT_NOTIFICATION_ID, builder.build())
-            android.util.Log.d("TalariaBgService", "event=$eventId posted merged chat channel=$channel count=${entries.size}")
+            android.util.Log.d("TalariaBgService", "event=$eventId posted chat channel=$channel count=${entries.size}")
             return
         }
 
         val entity = if (targetId > 0) targetId else eventId
-        val notificationId = 10_000 + (entity % 100_000_000).toInt() * 2 + (if (feed) 1 else 0)
+        val notificationId = 10_000 + (entity % 100_000_000).toInt() * 2
         val builder = NotificationCompat.Builder(context, channel)
             .setSmallIcon(R.drawable.ic_notification_talaria)
-            .setColor(if (urgent) URGENT_COLOR else BRAND_COLOR)
+            .setColor(URGENT_COLOR)
             .setContentTitle(displayTitle)
             .setContentText(preview)
-            .setSubText(if (urgent) "重要提醒" else "动态简报")
             .setStyle(
                 NotificationCompat.BigTextStyle()
                     .setBigContentTitle(displayTitle)
-                    .bigText(preview)
-                    .setSummaryText(if (urgent) assistant else "Talaria 动态")
+                    .bigText(preview),
             )
             .setWhen(now)
             .setShowWhen(true)
             .setAutoCancel(true)
             .setOnlyAlertOnce(true)
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
-            .setCategory(if (urgent) NotificationCompat.CATEGORY_ALARM else NotificationCompat.CATEGORY_RECOMMENDATION)
-            .setPriority(if (urgent) NotificationCompat.PRIORITY_HIGH else NotificationCompat.PRIORITY_LOW)
-        if (icon != null) builder.setLargeIcon(icon)
-        if (feed) builder.setGroup(GROUP_KEY_FEED)
-        launchIntent(context, notificationId, targetId, feed)?.let { builder.setContentIntent(it) }
+            .setCategory(NotificationCompat.CATEGORY_ALARM)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+        if (avatar != null) builder.setLargeIcon(avatar)
+        launchIntent(context, notificationId, targetId, false)?.let { builder.setContentIntent(it) }
         manager.notify(notificationId, builder.build())
-
-        if (feed) {
-            val summary = NotificationCompat.Builder(context, channel)
-                .setSmallIcon(R.drawable.ic_notification_talaria)
-                .setColor(BRAND_COLOR)
-                .setContentTitle("Talaria 动态简报")
-                .setContentText(displayTitle)
-                .setGroup(GROUP_KEY_FEED)
-                .setGroupSummary(true)
-                .setAutoCancel(true)
-                .setSilent(true)
-                .setPriority(NotificationCompat.PRIORITY_LOW)
-            launchIntent(context, FEED_SUMMARY_NOTIFICATION_ID, targetId, true)?.let { summary.setContentIntent(it) }
-            manager.notify(FEED_SUMMARY_NOTIFICATION_ID, summary.build())
-        }
         android.util.Log.d("TalariaBgService", "event=$eventId posted channel=$channel id=$notificationId")
     }
 }

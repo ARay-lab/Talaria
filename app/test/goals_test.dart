@@ -25,6 +25,7 @@ class GoalsTestApi extends TalariaApi {
   List<GoalItem> topLevel;
   Map<int, GoalDetail> details;
   bool hasMore;
+  bool archiveOffline = false;
   final List<String> listCalls = [];
   final List<Map<String, dynamic>> patchCalls = [];
   final List<int> detailCalls = [];
@@ -121,12 +122,19 @@ class GoalsTestApi extends TalariaApi {
   @override
   Future<GoalsList> getGoals({String status = 'active'}) async {
     listCalls.add(status);
+    if (status == 'archived' && archiveOffline) throw StateError('offline');
     final items = topLevel
-        .where((goal) => status == 'all' || goal.status == status)
+        .where(
+          (goal) =>
+              status == 'all' ||
+              (status == 'active' && goal.isActive) ||
+              ((status == 'archived' || status == 'completed') && goal.isArchived),
+        )
         .toList();
     return GoalsList(
       items: items,
       activeCount: topLevel.where((goal) => goal.isActive).length,
+      archivedCount: topLevel.where((goal) => goal.isArchived).length,
     );
   }
 
@@ -409,6 +417,149 @@ void main() {
 
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  for (final action in ['delete', 'restore', 'remote delete']) {
+    test('archive cache stays empty offline after $action of last goal', () async {
+      final db = AppDatabase(NativeDatabase.memory());
+      addTearDown(db.close);
+      final api = GoalsTestApi(topLevel: [_sampleGoal().copyWith(status: 'archived')]);
+      addTearDown(api.close);
+      SharedPreferences.setMockInitialValues({});
+      final prefs = await SharedPreferences.getInstance();
+      ProviderContainer session() {
+        final c = ProviderContainer(overrides: [
+          sharedPreferencesProvider.overrideWithValue(prefs),
+          apiProvider.overrideWithValue(api),
+          cacheEnabledProvider.overrideWithValue(true),
+          databaseProvider.overrideWithValue(db),
+        ]);
+        addTearDown(c.dispose);
+        return c;
+      }
+
+      final initial = session();
+      final controller = initial.read(goalsControllerProvider.notifier);
+      await controller.loadArchived();
+      expect(initial.read(goalsControllerProvider).archivedItems.single.id, 1);
+      if (action == 'restore') {
+        await controller.updateGoal(1, {'status': 'active'});
+      } else if (action == 'delete') {
+        await controller.deleteGoal(1);
+      } else {
+        controller.applyRealtimeEvent({
+          'type': 'goal.deleted',
+          'payload': {'goal_id': 1, 'archived_count': 0},
+        });
+        await controller.waitForIdle();
+      }
+      api.archiveOffline = true;
+      final reopened = session();
+      await reopened.read(goalsControllerProvider.notifier).loadArchived();
+      final state = reopened.read(goalsControllerProvider);
+      expect(state.archivedItems, isEmpty);
+      expect(state.archivedError, contains('offline'));
+      expect(state.error, isNull);
+    });
+  }
+
+  test('opening goal detail keeps both recent logs on its list card', () async {
+    final detail = _sampleDetail();
+    final api = GoalsTestApi(
+      topLevel: [detail.goal.copyWith(recentLogs: detail.logs)],
+      details: {1: detail},
+    );
+    addTearDown(api.close);
+    final container = await _makeContainer(api);
+    addTearDown(container.dispose);
+    final controller = container.read(goalsControllerProvider.notifier);
+    await controller.initialize();
+    final before = container.read(goalsControllerProvider).items.single;
+    expect(before.recentLogs.map((log) => log.id), [11, 10]);
+    await controller.loadDetail(1);
+    final after = container.read(goalsControllerProvider).items.single;
+    expect(after.recentLogs.map((log) => log.id), [11, 10]);
+  });
+
+  for (final realtime in [true, false]) {
+    test('archived log deletion updates preview and offline cache (realtime=$realtime)', () async {
+      final db = AppDatabase(NativeDatabase.memory());
+      addTearDown(db.close);
+      final detail = _sampleDetail();
+      final goal = detail.goal.copyWith(status: 'archived', recentLogs: detail.logs);
+      final api = GoalsTestApi(
+        topLevel: [goal],
+        details: {1: detail.copyWith(goal: goal)},
+      );
+      addTearDown(api.close);
+      SharedPreferences.setMockInitialValues({});
+      final prefs = await SharedPreferences.getInstance();
+      ProviderContainer session() {
+        final c = ProviderContainer(overrides: [
+          sharedPreferencesProvider.overrideWithValue(prefs),
+          apiProvider.overrideWithValue(api),
+          cacheEnabledProvider.overrideWithValue(true),
+          databaseProvider.overrideWithValue(db),
+        ]);
+        addTearDown(c.dispose);
+        return c;
+      }
+
+      final initial = session();
+      final controller = initial.read(goalsControllerProvider.notifier);
+      await controller.loadArchived();
+      // A prior session may have cached the detail before the event arrived.
+      final reader = realtime ? session() : initial;
+      await reader.read(goalsControllerProvider.notifier).loadDetail(1);
+      final removed = realtime ? detail.logs.last : detail.logs.first;
+      final kept = realtime ? detail.logs.first : detail.logs.last;
+      api.topLevel = [goal.copyWith(latestLog: kept, recentLogs: [kept], logCount: 1)];
+      if (realtime) {
+        controller.applyRealtimeEvent({
+          'type': 'goal.log_deleted',
+          'payload': {'goal_id': removed.goalId, 'log_id': removed.id, 'archived_count': 1},
+        });
+        await controller.waitForIdle();
+      } else {
+        await controller.deleteGoalLog(removed.goalId, removed.id);
+        expect(initial.read(goalsControllerProvider).details[1]!.logs.single.id, kept.id);
+      }
+      void checkPreview(ProviderContainer c) {
+        final card = c.read(goalsControllerProvider).archivedItems.single;
+        expect(card.recentLogs.map((log) => log.id), [kept.id]);
+        expect(card.latestLog?.id, kept.id);
+        expect(card.logCount, 1);
+      }
+      checkPreview(initial);
+      api.archiveOffline = true;
+      final reopened = session();
+      await reopened.read(goalsControllerProvider.notifier).loadArchived();
+      checkPreview(reopened);
+      await reopened.read(goalsControllerProvider.notifier).loadDetail(1, refreshDetail: false);
+      expect(reopened.read(goalsControllerProvider).details[1]!.logs.single.id, kept.id);
+    });
+  }
+
+  testWidgets('archive error offers retry without presenting an empty archive', (tester) async {
+    final api = GoalsTestApi()..archiveOffline = true;
+    addTearDown(api.close);
+    final container = await _makeContainer(api);
+    addTearDown(container.dispose);
+    await tester.pumpWidget(UncontrolledProviderScope(
+      container: container,
+      child: MaterialApp(
+        theme: TalariaTheme.light(),
+        home: ArchivedGoalsPage(onOpenChat: () {}),
+      ),
+    ));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('归档加载失败'), findsOneWidget);
+    expect(find.text('还没有归档的目标'), findsNothing);
+    api.archiveOffline = false;
+    await tester.tap(find.text('重试'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('归档加载失败'), findsNothing);
+    expect(find.text('还没有归档的目标'), findsOneWidget);
+  });
+
   test('Goal models parse aggregation fields, logs, detail and goal quote ref', () {
     final detail = GoalDetail.fromJson({
       'id': 1,
@@ -622,13 +773,22 @@ void main() {
     await controller.waitForIdle();
   });
 
-  testWidgets('GoalsPage renders cards, switches filters and creates through sheet',
+  testWidgets('GoalsPage renders minimal title + timeline cards, taps directly to chat, and manages via card menu',
       (tester) async {
     await tester.binding.setSurfaceSize(const Size(420, 900));
     addTearDown(() => tester.binding.setSurfaceSize(null));
 
+    final now = DateTime.now().toUtc().toIso8601String();
+    final yesterday =
+        DateTime.now().subtract(const Duration(days: 1)).toUtc().toIso8601String();
+    final goal = _sampleGoal().copyWith(
+      recentLogs: [
+        GoalLog(id: 11, goalId: 3, contentMd: '今晚 10:50 就躺下了', author: 'agent', createdAt: now),
+        GoalLog(id: 10, goalId: 1, contentMd: '先稳住睡眠节奏', author: 'user', createdAt: yesterday),
+      ],
+    );
     final api = GoalsTestApi(
-      topLevel: [_sampleGoal()],
+      topLevel: [goal],
       details: {1: _sampleDetail()},
     );
     addTearDown(api.close);
@@ -653,36 +813,37 @@ void main() {
     );
     await tester.pumpAndSettle();
 
+    // No top segmented tab, no description preview, no subgoals gray box.
+    expect(find.text('进行中'), findsNothing);
+    expect(find.text('已完成'), findsNothing);
     expect(find.text('长期保持精力稳定'), findsOneWidget);
-    expect(find.text('静音跟进'), findsOneWidget);
-    expect(find.textContaining('每天散步'), findsWidgets);
+    expect(find.textContaining('白天有精神'), findsNothing);
+    expect(find.textContaining('每天散步'), findsNothing);
     expect(find.textContaining('今晚 10:50 就躺下了'), findsOneWidget);
-    expect(find.text('进行中'), findsOneWidget);
-    expect(find.text('已完成'), findsOneWidget);
-    // No preset domain template cards.
-    expect(find.text('健康'), findsNothing);
-    expect(find.text('金融'), findsNothing);
-    expect(find.text('人际'), findsNothing);
-    expect(find.text('事业'), findsNothing);
+    expect(find.textContaining('先稳住睡眠节奏'), findsOneWidget);
 
-    await tester.tap(find.text('已完成'));
-    await tester.pumpAndSettle();
-    expect(api.listCalls.last, 'completed');
-    expect(find.text('还没有完成的目标'), findsOneWidget);
-
-    await tester.tap(find.text('进行中'));
-    await tester.pumpAndSettle();
-    expect(api.listCalls.last, 'active');
-    expect(find.text('长期保持精力稳定'), findsOneWidget);
-
+    // Tapping the goal card body quotes the goal and jumps straight back to chat.
     await tester.tap(find.text('长期保持精力稳定'));
+    await tester.pumpAndSettle();
+    expect(openedChat, isTrue);
+    expect(container.read(pendingQuoteProvider)?.goalId, 1);
+
+    // Card top-right menu opens detail, mute toggle, archive, delete.
+    await tester.tap(find.byKey(const ValueKey('goal-card-menu-1')));
+    await tester.pumpAndSettle();
+    expect(find.text('查看详情'), findsOneWidget);
+    expect(find.text('关闭静音跟进'), findsOneWidget);
+    expect(find.text('归档目标'), findsOneWidget);
+    expect(find.text('删除'), findsOneWidget);
+
+    await tester.tap(find.text('查看详情'));
     await tester.pumpAndSettle();
     expect(find.text('围绕此目标和助手聊聊'), findsOneWidget);
     expect(find.text('时间线动态'), findsOneWidget);
-    expect(openedChat, isFalse);
+    expect(find.byKey(const ValueKey('goal-quick-input')), findsNothing);
   });
 
-  testWidgets('GoalsPage empty state creates manually or starts chat creation',
+  testWidgets('GoalsPage empty state has chat-driven creation only (no manual form)',
       (tester) async {
     await tester.binding.setSurfaceSize(const Size(420, 900));
     addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -710,34 +871,18 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.text('还没有进行中的目标'), findsOneWidget);
-    expect(find.text('手动创建'), findsOneWidget);
-    expect(find.text('和助手聊着建'), findsOneWidget);
+    expect(find.text('手动创建'), findsNothing);
+    expect(find.text('和助手聊着建立新目标'), findsOneWidget);
 
-    await tester.tap(find.text('和助手聊着建'));
+    await tester.tap(find.text('和助手聊着建立新目标'));
     await tester.pumpAndSettle();
     expect(openedChat, isTrue);
     expect(container.read(draftProvider), contains('新目标'));
-
-    await tester.tap(find.text('手动创建'));
-    await tester.pumpAndSettle();
-    expect(find.text('新建目标'), findsOneWidget);
-    await tester.enterText(
-      find.byKey(const ValueKey('goal-title-field')),
-      '新主题',
-    );
-    await tester.enterText(
-      find.byKey(const ValueKey('goal-description-field')),
-      '一个长期想维护的主题',
-    );
-    await tester.tap(find.byKey(const ValueKey('goal-create-submit')));
-    await tester.pumpAndSettle();
-    expect(api.topLevel.single.title, '新主题');
-    expect(find.text('新主题'), findsOneWidget);
   });
 
-  testWidgets('GoalDetailPage renders timeline, quick-adds a log and quotes goal to chat',
+  testWidgets('GoalDetailPage renders slim frameless read-only timeline and quotes goal to chat',
       (tester) async {
-    await tester.binding.setSurfaceSize(const Size(460, 1700));
+    await tester.binding.setSurfaceSize(const Size(460, 1400));
     addTearDown(() => tester.binding.setSurfaceSize(null));
 
     final api = GoalsTestApi(
@@ -768,35 +913,26 @@ void main() {
 
     expect(api.detailCalls, contains(1));
     expect(find.text('长期保持精力稳定'), findsOneWidget);
-    expect(find.text('初心与当前路径'), findsOneWidget);
-    expect(find.text('当前小步子'), findsOneWidget);
-    expect(find.text('每天散步'), findsOneWidget);
-    expect(find.text('11 点前放下手机'), findsOneWidget);
     expect(find.text('围绕此目标和助手聊聊'), findsOneWidget);
+    // Manual quick-input bar and manual add-subgoal buttons are removed.
+    expect(find.byKey(const ValueKey('goal-quick-input')), findsNothing);
+    expect(find.byKey(const ValueKey('goal-add-subgoal')), findsNothing);
+    expect(find.text('随手记一笔…'), findsNothing);
 
-    await tester.scrollUntilVisible(
-      find.text('今晚 10:50 就躺下了'),
-      250,
-      scrollable: find.byType(Scrollable).first,
-    );
     expect(find.text('今晚 10:50 就躺下了'), findsOneWidget);
     expect(find.text('小步达成'), findsOneWidget);
     expect(find.text('助手整理'), findsOneWidget);
-    expect(find.textContaining('11 点前放下手机'), findsWidgets);
 
-    // Quick add writes to the timeline and appears immediately.
-    await tester.enterText(
-      find.byKey(const ValueKey('goal-quick-input')),
-      '刚刚散步 15 分钟',
-    );
-    await tester.tap(find.byKey(const ValueKey('goal-quick-send')));
+    // Top-right menu has mute, archive (sends 'archived'), delete — no manual edit form.
+    await tester.tap(find.byKey(const ValueKey('goal-more-menu')));
     await tester.pumpAndSettle();
-    expect(api.createdLogs, ['刚刚散步 15 分钟']);
-    expect(find.text('刚刚散步 15 分钟'), findsOneWidget);
-    expect(
-      container.read(goalsControllerProvider).details[1]?.logs.first.contentMd,
-      '刚刚散步 15 分钟',
-    );
+    expect(find.text('编辑'), findsNothing);
+    expect(find.text('关闭静音跟进'), findsOneWidget);
+    expect(find.text('归档目标'), findsOneWidget);
+    expect(find.text('删除'), findsOneWidget);
+    await tester.tap(find.text('归档目标'));
+    await tester.pumpAndSettle();
+    expect(api.patchCalls.last['status'], 'archived');
 
     // Quote the goal back to chat with goal_id context.
     await tester.tap(find.byKey(const ValueKey('goal-talk-button')));
@@ -805,96 +941,34 @@ void main() {
     final quote = container.read(pendingQuoteProvider);
     expect(quote?.goalId, 1);
     expect(quote?.title, '长期保持精力稳定');
-    expect(quote?.content, contains('初心'));
   });
 
-  testWidgets('GoalDetailPage edits and deletes a timeline log from its menu',
+  testWidgets('HomeShell Goals top-bar menu opens ArchivedGoalsPage with restore & delete and chat new goal',
       (tester) async {
-    await tester.binding.setSurfaceSize(const Size(460, 1700));
-    addTearDown(() => tester.binding.setSurfaceSize(null));
-
+    SharedPreferences.setMockInitialValues({
+      'talaria.server_url': 'http://fake.test',
+      'talaria.token': 'tok',
+    });
+    final prefs = await SharedPreferences.getInstance();
+    final archivedGoal = const GoalItem(
+      id: 9,
+      title: '已封存的读书计划',
+      status: 'archived',
+    );
     final api = GoalsTestApi(
-      topLevel: [_sampleGoal()],
+      topLevel: [_sampleGoal(), archivedGoal],
       details: {1: _sampleDetail()},
     );
     addTearDown(api.close);
-    final container = await _makeContainer(api);
-    addTearDown(container.dispose);
-    await container.read(goalsControllerProvider.notifier).initialize();
-
-    await tester.pumpWidget(
-      UncontrolledProviderScope(
-        container: container,
-        child: MaterialApp(
-          theme: TalariaTheme.light(),
-          home: GoalDetailPage(goalId: 1, initial: _sampleGoal()),
-        ),
-      ),
-    );
-    await tester.pumpAndSettle();
-    await tester.scrollUntilVisible(
-      find.byKey(const ValueKey('goal-log-menu-10')),
-      250,
-      scrollable: find.byType(Scrollable).first,
-    );
-
-    await tester.tap(find.byKey(const ValueKey('goal-log-menu-10')));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('编辑'));
-    await tester.pumpAndSettle();
-    await tester.enterText(
-      find.byKey(const ValueKey('goal-log-edit-field')),
-      '路径调整：先稳住睡眠，周末散步',
-    );
-    await tester.tap(find.byKey(const ValueKey('goal-log-edit-save')));
-    await tester.pumpAndSettle();
-    expect(api.patchedLogs.last.$1, 1);
-    expect(api.patchedLogs.last.$2, contains('周末散步'));
-    expect(find.textContaining('周末散步'), findsOneWidget);
-
-    await tester.scrollUntilVisible(
-      find.byKey(const ValueKey('goal-log-menu-10')),
-      250,
-      scrollable: find.byType(Scrollable).first,
-    );
-    await tester.tap(find.byKey(const ValueKey('goal-log-menu-10')));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('删除'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.widgetWithText(TextButton, '删除'));
-    await tester.pumpAndSettle();
-    expect(api.deletedLogs, [(1, 10)]);
-    expect(find.textContaining('周末散步'), findsNothing);
-
-    // Quote a log entry back to chat.
-    await tester.scrollUntilVisible(
-      find.byKey(const ValueKey('goal-log-menu-11')),
-      250,
-      scrollable: find.byType(Scrollable).first,
-    );
-    await tester.tap(find.byKey(const ValueKey('goal-log-menu-11')));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('引用到聊天'));
-    await tester.pumpAndSettle();
-    final quote = container.read(pendingQuoteProvider);
-    expect(quote?.goalId, 1);
-    expect(quote?.content, '今晚 10:50 就躺下了');
-  });
-
-  testWidgets('HomeShell enables Goals entry with badge and top-bar create button',
-      (tester) async {
-    SharedPreferences.setMockInitialValues({});
-    final prefs = await SharedPreferences.getInstance();
     final container = ProviderContainer(
       overrides: [
         sharedPreferencesProvider.overrideWithValue(prefs),
+        apiProvider.overrideWithValue(api),
         cacheEnabledProvider.overrideWithValue(false),
         databaseProvider.overrideWithValue(null),
       ],
     );
     addTearDown(container.dispose);
-    container.read(goalsControllerProvider.notifier).state =
-        const GoalsState(activeCount: 2);
 
     await tester.pumpWidget(
       UncontrolledProviderScope(
@@ -907,15 +981,31 @@ void main() {
     await tester.tap(find.byTooltip('打开导航'));
     await tester.pumpAndSettle();
     expect(find.text('目标'), findsOneWidget);
-    expect(find.text('2'), findsWidgets);
-    expect(find.text('即将推出'), findsOneWidget);
+    expect(find.text('即将推出'), findsNothing);
 
     await tester.tap(find.text('目标'));
     await tester.pumpAndSettle();
-    expect(find.byTooltip('新建目标'), findsOneWidget);
-    await tester.tap(find.byTooltip('新建目标'));
+    expect(find.byTooltip('新建目标'), findsNothing);
+    expect(find.byKey(const ValueKey('goals-top-menu')), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('goals-top-menu')));
     await tester.pumpAndSettle();
-    expect(find.text('新建目标'), findsWidgets);
-    expect(find.text('和助手聊着建'), findsWidgets);
+    expect(find.text('已归档目标 (1)'), findsOneWidget);
+    expect(find.text('和助手聊新目标'), findsOneWidget);
+
+    await tester.tap(find.text('已归档目标 (1)'));
+    await tester.pumpAndSettle();
+    expect(find.text('已归档目标'), findsOneWidget);
+    expect(find.text('已封存的读书计划'), findsOneWidget);
+
+    // Restore archived goal back to active.
+    await tester.tap(find.byKey(const ValueKey('goal-card-menu-9')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('恢复进行中'));
+    await tester.pumpAndSettle();
+    expect(api.patchCalls.last['status'], 'active');
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(seconds: 12));
   });
 }

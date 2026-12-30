@@ -83,15 +83,26 @@ class _HomeShellState extends ConsumerState<HomeShell> {
     }
   }
 
-  void _connectRealtime(AppConfig config) {
-    _disposeRealtime();
-    final profile = ref.read(profileProvider).value;
+  void _syncNativeConfig(AppConfig config, ProfileInfo? profile, {int? initialCursor}) {
+    final rawAvatar = effectiveAssistantAvatar(config, profile);
+    final resolvedAvatar = config.resolveUrl(rawAvatar) ?? rawAvatar ?? '';
     unawaited(
       NativeBridge.syncConfig(
         config,
-        initialCursor: ref.read(apiProvider)?.cursor,
+        initialCursor: initialCursor,
         assistantName: effectiveAssistantName(config, profile),
+        assistantAvatarUrl: resolvedAvatar,
       ),
+    );
+  }
+
+  void _connectRealtime(AppConfig config) {
+    _disposeRealtime();
+    final profile = ref.read(profileProvider).value;
+    _syncNativeConfig(
+      config,
+      profile,
+      initialCursor: ref.read(apiProvider)?.cursor,
     );
     if (!config.isConfigured) {
       ref.read(serverHealthProvider.notifier).reset();
@@ -366,7 +377,12 @@ class _HomeShellState extends ConsumerState<HomeShell> {
               children: [
                 Row(
                   children: [
-                    AssistantAvatar(avatarUrl: avatar, size: 52, thinking: chat.streaming),
+                    AssistantAvatar(
+                      avatarUrl: avatar,
+                      size: 52,
+                      thinking: chat.streaming,
+                      circular: true,
+                    ),
                     const SizedBox(width: 14),
                     Expanded(
                       child: Column(
@@ -484,8 +500,21 @@ class _HomeShellState extends ConsumerState<HomeShell> {
     final activeGoalCount = ref.watch(
       goalsControllerProvider.select((state) => state.activeCount),
     );
+    final archivedGoalCount = ref.watch(
+      goalsControllerProvider.select((state) => state.archivedCount),
+    );
     final profile = ref.watch(profileProvider).value;
     final p = context.talaria;
+
+    ref.listen<AsyncValue<ProfileInfo?>>(profileProvider, (previous, next) {
+      final nextProfile = next.value;
+      final prevProfile = previous?.value;
+      if (nextProfile != null &&
+          (prevProfile?.assistantName != nextProfile.assistantName ||
+              prevProfile?.avatarUrl != nextProfile.avatarUrl)) {
+        _syncNativeConfig(ref.read(configProvider), nextProfile);
+      }
+    });
 
     ref.listen<AppConfig>(configProvider, (previous, next) {
       if (previous == null) return;
@@ -508,12 +537,7 @@ class _HomeShellState extends ConsumerState<HomeShell> {
         unawaited(ref.read(feedControllerProvider.notifier).resetAndLoad());
         unawaited(ref.read(goalsControllerProvider.notifier).resetAndLoad());
       } else {
-        unawaited(
-          NativeBridge.syncConfig(
-            next,
-            assistantName: effectiveAssistantName(next, profile),
-          ),
-        );
+        _syncNativeConfig(next, profile);
       }
     });
 
@@ -522,7 +546,7 @@ class _HomeShellState extends ConsumerState<HomeShell> {
     final hasActiveSelection = ref.watch(activeTextSelectionProvider);
     final statusBarHeight = MediaQuery.paddingOf(context).top;
     final hasActiveHint = chat.command.isNotEmpty || chat.activity.isNotEmpty || chat.streaming;
-    final chatTopPadding = statusBarHeight + (hasActiveHint ? 118.0 : 102.0);
+    final chatTopPadding = statusBarHeight + (hasActiveHint ? 140.0 : 122.0);
     final feedTopPadding = statusBarHeight + 66.0;
     final goalsTopPadding = statusBarHeight + 66.0;
     const statusBarFadeExtra = 14.0;
@@ -671,6 +695,7 @@ class _HomeShellState extends ConsumerState<HomeShell> {
                 chat: chat,
                 profile: profile,
                 unreadCount: unread,
+                archivedGoalCount: archivedGoalCount,
                 hasCompact: hasCompact,
                 onOpenDrawer: _openDrawer,
                 onBackToChat: () {
@@ -680,15 +705,27 @@ class _HomeShellState extends ConsumerState<HomeShell> {
                 onTapAssistant: _openAssistantStatusSheet,
                 onChatMenu: _onChatMenu,
                 onRefreshFeed: () => ref.read(feedControllerProvider.notifier).refresh(),
-                onCreateGoal: () => unawaited(
-                  showGoalCreateSheet(
-                    context,
-                    onOpenChat: () {
-                      _dismissKeyboard();
-                      setState(() => _index = 0);
-                    },
-                  ),
-                ),
+                onOpenArchivedGoals: () {
+                  _dismissKeyboard();
+                  unawaited(
+                    Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) => ArchivedGoalsPage(
+                          onOpenChat: () {
+                            _dismissKeyboard();
+                            setState(() => _index = 0);
+                          },
+                        ),
+                      ),
+                    ),
+                  );
+                },
+                onChatNewGoal: () {
+                  startGoalChatCreation(ref, () {
+                    _dismissKeyboard();
+                    setState(() => _index = 0);
+                  });
+                },
               ),
             ),
           ],
@@ -787,17 +824,6 @@ class _HomeShellState extends ConsumerState<HomeShell> {
                     enabled: config.isConfigured,
                     onTap: _openInbox,
                   ),
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
-                    child: Divider(color: p.hairline),
-                  ),
-                  const _DrawerItem(
-                    icon: Icons.lightbulb_outline_rounded,
-                    inactiveIcon: Icons.lightbulb_outline_rounded,
-                    label: '点子',
-                    subtitle: '即将推出',
-                    enabled: false,
-                  ),
                 ],
               ),
             ),
@@ -870,13 +896,15 @@ class _FloatingTopBar extends StatelessWidget {
     required this.chat,
     required this.profile,
     required this.unreadCount,
+    required this.archivedGoalCount,
     required this.hasCompact,
     required this.onOpenDrawer,
     required this.onBackToChat,
     required this.onTapAssistant,
     required this.onChatMenu,
     required this.onRefreshFeed,
-    required this.onCreateGoal,
+    required this.onOpenArchivedGoals,
+    required this.onChatNewGoal,
   });
 
   final int index;
@@ -884,17 +912,21 @@ class _FloatingTopBar extends StatelessWidget {
   final ChatState chat;
   final ProfileInfo? profile;
   final int unreadCount;
+  final int archivedGoalCount;
   final bool hasCompact;
   final VoidCallback onOpenDrawer;
   final VoidCallback onBackToChat;
   final VoidCallback onTapAssistant;
   final ValueChanged<String> onChatMenu;
   final VoidCallback onRefreshFeed;
-  final VoidCallback onCreateGoal;
+  final VoidCallback onOpenArchivedGoals;
+  final VoidCallback onChatNewGoal;
 
-  static const double _avatarSize = 58.0;
-  static const double _buttonHitSize = 48.0;
-  static const double _buttonTopOffset = (_avatarSize - _buttonHitSize) / 2;
+  static const double _avatarSize = 82.0;
+  static const double _chatButtonSize = 46.0;
+  // FloatingCircleButton has a 48px hit box centered around a 46px visible circle,
+  // leaving a 1px vertical inset above the visible circle edge.
+  static const double _visibleButtonTopInset = (48.0 - _chatButtonSize) / 2;
 
   @override
   Widget build(BuildContext context) {
@@ -908,21 +940,19 @@ class _FloatingTopBar extends StatelessWidget {
         child: Row(
           crossAxisAlignment: isChat ? CrossAxisAlignment.start : CrossAxisAlignment.center,
           children: [
-            Padding(
-              padding: EdgeInsets.only(top: isChat ? _buttonTopOffset : 0),
-              child: isChat
-                  ? FloatingCircleButton(
-                      tooltip: '打开导航',
-                      showBadge: unreadCount > 0,
-                      onPressed: onOpenDrawer,
-                      icon: const MinimalMenuIcon(),
-                    )
-                  : FloatingCircleButton(
-                      tooltip: '返回',
-                      onPressed: onBackToChat,
-                      icon: const Icon(Icons.arrow_back_ios_new_rounded, size: 18),
-                    ),
-            ),
+            isChat
+                ? FloatingCircleButton(
+                    tooltip: '打开导航',
+                    size: _chatButtonSize,
+                    showBadge: unreadCount > 0,
+                    onPressed: onOpenDrawer,
+                    icon: const MinimalMenuIcon(),
+                  )
+                : FloatingCircleButton(
+                    tooltip: '返回',
+                    onPressed: onBackToChat,
+                    icon: const Icon(Icons.arrow_back_ios_new_rounded, size: 18),
+                  ),
             Expanded(
               child: Center(
                 child: switch (index) {
@@ -931,6 +961,7 @@ class _FloatingTopBar extends StatelessWidget {
                       chat: chat,
                       profile: profile,
                       avatarSize: _avatarSize,
+                      topInset: _visibleButtonTopInset,
                       onTap: onTapAssistant,
                     ),
                   1 => Text(
@@ -944,25 +975,23 @@ class _FloatingTopBar extends StatelessWidget {
                 },
               ),
             ),
-            Padding(
-              padding: EdgeInsets.only(top: isChat ? _buttonTopOffset : 0),
-              child: isChat
-                  ? _FloatingMenuButton(
-                      hasCompact: hasCompact,
-                      onSelected: onChatMenu,
-                    )
-                  : index == 1
-                      ? FloatingCircleButton(
-                          tooltip: '刷新动态',
-                          onPressed: onRefreshFeed,
-                          icon: const Icon(Icons.refresh_rounded),
-                        )
-                      : FloatingCircleButton(
-                          tooltip: '新建目标',
-                          onPressed: onCreateGoal,
-                          icon: const Icon(Icons.add_rounded),
-                        ),
-            ),
+            isChat
+                ? _FloatingMenuButton(
+                    size: _chatButtonSize,
+                    hasCompact: hasCompact,
+                    onSelected: onChatMenu,
+                  )
+                : index == 1
+                    ? FloatingCircleButton(
+                        tooltip: '刷新动态',
+                        onPressed: onRefreshFeed,
+                        icon: const Icon(Icons.refresh_rounded),
+                      )
+                    : _GoalsTopMenuButton(
+                        archivedCount: archivedGoalCount,
+                        onOpenArchived: onOpenArchivedGoals,
+                        onChatNewGoal: onChatNewGoal,
+                      ),
           ],
         ),
       ),
@@ -970,22 +999,35 @@ class _FloatingTopBar extends StatelessWidget {
   }
 }
 
-class _FloatingMenuButton extends StatelessWidget {
-  const _FloatingMenuButton({required this.hasCompact, required this.onSelected});
+class _GoalsTopMenuButton extends StatelessWidget {
+  const _GoalsTopMenuButton({
+    required this.archivedCount,
+    required this.onOpenArchived,
+    required this.onChatNewGoal,
+  });
 
-  final bool hasCompact;
-  final ValueChanged<String> onSelected;
+  final int archivedCount;
+  final VoidCallback onOpenArchived;
+  final VoidCallback onChatNewGoal;
 
   @override
   Widget build(BuildContext context) {
     final p = context.talaria;
+    final dark = Theme.of(context).brightness == Brightness.dark;
     return SizedBox(
       width: 48,
       height: 48,
       child: PopupMenuButton<String>(
-        tooltip: '会话操作',
+        key: const ValueKey('goals-top-menu'),
+        tooltip: '目标操作',
         padding: EdgeInsets.zero,
-        onSelected: onSelected,
+        onSelected: (value) {
+          if (value == 'archived') {
+            onOpenArchived();
+          } else if (value == 'chat_new') {
+            onChatNewGoal();
+          }
+        },
         child: Center(
           child: Container(
             width: 42,
@@ -993,8 +1035,81 @@ class _FloatingMenuButton extends StatelessWidget {
             decoration: BoxDecoration(
               color: p.elevated,
               shape: BoxShape.circle,
-              border: Border.all(color: p.hairline),
-              boxShadow: p.cardShadow,
+              border: dark
+                  ? Border.all(
+                      color: Colors.white.withValues(alpha: 0.09),
+                      width: 0.75,
+                    )
+                  : null,
+              boxShadow: p.pillShadow,
+            ),
+            child: Icon(Icons.more_horiz_rounded, color: p.textPrimary, size: 20),
+          ),
+        ),
+        itemBuilder: (_) => [
+          PopupMenuItem(
+            value: 'archived',
+            child: Row(
+              children: [
+                const Icon(Icons.archive_outlined, size: 19),
+                const SizedBox(width: 10),
+                Text('已归档目标 ($archivedCount)'),
+              ],
+            ),
+          ),
+          const PopupMenuItem(
+            value: 'chat_new',
+            child: Row(
+              children: [
+                Icon(Icons.auto_awesome_outlined, size: 19),
+                SizedBox(width: 10),
+                Text('和助手聊新目标'),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _FloatingMenuButton extends StatelessWidget {
+  const _FloatingMenuButton({
+    required this.hasCompact,
+    required this.onSelected,
+    this.size = 46.0,
+  });
+
+  final bool hasCompact;
+  final ValueChanged<String> onSelected;
+  final double size;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.talaria;
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final hitSize = size < 48 ? 48.0 : size;
+    return SizedBox(
+      width: hitSize,
+      height: hitSize,
+      child: PopupMenuButton<String>(
+        tooltip: '会话操作',
+        padding: EdgeInsets.zero,
+        onSelected: onSelected,
+        child: Center(
+          child: Container(
+            width: size,
+            height: size,
+            decoration: BoxDecoration(
+              color: p.elevated,
+              shape: BoxShape.circle,
+              border: dark
+                  ? Border.all(
+                      color: Colors.white.withValues(alpha: 0.09),
+                      width: 0.75,
+                    )
+                  : null,
+              boxShadow: p.pillShadow,
             ),
             child: Icon(Icons.more_horiz_rounded, color: p.textPrimary, size: 20),
           ),
@@ -1024,13 +1139,14 @@ class _FloatingMenuButton extends StatelessWidget {
   }
 }
 
-/// Centered circular assistant avatar with an independent floating name pill below.
+/// Centered circular assistant avatar with a tucked badge-style name pill below.
 class _AssistantHeroIdentity extends StatelessWidget {
   const _AssistantHeroIdentity({
     required this.config,
     required this.chat,
     required this.profile,
     required this.avatarSize,
+    required this.topInset,
     required this.onTap,
   });
 
@@ -1038,6 +1154,7 @@ class _AssistantHeroIdentity extends StatelessWidget {
   final ChatState chat;
   final ProfileInfo? profile;
   final double avatarSize;
+  final double topInset;
   final VoidCallback onTap;
 
   @override
@@ -1065,40 +1182,51 @@ class _AssistantHeroIdentity extends StatelessWidget {
           borderRadius: BorderRadius.circular(24),
           onTap: onTap,
           child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 210, minHeight: 48),
+            constraints: const BoxConstraints(maxWidth: 216, minHeight: 48),
             child: Padding(
-              padding: const EdgeInsets.fromLTRB(6, 0, 6, 2),
+              padding: EdgeInsets.fromLTRB(6, topInset, 6, 2),
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  AssistantAvatar(
-                    avatarUrl: avatar,
-                    size: avatarSize,
-                    thinking: chat.streaming,
-                    elevated: true,
-                    circular: true,
-                  ),
-                  const SizedBox(height: 6),
-                  Container(
-                    key: const ValueKey('hero-name-pill'),
-                    constraints: const BoxConstraints(maxWidth: 190),
-                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 3.5),
-                    decoration: BoxDecoration(
-                      color: p.elevated,
-                      borderRadius: BorderRadius.circular(999),
-                      border: Border.all(color: p.hairline),
-                      boxShadow: p.pillShadow,
-                    ),
-                    child: Text(
-                      name,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: textTheme.labelMedium?.copyWith(
-                        color: p.textPrimary,
-                        fontWeight: FontWeight.w700,
-                        height: 1.15,
+                  Stack(
+                    alignment: Alignment.topCenter,
+                    children: [
+                      AssistantAvatar(
+                        avatarUrl: avatar,
+                        size: avatarSize,
+                        thinking: chat.streaming,
+                        elevated: true,
+                        circular: true,
                       ),
-                    ),
+                      Padding(
+                        padding: EdgeInsets.only(top: avatarSize - 10),
+                        child: Container(
+                          key: const ValueKey('hero-name-pill'),
+                          constraints: const BoxConstraints(maxWidth: 200),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 16,
+                            vertical: 5.5,
+                          ),
+                          decoration: BoxDecoration(
+                            color: p.elevated,
+                            borderRadius: BorderRadius.circular(999),
+                            boxShadow: p.pillShadow,
+                          ),
+                          child: Text(
+                            name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: textTheme.titleSmall?.copyWith(
+                              fontSize: 14,
+                              color: p.textPrimary,
+                              fontWeight: FontWeight.w700,
+                              height: 1.15,
+                              letterSpacing: -0.1,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
                   if (activeHint != null)
                     Padding(
@@ -1159,7 +1287,6 @@ class _DrawerItem extends StatelessWidget {
     required this.icon,
     required this.inactiveIcon,
     required this.label,
-    this.subtitle,
     this.badge = 0,
     this.selected = false,
     this.enabled = true,
@@ -1169,7 +1296,6 @@ class _DrawerItem extends StatelessWidget {
   final IconData icon;
   final IconData inactiveIcon;
   final String label;
-  final String? subtitle;
   final int badge;
   final bool selected;
   final bool enabled;
@@ -1199,28 +1325,12 @@ class _DrawerItem extends StatelessWidget {
                 Icon(selected ? icon : inactiveIcon, size: 20, color: fg),
                 const SizedBox(width: 13),
                 Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        label,
-                        style: textTheme.labelLarge?.copyWith(
-                          color: fg,
-                          fontWeight: selected ? FontWeight.w700 : FontWeight.w600,
-                        ),
-                      ),
-                      if (subtitle != null)
-                        Text(
-                          subtitle!,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: textTheme.labelSmall?.copyWith(
-                            color: p.textSubtle.withValues(alpha: 0.8),
-                            fontSize: 11,
-                          ),
-                        ),
-                    ],
+                  child: Text(
+                    label,
+                    style: textTheme.labelLarge?.copyWith(
+                      color: fg,
+                      fontWeight: selected ? FontWeight.w700 : FontWeight.w600,
+                    ),
                   ),
                 ),
                 if (badge > 0)

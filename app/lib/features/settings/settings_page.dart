@@ -59,120 +59,137 @@ class SettingsPage extends ConsumerWidget {
       body: ListView(
         padding: EdgeInsets.fromLTRB(16, 4, 16, 36 + bottomInset),
         children: [
-          // Live Brand & Assistant Summary Card
+          // Unified clickable circular assistant header card -> AssistantIdentitySettingsPage
           Container(
-            padding: const EdgeInsets.all(16),
             decoration: BoxDecoration(
               color: p.elevated,
-              borderRadius: BorderRadius.circular(24),
+              borderRadius: BorderRadius.circular(22),
+              border: Border.all(color: p.hairline),
               boxShadow: p.cardShadow,
             ),
-            child: Row(
-              children: [
-                AssistantAvatar(
-                  avatarUrl: displayAvatar,
-                  size: 50,
-                  thinking: chat.streaming,
-                ),
-                const SizedBox(width: 14),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
+            clipBehavior: Clip.antiAlias,
+            child: Material(
+              color: Colors.transparent,
+              child: InkWell(
+                key: const ValueKey('settings-assistant-card'),
+                onTap: () => _open(context, const AssistantIdentitySettingsPage()),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 15),
+                  child: Row(
                     children: [
-                      Row(
-                        children: [
-                          Flexible(
-                            child: Text(
-                              displayName,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
+                      AssistantAvatar(
+                        avatarUrl: displayAvatar,
+                        size: 54,
+                        thinking: chat.streaming,
+                        circular: true,
+                      ),
+                      const SizedBox(width: 14),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                Flexible(
+                                  child: Text(
+                                    displayName,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: textTheme.titleMedium?.copyWith(
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                StatusDot(
+                                  color: statusColor,
+                                  size: 7.5,
+                                  pulse: connectionStatus == ServerConnectionStatus.online,
+                                ),
+                              ],
                             ),
-                          ),
-                          const SizedBox(width: 8),
-                          StatusDot(
-                            color: statusColor,
-                            size: 7.5,
-                            pulse: connectionStatus == ServerConnectionStatus.online,
-                          ),
-                        ],
+                            const SizedBox(height: 3),
+                            Text(
+                              statusLine,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: textTheme.bodySmall?.copyWith(color: p.textMuted),
+                            ),
+                          ],
+                        ),
                       ),
-                      const SizedBox(height: 3),
-                      Text(
-                        statusLine,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: textTheme.bodySmall?.copyWith(color: p.textMuted),
-                      ),
+                      const SizedBox(width: 6),
+                      Icon(Icons.chevron_right_rounded, size: 20, color: p.textSubtle),
                     ],
                   ),
                 ),
-              ],
+              ),
             ),
           ),
-          const SizedBox(height: 18),
+          const SizedBox(height: 20),
 
-          // Group 1: Service & Identity
+          _SettingsGroupEyebrow('常规'),
           _SettingsMenuCard(
             items: [
               _SettingsMenuEntry(
                 icon: Icons.hub_outlined,
+                iconColor: p.accent,
+                iconBackground: p.accentSoft,
                 title: '连接',
                 value: hostLabel,
                 onTap: () => _open(context, const ConnectionSettingsPage()),
               ),
               _SettingsMenuEntry(
-                icon: Icons.face_retouching_natural_outlined,
-                title: '助手形象',
-                value: displayName,
-                onTap: () => _open(context, const AssistantIdentitySettingsPage()),
-              ),
-            ],
-          ),
-          const SizedBox(height: 14),
-
-          // Group 2: Preferences & Notifications
-          _SettingsMenuCard(
-            items: [
-              _SettingsMenuEntry(
-                icon: Icons.palette_outlined,
-                title: '外观',
+                icon: Icons.tune_rounded,
+                iconColor: p.accent,
+                iconBackground: p.accentSoft,
+                title: '通用与外观',
                 value: '${_themeLabel(config.themeMode)} · ${prefs['font'] ?? '标准'}',
-                onTap: () => _open(context, const AppearanceSettingsPage()),
-              ),
-              _SettingsMenuEntry(
-                icon: Icons.chat_bubble_outline_rounded,
-                title: '对话',
-                value: prefs['interrupt'] ?? '排队',
-                onTap: () => _open(context, const ChatSettingsPage()),
+                onTap: () => _open(context, const GeneralAppearanceSettingsPage()),
               ),
               _SettingsMenuEntry(
                 icon: Icons.notifications_none_rounded,
-                title: '通知',
+                iconColor: p.warning,
+                iconBackground: p.warningSoft,
+                title: '通知与后台',
                 value: prefs['notify'] ?? '仅后台',
                 onTap: () => _open(context, const NotificationSettingsPage()),
               ),
+            ],
+          ),
+          const SizedBox(height: 18),
+
+          _SettingsGroupEyebrow('主动与智能'),
+          _SettingsMenuCard(
+            items: [
               _SettingsMenuEntry(
                 icon: Icons.wb_twilight_rounded,
+                iconColor: p.accent,
+                iconBackground: p.accentSoft,
                 title: '随机唤醒',
-                value: wakeup?.configured == false ? '服务端未配置' : wakeup?.config.summaryLabel ?? '—',
+                value: wakeup?.configured == false
+                    ? '服务端未配置'
+                    : wakeup?.config.summaryLabel ?? '—',
                 onTap: () => _open(context, const WakeupSettingsPage()),
               ),
               _SettingsMenuEntry(
                 icon: Icons.auto_awesome_outlined,
+                iconColor: p.success,
+                iconBackground: p.successSoft,
                 title: '动态自主生成',
                 value: feedAutonomy?.summaryLabel ?? '—',
                 onTap: () => _open(context, const FeedAutonomySettingsPage()),
               ),
             ],
           ),
-          const SizedBox(height: 14),
+          const SizedBox(height: 18),
 
-          // Group 3: About
           _SettingsMenuCard(
             items: [
               _SettingsMenuEntry(
                 icon: Icons.info_outline_rounded,
+                iconColor: p.textMuted,
+                iconBackground: p.surfaceSoft,
                 title: '关于 Talaria',
                 onTap: () => _open(context, const AboutSettingsPage()),
               ),
@@ -184,15 +201,42 @@ class SettingsPage extends ConsumerWidget {
   }
 }
 
+class _SettingsGroupEyebrow extends StatelessWidget {
+  const _SettingsGroupEyebrow(this.text);
+
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.talaria;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(10, 0, 10, 7),
+      child: Text(
+        text,
+        style: Theme.of(context).textTheme.labelSmall?.copyWith(
+              fontSize: 12,
+              color: p.textSubtle,
+              fontWeight: FontWeight.w600,
+              letterSpacing: 0.4,
+            ),
+      ),
+    );
+  }
+}
+
 class _SettingsMenuEntry {
   const _SettingsMenuEntry({
     required this.icon,
+    required this.iconColor,
+    required this.iconBackground,
     required this.title,
     required this.onTap,
     this.value,
   });
 
   final IconData icon;
+  final Color iconColor;
+  final Color iconBackground;
   final String title;
   final String? value;
   final VoidCallback onTap;
@@ -210,7 +254,8 @@ class _SettingsMenuCard extends StatelessWidget {
     return Container(
       decoration: BoxDecoration(
         color: p.elevated,
-        borderRadius: BorderRadius.circular(24),
+        borderRadius: BorderRadius.circular(22),
+        border: Border.all(color: p.hairline),
         boxShadow: p.cardShadow,
       ),
       clipBehavior: Clip.antiAlias,
@@ -222,7 +267,7 @@ class _SettingsMenuCard extends StatelessWidget {
               Divider(
                 height: 1,
                 thickness: 1,
-                indent: 54,
+                indent: 62,
                 endIndent: 16,
                 color: p.hairline,
               ),
@@ -231,14 +276,24 @@ class _SettingsMenuCard extends StatelessWidget {
               child: InkWell(
                 onTap: items[i].onTap,
                 child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 15),
+                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
                   child: Row(
                     children: [
-                      Icon(items[i].icon, size: 21, color: p.textPrimary),
-                      const SizedBox(width: 15),
+                      Container(
+                        width: 32,
+                        height: 32,
+                        decoration: BoxDecoration(
+                          color: items[i].iconBackground,
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        alignment: Alignment.center,
+                        child: Icon(items[i].icon, size: 18, color: items[i].iconColor),
+                      ),
+                      const SizedBox(width: 14),
                       Text(
                         items[i].title,
                         style: textTheme.bodyMedium?.copyWith(
+                          fontSize: 15,
                           color: p.textPrimary,
                           fontWeight: FontWeight.w600,
                         ),
@@ -258,7 +313,7 @@ class _SettingsMenuCard extends StatelessWidget {
                               )
                             : const SizedBox.shrink(),
                       ),
-                      Icon(Icons.chevron_right_rounded, size: 20, color: p.textSubtle),
+                      Icon(Icons.chevron_right_rounded, size: 19, color: p.textSubtle),
                     ],
                   ),
                 ),
