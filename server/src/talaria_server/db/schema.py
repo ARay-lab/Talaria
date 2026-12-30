@@ -35,6 +35,28 @@ CREATE TABLE IF NOT EXISTS turns (
     queue_order INTEGER
 );
 CREATE INDEX IF NOT EXISTS idx_turns_status ON turns(status);
+CREATE TABLE IF NOT EXISTS turn_approvals (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    turn_id INTEGER NOT NULL REFERENCES turns(turn_id) ON DELETE CASCADE,
+    run_id TEXT NOT NULL,
+    request_id TEXT NOT NULL,
+    execution_generation INTEGER,
+    tool_name TEXT NOT NULL DEFAULT '',
+    command TEXT NOT NULL DEFAULT '',
+    description TEXT NOT NULL DEFAULT '',
+    why TEXT NOT NULL DEFAULT '',
+    pattern_key TEXT NOT NULL DEFAULT '',
+    allow_session INTEGER NOT NULL DEFAULT 1,
+    status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','resolved','expired','cancelled')),
+    decision TEXT,
+    reason TEXT,
+    timeout_seconds INTEGER,
+    expires_at TEXT,
+    created_at TEXT NOT NULL,
+    resolved_at TEXT,
+    UNIQUE(turn_id, request_id)
+);
+CREATE INDEX IF NOT EXISTS idx_turn_approvals_turn ON turn_approvals(turn_id, id DESC);
 CREATE TABLE IF NOT EXISTS segment_keys (
     segment_id INTEGER PRIMARY KEY REFERENCES context_segments(id),
     session_key TEXT NOT NULL

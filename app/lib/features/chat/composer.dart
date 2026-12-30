@@ -376,7 +376,7 @@ class _ComposerState extends ConsumerState<Composer> with WidgetsBindingObserver
         );
 
     final pendingDockItem =
-        _expanded ? null : resolvePendingOpenUIDockItem(chat);
+        _expanded ? null : resolvePendingComposerDockItem(chat);
 
     return _HeightReporter(
       enabled: !_expanded,

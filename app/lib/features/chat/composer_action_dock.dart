@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../core/models.dart';
 import '../../core/providers.dart';
 import '../../core/theme.dart';
 import '../../openui/renderer.dart';
@@ -58,6 +59,39 @@ class OpenUIActionDockItem extends ComposerDockItem {
 
   final int messageId;
   final OpenUIInteractiveSpec spec;
+}
+
+class ToolApprovalDockItem extends ComposerDockItem {
+  ToolApprovalDockItem({
+    required this.approval,
+  }) : super(
+          id: 'approval-${approval.turnId}-${approval.approvalId}',
+          title: '高危工具审批 · ${approval.toolName}',
+          subtitle: approval.description.isNotEmpty
+              ? approval.description
+              : (approval.why.isNotEmpty ? approval.why : '请核对命令与风险说明后再决定是否允许'),
+          badge: approval.isExpired
+              ? '已超时'
+              : (approval.isResolved
+                  ? approval.decisionLabel
+                  : (approval.isCancelled ? '已取消' : '高危操作')),
+          tone: ComposerDockTone.security,
+          dismissible: !approval.isPending || approval.isExpired,
+        );
+
+  final ToolApprovalRequest approval;
+}
+
+/// Resolves the highest-priority pending dock item above the Composer.
+///
+/// High-risk tool approvals always take precedence over OpenUI interactive
+/// prompts so security confirmations are never obscured or delayed.
+ComposerDockItem? resolvePendingComposerDockItem(ChatState chat) {
+  final approval = chat.pendingApproval;
+  if (approval != null) {
+    return ToolApprovalDockItem(approval: approval);
+  }
+  return resolvePendingOpenUIDockItem(chat);
 }
 
 /// Resolves at most one pending interactive OpenUI dock item from the latest
@@ -300,6 +334,21 @@ class ComposerActionDock extends ConsumerWidget {
               : null,
           child: _OpenUIDockBody(
             key: ValueKey('dock-body-${dockItem.id}'),
+            item: dockItem,
+          ),
+        ),
+      ToolApprovalDockItem() => ComposerActionDockFrame(
+          title: dockItem.title,
+          subtitle: dockItem.subtitle,
+          badge: dockItem.badge,
+          tone: dockItem.tone,
+          maxBodyHeight: maxBodyHeight,
+          dismissLabel: '关闭',
+          onDismiss: dockItem.dismissible
+              ? () => ref.read(chatControllerProvider.notifier).dismissSettledApproval()
+              : null,
+          child: _ToolApprovalDockBody(
+            key: ValueKey('dock-approval-${dockItem.approval.approvalId}'),
             item: dockItem,
           ),
         ),
@@ -644,3 +693,359 @@ class _DockActionButton extends StatelessWidget {
     );
   }
 }
+
+class _ToolApprovalDockBody extends ConsumerStatefulWidget {
+  const _ToolApprovalDockBody({super.key, required this.item});
+
+  final ToolApprovalDockItem item;
+
+  @override
+  ConsumerState<_ToolApprovalDockBody> createState() => _ToolApprovalDockBodyState();
+}
+
+class _ToolApprovalDockBodyState extends ConsumerState<_ToolApprovalDockBody> {
+  Timer? _countdownTimer;
+
+  ToolApprovalRequest get _approval => widget.item.approval;
+
+  @override
+  void initState() {
+    super.initState();
+    _syncTimer();
+  }
+
+  @override
+  void didUpdateWidget(covariant _ToolApprovalDockBody oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.item.approval.approvalId != _approval.approvalId ||
+        oldWidget.item.approval.status != _approval.status ||
+        oldWidget.item.approval.expiresAt != _approval.expiresAt) {
+      _syncTimer();
+    }
+  }
+
+  void _syncTimer() {
+    _countdownTimer?.cancel();
+    _countdownTimer = null;
+    if (!_approval.isPending || _approval.expiresAtDateTime == null) return;
+    if (_approval.isPastExpiry()) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          ref.read(chatControllerProvider.notifier).expirePendingApprovalIfNeeded();
+        }
+      });
+      return;
+    }
+    _countdownTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (!mounted) return;
+      if (!_approval.isPending || _approval.isPastExpiry()) {
+        _countdownTimer?.cancel();
+        _countdownTimer = null;
+        ref.read(chatControllerProvider.notifier).expirePendingApprovalIfNeeded();
+      }
+      setState(() {});
+    });
+  }
+
+  @override
+  void dispose() {
+    _countdownTimer?.cancel();
+    super.dispose();
+  }
+
+  String _formatRemaining(Duration remaining) {
+    final totalSec = remaining.inSeconds.clamp(0, 86400);
+    final mins = totalSec ~/ 60;
+    final secs = totalSec % 60;
+    final mm = mins.toString().padLeft(2, '0');
+    final ss = secs.toString().padLeft(2, '0');
+    return '$mm:$ss';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.talaria;
+    final textTheme = Theme.of(context).textTheme;
+    final chat = ref.watch(chatControllerProvider);
+    final approval = _approval;
+    final expired = approval.isExpired;
+    final settled = !approval.isPending || expired;
+    final submitting = chat.submittingApproval;
+    final locked = settled || submitting;
+    final remaining = approval.remainingDuration();
+    final showWhy = approval.why.isNotEmpty && approval.why != approval.description;
+
+    Widget buildButton({
+      required Key key,
+      required String decision,
+      required String label,
+      required _ApprovalButtonKind kind,
+    }) {
+      final isSubmittingThis = submitting && chat.submittingApprovalDecision == decision;
+      final onPressed = locked
+          ? null
+          : () => unawaited(
+                ref.read(chatControllerProvider.notifier).submitApproval(decision),
+              );
+      final child = isSubmittingThis
+          ? Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const SizedBox(
+                  width: 13,
+                  height: 13,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                ),
+                const SizedBox(width: 6),
+                Text(label),
+              ],
+            )
+          : Text(label);
+
+      return switch (kind) {
+        _ApprovalButtonKind.deny => OutlinedButton(
+            key: key,
+            style: OutlinedButton.styleFrom(
+              foregroundColor: p.danger,
+              side: BorderSide(
+                color: locked
+                    ? p.hairline
+                    : p.danger.withValues(alpha: 0.45),
+              ),
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+            ),
+            onPressed: onPressed,
+            child: child,
+          ),
+        _ApprovalButtonKind.allowOnce => FilledButton(
+            key: key,
+            style: FilledButton.styleFrom(
+              backgroundColor: p.warning,
+              foregroundColor: Colors.white,
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+            ),
+            onPressed: onPressed,
+            child: child,
+          ),
+        _ApprovalButtonKind.allowSession => FilledButton.tonal(
+            key: key,
+            style: FilledButton.styleFrom(
+              backgroundColor: p.warningSoft,
+              foregroundColor: p.warning,
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+            ),
+            onPressed: onPressed,
+            child: child,
+          ),
+      };
+    }
+
+    return Opacity(
+      opacity: expired ? 0.62 : 1.0,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                decoration: BoxDecoration(
+                  color: p.surfaceSoft,
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.terminal_rounded, size: 13, color: p.textMuted),
+                    const SizedBox(width: 5),
+                    Text(
+                      approval.toolName,
+                      style: textTheme.labelSmall?.copyWith(
+                        color: p.textPrimary,
+                        fontWeight: FontWeight.w600,
+                        fontFamily: 'monospace',
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const Spacer(),
+              if (remaining != null && approval.isPending && !expired)
+                Container(
+                  key: const Key('approval-countdown'),
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                  decoration: BoxDecoration(
+                    color: p.warningSoft,
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.timer_outlined, size: 12, color: p.warning),
+                      const SizedBox(width: 4),
+                      Text(
+                        '剩余 ${_formatRemaining(remaining)}',
+                        style: textTheme.labelSmall?.copyWith(
+                          color: p.warning,
+                          fontWeight: FontWeight.w700,
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+            ],
+          ),
+          if (showWhy) ...[
+            const SizedBox(height: 8),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              decoration: BoxDecoration(
+                color: p.warningSoft,
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Icon(Icons.info_outline_rounded, size: 15, color: p.warning),
+                  const SizedBox(width: 7),
+                  Expanded(
+                    child: Text(
+                      approval.why,
+                      style: textTheme.bodySmall?.copyWith(
+                        color: p.textPrimary,
+                        height: 1.35,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+          if (approval.command.trim().isNotEmpty) ...[
+            const SizedBox(height: 8),
+            Container(
+              key: const Key('approval-command-preview'),
+              decoration: BoxDecoration(
+                color: p.codeSurface,
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: p.hairline),
+              ),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxHeight: 132),
+                child: SingleChildScrollView(
+                  primary: false,
+                  padding: const EdgeInsets.all(10),
+                  child: SelectableText(
+                    approval.command,
+                    style: textTheme.bodySmall?.copyWith(
+                      fontFamily: 'monospace',
+                      fontSize: 12,
+                      height: 1.45,
+                      color: p.textPrimary,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
+          if (expired) ...[
+            const SizedBox(height: 10),
+            Container(
+              key: const Key('approval-expired-banner'),
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              decoration: BoxDecoration(
+                color: p.surfaceSoft,
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: p.hairline),
+              ),
+              child: Row(
+                children: [
+                  Icon(Icons.schedule_outlined, size: 15, color: p.textSubtle),
+                  const SizedBox(width: 7),
+                  Expanded(
+                    child: Text(
+                      '该审批请求已超时失效，操作未执行',
+                      style: textTheme.labelMedium?.copyWith(
+                        color: p.textMuted,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ] else if (approval.isResolved || approval.isCancelled) ...[
+            const SizedBox(height: 10),
+            Container(
+              key: const Key('approval-locked-banner'),
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              decoration: BoxDecoration(
+                color: approval.decision == 'deny' || approval.isCancelled
+                    ? p.dangerSoft
+                    : p.successSoft,
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: Row(
+                children: [
+                  Icon(
+                    approval.decision == 'deny' || approval.isCancelled
+                        ? Icons.block_rounded
+                        : Icons.check_circle_outline_rounded,
+                    size: 15,
+                    color: approval.decision == 'deny' || approval.isCancelled
+                        ? p.danger
+                        : p.success,
+                  ),
+                  const SizedBox(width: 7),
+                  Expanded(
+                    child: Text(
+                      approval.decisionLabel,
+                      style: textTheme.labelMedium?.copyWith(
+                        color: approval.decision == 'deny' || approval.isCancelled
+                            ? p.danger
+                            : p.success,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+          const SizedBox(height: 12),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              if (approval.canDeny)
+                buildButton(
+                  key: const Key('approval-deny-button'),
+                  decision: 'deny',
+                  label: '拒绝',
+                  kind: _ApprovalButtonKind.deny,
+                ),
+              if (approval.canAllowOnce)
+                buildButton(
+                  key: const Key('approval-allow-once-button'),
+                  decision: 'allow_once',
+                  label: '允许一次',
+                  kind: _ApprovalButtonKind.allowOnce,
+                ),
+              if (approval.canAllowSession)
+                buildButton(
+                  key: const Key('approval-allow-session-button'),
+                  decision: 'allow_session',
+                  label: '本会话允许',
+                  kind: _ApprovalButtonKind.allowSession,
+                ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+enum _ApprovalButtonKind { deny, allowOnce, allowSession }

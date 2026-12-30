@@ -17,8 +17,19 @@ class HermesError(RuntimeError):
     """Upstream Hermes API error safe to show in logs/UI."""
 
 
+class HermesApprovalConflict(HermesError):
+    """Hermes reported the approval is no longer pending or active (HTTP 409)."""
+
+
 class HermesStreamInterrupted(HermesError):
     """SSE stream ended or failed before a terminal completion event."""
+
+
+_DECISION_TO_HERMES_CHOICE: dict[str, str] = {
+    "allow_once": "once",
+    "allow_session": "session",
+    "deny": "deny",
+}
 
 
 TEXT_ATTACHMENT_SUFFIXES = frozenset(
@@ -195,6 +206,7 @@ class HermesClient:
         if settings.hermes_api_key:
             headers["Authorization"] = f"Bearer {settings.hermes_api_key}"
         self._owns_client = client is None
+        self._supports_runs_cache: bool | None = None
         self._client = client or httpx.AsyncClient(
             base_url=settings.hermes_base_url.rstrip("/"),
             headers=headers,
@@ -325,7 +337,71 @@ class HermesClient:
             }
         ]
 
-    async def stream_turn(
+    def _build_runs_input(
+        self,
+        text: str,
+        quote: dict[str, Any] | None,
+        attachments: list[dict] | None,
+        proactive_context: list[dict[str, Any]] | None = None,
+        goal_index: str | None = None,
+        channel_hint: str | None = None,
+    ) -> str | list[dict[str, Any]]:
+        built = self._build_input(
+            text, quote, attachments, proactive_context, goal_index, channel_hint
+        )
+        if isinstance(built, str):
+            return built
+        converted_messages: list[dict[str, Any]] = []
+        for msg in built:
+            raw_content = msg.get("content")
+            if not isinstance(raw_content, list):
+                converted_messages.append(msg)
+                continue
+            parts: list[dict[str, Any]] = []
+            for part in raw_content:
+                if not isinstance(part, dict):
+                    continue
+                if part.get("type") == "input_text":
+                    parts.append({"type": "text", "text": str(part.get("text") or "")})
+                elif part.get("type") == "input_image":
+                    parts.append(
+                        {
+                            "type": "image_url",
+                            "image_url": {"url": str(part.get("image_url") or "")},
+                        }
+                    )
+                else:
+                    parts.append(part)
+            converted_messages.append({"role": msg.get("role", "user"), "content": parts})
+        return converted_messages
+
+    async def supports_interactive_runs(self) -> bool:
+        """Probe Hermes /v1/capabilities for interactive /v1/runs + approval support."""
+        if self._supports_runs_cache is not None:
+            return self._supports_runs_cache
+        try:
+            response = await self._client.get("/v1/capabilities", timeout=4.0)
+        except (httpx.HTTPError, ValueError):
+            return False
+        if response.status_code in {404, 405, 501}:
+            self._supports_runs_cache = False
+            return False
+        if response.status_code != 200:
+            return False
+        try:
+            data = response.json()
+        except ValueError:
+            return False
+        features = data.get("features") if isinstance(data, dict) else None
+        supported = bool(
+            isinstance(features, dict)
+            and features.get("run_approval_response")
+            and features.get("run_events_sse")
+        )
+        self._supports_runs_cache = supported
+        return supported
+
+    async def _stream_interactive_run(
         self,
         text: str,
         *,
@@ -338,6 +414,88 @@ class HermesClient:
         channel_hint: str | None = None,
         session_key: str | None = None,
     ) -> AsyncIterator[HermesEvent]:
+        run_input = await asyncio.to_thread(
+            self._build_runs_input,
+            text,
+            quote,
+            attachments,
+            proactive_context,
+            goal_index,
+            channel_hint,
+        )
+        payload = {
+            "model": self.settings.hermes_model,
+            "input": run_input,
+            "session_id": f"talaria-{segment_external_id}",
+        }
+        headers = {
+            "X-Hermes-Session-Key": session_key or self.settings.hermes_session_key,
+            "Idempotency-Key": f"talaria-{segment_external_id}-{message_id}",
+        }
+        start_resp = await self._client.post(
+            "/v1/runs", json=payload, headers=headers, timeout=20.0
+        )
+        if start_resp.status_code >= 400:
+            raise HermesError(
+                f"Hermes API {start_resp.status_code}: "
+                f"{_extract_error(start_resp.content, start_resp.status_code)}"
+            )
+        try:
+            start_data = start_resp.json()
+        except ValueError as exc:
+            raise HermesError("Hermes /v1/runs 返回了无效的 JSON") from exc
+        run_id = str(start_data.get("run_id") or "").strip() if isinstance(start_data, dict) else ""
+        if not run_id:
+            raise HermesError("Hermes /v1/runs 未返回 run_id")
+        yield HermesEvent(kind="created", response_id=run_id)
+
+        stream_timeout = httpx.Timeout(
+            max(360.0, float(self.settings.hermes_timeout_seconds)),
+            connect=10.0,
+        )
+        async with self._client.stream(
+            "GET",
+            f"/v1/runs/{run_id}/events",
+            headers={"Accept": "text/event-stream"},
+            timeout=stream_timeout,
+        ) as response:
+            if response.status_code >= 400:
+                body = await response.aread()
+                raise HermesError(
+                    f"Hermes API {response.status_code}: {_extract_error(body, response.status_code)}"
+                )
+            async for event in iter_hermes_events(response.aiter_lines()):
+                yield event
+
+    async def stream_turn(
+        self,
+        text: str,
+        *,
+        segment_external_id: str,
+        message_id: str | int,
+        quote: dict[str, Any] | None = None,
+        attachments: list[dict] | None = None,
+        proactive_context: list[dict[str, Any]] | None = None,
+        goal_index: str | None = None,
+        channel_hint: str | None = None,
+        session_key: str | None = None,
+        interactive_approvals: bool = False,
+    ) -> AsyncIterator[HermesEvent]:
+        if interactive_approvals and await self.supports_interactive_runs():
+            async for event in self._stream_interactive_run(
+                text,
+                segment_external_id=segment_external_id,
+                message_id=message_id,
+                quote=quote,
+                attachments=attachments,
+                proactive_context=proactive_context,
+                goal_index=goal_index,
+                channel_hint=channel_hint,
+                session_key=session_key,
+            ):
+                yield event
+            return
+
         payload = {
             "model": self.settings.hermes_model,
             "input": await asyncio.to_thread(
@@ -368,6 +526,57 @@ class HermesClient:
                 )
             async for event in iter_hermes_events(response.aiter_lines()):
                 yield event
+
+    async def submit_approval(
+        self,
+        run_id: str,
+        *,
+        decision: str,
+        request_id: str | None = None,
+        execution_generation: int | None = None,
+    ) -> dict[str, Any]:
+        choice = _DECISION_TO_HERMES_CHOICE.get(decision)
+        if not choice:
+            raise ValueError(f"Unsupported approval decision: {decision}")
+        if execution_generation is not None:
+            if not request_id:
+                raise ValueError("request_id is required when execution_generation is set")
+            body: dict[str, Any] = {
+                "request_id": request_id,
+                "execution_generation": int(execution_generation),
+                "choice": choice,
+            }
+        else:
+            body = {"choice": choice}
+            if request_id:
+                body["request_id"] = request_id
+        response = await self._client.post(
+            f"/v1/runs/{run_id}/approval", json=body, timeout=15.0
+        )
+        if response.status_code == 409:
+            raise HermesApprovalConflict(
+                _extract_error(response.content, response.status_code)
+            )
+        if response.status_code >= 400:
+            raise HermesError(
+                f"Hermes API {response.status_code}: "
+                f"{_extract_error(response.content, response.status_code)}"
+            )
+        try:
+            data = response.json()
+        except ValueError:
+            return {"ok": True}
+        if isinstance(data, dict) and data.get("status") == "already_resolved":
+            raise HermesApprovalConflict("Approval was already resolved")
+        return data if isinstance(data, dict) else {"ok": True}
+
+    async def stop_run(self, run_id: str) -> None:
+        if not run_id or not run_id.startswith("run_"):
+            return
+        try:
+            await self._client.post(f"/v1/runs/{run_id}/stop", json={}, timeout=5.0)
+        except httpx.HTTPError:
+            pass
 
     async def wakeup_turn(
         self,
@@ -502,7 +711,12 @@ class HermesClient:
         return models
 
     async def get_response(self, response_id: str) -> dict:
-        response = await self._client.get(f"/v1/responses/{response_id}", timeout=5.0)
+        path = (
+            f"/v1/runs/{response_id}"
+            if response_id.startswith("run_")
+            else f"/v1/responses/{response_id}"
+        )
+        response = await self._client.get(path, timeout=5.0)
         response.raise_for_status()
         return response.json()
 

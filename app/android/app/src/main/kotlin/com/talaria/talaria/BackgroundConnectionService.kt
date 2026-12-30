@@ -466,6 +466,9 @@ class BackgroundConnectionService : Service() {
                 store.saveEvent(event.eventId, raw)
                 ServicePrefs.setLastEventId(this, event.eventId)
             }
+            if (event.type == "turn.approval_resolved" && event.targetId > 0L) {
+                NotificationHelper.cancelApprovalNotification(this, event.targetId)
+            }
             val level = event.notifyLevel ?: return
             val mode = ServicePrefs.notificationMode(this)
             val foreground = ServicePrefs.isAppForeground()

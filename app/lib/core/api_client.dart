@@ -185,6 +185,20 @@ class TalariaApi {
 
   Future<Map<String, dynamic>> startTurn(Map<String, dynamic> body) => _request('/api/v1/turns', body: body);
   Future<Map<String, dynamic>> turn(int id) => _request('/api/v1/turns/$id');
+  Future<Map<String, dynamic>> submitTurnApproval(
+    int turnId, {
+    required String decision,
+    String? approvalId,
+  }) {
+    return _request(
+      '/api/v1/turns/$turnId/approval',
+      body: {
+        'decision': decision,
+        if (approvalId != null && approvalId.trim().isNotEmpty)
+          'approval_id': approvalId.trim(),
+      },
+    );
+  }
   Future<Map<String, dynamic>> reorderTurns(List<int> turnIds) async {
     final response = await _client
         .post(

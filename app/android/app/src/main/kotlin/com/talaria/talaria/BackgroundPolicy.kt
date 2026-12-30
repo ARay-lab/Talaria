@@ -43,17 +43,23 @@ object BackgroundPolicy {
      * Maps a server notification level + event type to an Android channel.
      * Returns null when the event should not surface a notification.
      * Feed events are strictly silent and never surface OS notifications.
+     * Dangerous-tool approval prompts always escalate to [CHANNEL_URGENT]
+     * ("重要提醒") whenever a non-silent notify level is attached.
      */
     fun channelFor(type: String, level: String): String? {
         if (type.startsWith("feed.")) return null
         val lvl = level.trim().lowercase()
         if (lvl.isEmpty() || lvl == "silent") return null
+        if (type == "turn.approval_required") return CHANNEL_URGENT
         return when (lvl) {
             "urgent" -> CHANNEL_URGENT
             "important" -> CHANNEL_PROACTIVE
             else -> CHANNEL_PROACTIVE
         }
     }
+
+    fun urgentNotificationId(entityId: Long): Int =
+        10_000 + (entityId % 100_000_000).toInt() * 2
 
     fun shouldNotify(mode: String, foreground: Boolean, interactive: Boolean, locked: Boolean): Boolean =
         mode != "off" && (mode == "always" || !foreground || !interactive || locked)
@@ -156,9 +162,15 @@ object BackgroundPolicy {
             val eventId = obj.optLong("event_id", 0L)
             val notify = obj.optJSONObject("notify")
             if (eventId <= 0 && notify == null) return null
+            val payload = obj.optJSONObject("payload")
+            val targetId = if (type.startsWith("feed.")) {
+                payload?.optLong("feed_item_id", 0L) ?: 0L
+            } else {
+                val msgId = payload?.optLong("message_id", 0L) ?: 0L
+                if (msgId > 0L) msgId else payload?.optLong("turn_id", 0L) ?: 0L
+            }
             ParsedEvent(
-                targetId = obj.optJSONObject("payload")?.optLong(
-                    if (type.startsWith("feed.")) "feed_item_id" else "message_id", 0L) ?: 0L,
+                targetId = targetId,
                 eventId = eventId,
                 type = type,
                 notifyLevel = notify?.optString("level", "normal"),

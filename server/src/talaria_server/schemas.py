@@ -195,6 +195,18 @@ class TurnReorder(BaseModel):
         return result
 
 
+class TurnApprovalCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    decision: Literal["allow_once", "allow_session", "deny"]
+    approval_id: str | None = Field(default=None, min_length=1, max_length=256)
+    request_id: str | None = Field(default=None, min_length=1, max_length=256)
+
+    def resolved_request_id(self) -> str | None:
+        raw = self.request_id or self.approval_id
+        return raw.strip() if isinstance(raw, str) and raw.strip() else None
+
+
 class CommandExec(BaseModel):
     command: str
 

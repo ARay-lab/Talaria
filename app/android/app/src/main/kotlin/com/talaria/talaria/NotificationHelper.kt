@@ -423,7 +423,7 @@ object NotificationHelper {
         }
 
         val entity = if (targetId > 0) targetId else eventId
-        val notificationId = 10_000 + (entity % 100_000_000).toInt() * 2
+        val notificationId = BackgroundPolicy.urgentNotificationId(entity)
         val builder = NotificationCompat.Builder(context, channel)
             .setSmallIcon(R.drawable.ic_notification_talaria)
             .setColor(URGENT_COLOR)
@@ -445,5 +445,11 @@ object NotificationHelper {
         launchIntent(context, notificationId, targetId, false)?.let { builder.setContentIntent(it) }
         manager.notify(notificationId, builder.build())
         android.util.Log.d("TalariaBgService", "event=$eventId posted channel=$channel id=$notificationId")
+    }
+
+    fun cancelApprovalNotification(context: Context, targetId: Long) {
+        if (targetId <= 0L) return
+        val manager = context.getSystemService(NotificationManager::class.java) ?: return
+        manager.cancel(BackgroundPolicy.urgentNotificationId(targetId))
     }
 }

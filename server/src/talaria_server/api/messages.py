@@ -3,7 +3,8 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request
 from fastapi.responses import StreamingResponse
 
-from talaria_server.schemas import CommandExec, MessageCreate, TurnReorder
+from talaria_server.hermes import HermesError
+from talaria_server.schemas import CommandExec, MessageCreate, TurnApprovalCreate, TurnReorder
 from talaria_server.services import sse_event
 from talaria_server.turns import AttachmentNotFound, Conflict, TurnNotFound
 
@@ -96,6 +97,29 @@ async def turn_status(turn_id: int, request: Request):
     if not status:
         raise HTTPException(404, "回合不存在")
     return status
+
+
+@router.post("/api/v1/turns/{turn_id:int}/approval", dependencies=[Depends(require_auth)])
+async def submit_turn_approval(
+    payload: TurnApprovalCreate,
+    request: Request,
+    turn_id: int = Path(ge=1, le=9223372036854775807),
+):
+    services = request.app.state.services
+    try:
+        return await services.chat.submit_approval(
+            turn_id,
+            decision=payload.decision,
+            request_id=payload.resolved_request_id(),
+        )
+    except TurnNotFound as exc:
+        raise HTTPException(404, "回合不存在") from exc
+    except Conflict as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    except HermesError as exc:
+        raise HTTPException(502, str(exc)) from exc
 
 
 @router.post("/api/v1/messages", dependencies=[Depends(require_auth)])

@@ -134,6 +134,34 @@ class Database:
         await conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_turns_queue ON turns(status, queue_order)"
         )
+        await conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS turn_approvals (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                turn_id INTEGER NOT NULL REFERENCES turns(turn_id) ON DELETE CASCADE,
+                run_id TEXT NOT NULL,
+                request_id TEXT NOT NULL,
+                execution_generation INTEGER,
+                tool_name TEXT NOT NULL DEFAULT '',
+                command TEXT NOT NULL DEFAULT '',
+                description TEXT NOT NULL DEFAULT '',
+                why TEXT NOT NULL DEFAULT '',
+                pattern_key TEXT NOT NULL DEFAULT '',
+                allow_session INTEGER NOT NULL DEFAULT 1,
+                status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','resolved','expired','cancelled')),
+                decision TEXT,
+                reason TEXT,
+                timeout_seconds INTEGER,
+                expires_at TEXT,
+                created_at TEXT NOT NULL,
+                resolved_at TEXT,
+                UNIQUE(turn_id, request_id)
+            )
+            """
+        )
+        await conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_turn_approvals_turn ON turn_approvals(turn_id, id DESC)"
+        )
 
         feed_cols = await self._table_columns(conn, "feed_items")
         if "topic" not in feed_cols:
