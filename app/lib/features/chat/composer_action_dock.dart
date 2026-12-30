@@ -67,9 +67,8 @@ class ToolApprovalDockItem extends ComposerDockItem {
   }) : super(
           id: 'approval-${approval.turnId}-${approval.approvalId}',
           title: '高危工具审批 · ${approval.toolName}',
-          subtitle: approval.description.isNotEmpty
-              ? approval.description
-              : (approval.why.isNotEmpty ? approval.why : '请核对命令与风险说明后再决定是否允许'),
+          subtitle: approval.description.isEmpty && approval.why.isEmpty
+              ? '请核对命令与风险说明后再决定是否允许' : null,
           badge: approval.isExpired
               ? '已超时'
               : (approval.isResolved
@@ -103,7 +102,7 @@ OpenUIActionDockItem? resolvePendingOpenUIDockItem(ChatState chat) {
   final messages = chat.messages;
   for (var i = messages.length - 1; i >= 0; i--) {
     final msg = messages[i];
-    if (msg.isUser) return null;
+    if (msg.isUser || msg.segmentId != messages.last.segmentId) return null;
     if (msg.role == 'system' && msg.contentMd.trim().startsWith('──')) {
       return null;
     }
@@ -493,6 +492,8 @@ class _OpenUIDockBodyState extends ConsumerState<_OpenUIDockBody> {
 
   Future<void> _submit(String actionId, Map<String, dynamic> extra) async {
     if (_submitting) return;
+    final chat = ref.read(chatControllerProvider);
+    if (resolvePendingComposerDockItem(chat)?.id != widget.item.id) return;
     setState(() => _submitting = true);
     try {
       final api = ref.read(apiProvider);
@@ -507,7 +508,10 @@ class _OpenUIDockBodyState extends ConsumerState<_OpenUIDockBody> {
             messageId: widget.item.messageId > 0 ? widget.item.messageId : null,
           )
           .timeout(const Duration(seconds: 20));
-      if (!mounted) return;
+      if (!mounted || chat.generation != ref.read(chatControllerProvider).generation ||
+          !identical(api, ref.read(apiProvider))) {
+        return;
+      }
       ref.read(chatControllerProvider.notifier).accept(result);
     } catch (error) {
       if (mounted) {
@@ -771,7 +775,9 @@ class _ToolApprovalDockBodyState extends ConsumerState<_ToolApprovalDockBody> {
     final expired = approval.isExpired;
     final settled = !approval.isPending || expired;
     final submitting = chat.submittingApproval;
-    final locked = settled || submitting;
+    final locked = settled || submitting ||
+        chat.pendingApproval?.approvalId != approval.approvalId ||
+        chat.pendingApproval?.turnId != approval.turnId;
     final remaining = approval.remainingDuration();
     final showWhy = approval.why.isNotEmpty && approval.why != approval.description;
 
@@ -785,7 +791,7 @@ class _ToolApprovalDockBodyState extends ConsumerState<_ToolApprovalDockBody> {
       final onPressed = locked
           ? null
           : () => unawaited(
-                ref.read(chatControllerProvider.notifier).submitApproval(decision),
+                ref.read(chatControllerProvider.notifier).submitApproval(decision, displayed: approval),
               );
       final child = isSubmittingThis
           ? Row(
@@ -821,7 +827,8 @@ class _ToolApprovalDockBodyState extends ConsumerState<_ToolApprovalDockBody> {
             key: key,
             style: FilledButton.styleFrom(
               backgroundColor: p.warning,
-              foregroundColor: Colors.white,
+              foregroundColor: Theme.of(context).brightness == Brightness.dark
+                  ? Colors.black : Colors.white,
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
             ),
             onPressed: onPressed,
@@ -846,7 +853,10 @@ class _ToolApprovalDockBodyState extends ConsumerState<_ToolApprovalDockBody> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         mainAxisSize: MainAxisSize.min,
         children: [
-          Row(
+          Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            spacing: 6,
+            runSpacing: 6,
             children: [
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
@@ -859,18 +869,19 @@ class _ToolApprovalDockBodyState extends ConsumerState<_ToolApprovalDockBody> {
                   children: [
                     Icon(Icons.terminal_rounded, size: 13, color: p.textMuted),
                     const SizedBox(width: 5),
-                    Text(
-                      approval.toolName,
-                      style: textTheme.labelSmall?.copyWith(
-                        color: p.textPrimary,
-                        fontWeight: FontWeight.w600,
-                        fontFamily: 'monospace',
+                    Flexible(
+                      child: Text(
+                        approval.toolName,
+                        style: textTheme.labelSmall?.copyWith(
+                          color: p.textPrimary,
+                          fontWeight: FontWeight.w600,
+                          fontFamily: 'monospace',
+                        ),
                       ),
                     ),
                   ],
                 ),
               ),
-              const Spacer(),
               if (remaining != null && approval.isPending && !expired)
                 Container(
                   key: const Key('approval-countdown'),
@@ -897,6 +908,10 @@ class _ToolApprovalDockBodyState extends ConsumerState<_ToolApprovalDockBody> {
                 ),
             ],
           ),
+          if (approval.description.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            Text(approval.description, style: textTheme.bodySmall?.copyWith(color: p.textPrimary)),
+          ],
           if (showWhy) ...[
             const SizedBox(height: 8),
             Container(
@@ -966,7 +981,9 @@ class _ToolApprovalDockBodyState extends ConsumerState<_ToolApprovalDockBody> {
                   const SizedBox(width: 7),
                   Expanded(
                     child: Text(
-                      '该审批请求已超时失效，操作未执行',
+                      approval.reason == 'timeout'
+                          ? '该审批请求已超时，请核对执行结果'
+                          : '该审批请求已失效或已在其他端处理',
                       style: textTheme.labelMedium?.copyWith(
                         color: p.textMuted,
                         fontWeight: FontWeight.w600,

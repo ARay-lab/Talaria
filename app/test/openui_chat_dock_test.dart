@@ -59,6 +59,25 @@ Widget _wrapApp(Widget child, {List<Override> overrides = const [], ThemeMode mo
 
 void main() {
   group('OpenUI splitter', () {
+    test('partial tags stay hidden, bare calls render, outer examples stay intact', () {
+      expect(splitStreamingContent('前文\n```open').single.markdown, '前文');
+      expect(splitStreamingContent('~~~openui\nMetric("CPU", "1")\n~~~').single.isOpenUI, isTrue);
+      const example = '````md\n```openui\nroot = Card([])\n```\n````';
+      expect(splitStreamingContent(example).single.markdown, example);
+    });
+
+    test('empty blocks fall back to legacy message and interactive groups need options', () {
+      const msg = Message(
+        id: 28, role: 'assistant', segmentId: 1, contentMd: '历史消息',
+        contentBlocks: [MessageContentBlock(type: 'markdown')],
+        openuiDsl: 'root = Card([Metric("A", "B"), ChoiceList("x", []), QuickForm([])])',
+      );
+      final result = splitMessageOpenUI(msg);
+      expect(result.segments.first.markdown, '历史消息');
+      expect(result.segments.last.isOpenUI, isTrue);
+      expect(result.interactive, isNull);
+    });
+
     test('separates display metrics from ChoiceList and ActionButtons', () {
       const dsl = '''
 root = Card([
@@ -116,6 +135,25 @@ root = Card([
   });
 
   group('Display layering rules (max 2 layers)', () {
+    testWidgets('Stack root with nested cards and rows keeps one standalone shell', (tester) async {
+      const msg = Message(
+        id: 47, role: 'assistant', segmentId: 1, contentMd: '',
+        openuiDsl: 'root = Stack([Card([Title("状态")]), Row([Card([Metric("CPU","50%")])])])',
+      );
+      await tester.pumpWidget(_wrapApp(
+        const SingleChildScrollView(child: MessageBubble(message: msg)),
+        mode: ThemeMode.dark,
+      ));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(find.text('CPU'), findsOneWidget);
+      final shells = tester.widgetList<AnimatedContainer>(find.byType(AnimatedContainer)).where((c) {
+        final decoration = c.decoration;
+        return decoration is BoxDecoration && decoration.color == TalariaPalette.dark.elevated;
+      });
+      expect(shells, hasLength(1));
+    });
+
     testWidgets(
       'Rule 1: context text + display OpenUI fuses into single grey bubble with 2-col white metrics and interleaved order',
       (tester) async {

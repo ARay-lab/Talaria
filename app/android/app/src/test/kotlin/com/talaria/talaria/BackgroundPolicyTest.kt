@@ -250,6 +250,14 @@ class BackgroundPolicyTest {
         assertEquals("turn.approval_resolved", fallback?.type)
         assertEquals(55L, fallback?.targetId)
         assertNull(fallback?.notifyLevel)
+        assertNull(BackgroundPolicy.channelFor("turn.approval_resolved", "urgent"))
+        assertEquals("approval:55:req_1", req?.approvalTag)
+        assertEquals(req?.approvalTag, fallback?.approvalTag)
+        val second = BackgroundPolicy.parseEnvelope(
+            """{"event_id":93,"type":"turn.approval_required","payload":{"turn_id":55,"approval":{"request_id":"req_2","expires_at":"2027-01-15T08:00:00.500+00:00"}}}""",
+        )
+        assertEquals("approval:55:req_2", second?.approvalTag)
+        assertEquals(1800000000500L, second?.approvalDeadlineMs)
         assertEquals(
             BackgroundPolicy.urgentNotificationId(req!!.targetId),
             BackgroundPolicy.urgentNotificationId(fallback!!.targetId),

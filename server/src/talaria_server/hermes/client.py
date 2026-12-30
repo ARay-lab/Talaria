@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import codecs
+import logging
 from pathlib import Path
 from typing import Any, AsyncIterator
 
@@ -10,7 +11,10 @@ import httpx
 
 from talaria_server.config import Settings
 
-from .parser import HermesEvent, iter_hermes_events
+from .parser import HermesEvent, HermesParserState, iter_hermes_events
+
+
+logger = logging.getLogger(__name__)
 
 
 class HermesError(RuntimeError):
@@ -426,15 +430,39 @@ class HermesClient:
         payload = {
             "model": self.settings.hermes_model,
             "input": run_input,
-            "session_id": f"talaria-{segment_external_id}",
+            # /runs loads the transcript declared by X-Hermes-Session-Key.
+            # An explicit session_id would bypass existing /responses sessions.
         }
         headers = {
             "X-Hermes-Session-Key": session_key or self.settings.hermes_session_key,
             "Idempotency-Key": f"talaria-{segment_external_id}-{message_id}",
         }
-        start_resp = await self._client.post(
+        # A cancelled HTTP observer does not cancel an admitted Hermes run.
+        # Wait for its ID even when Stop races the creation response.
+        start = asyncio.create_task(self._client.post(
             "/v1/runs", json=payload, headers=headers, timeout=20.0
-        )
+        ))
+        try:
+            start_resp = await asyncio.shield(start)
+        except asyncio.CancelledError:
+            try:
+                result = (await start).json()
+                if isinstance(result, dict):
+                    await self.stop_run(str(result.get("run_id") or ""))
+            except (httpx.HTTPError, ValueError):
+                pass
+            raise
+        if start_resp.status_code in {404, 405, 501}:
+            # Only an unsupported creation endpoint is safe to downgrade.
+            # A timeout or an events error can mean this very run is executing.
+            self._supports_runs_cache = False
+            async for event in self.stream_turn(
+                text, segment_external_id=segment_external_id, message_id=message_id,
+                quote=quote, attachments=attachments, proactive_context=proactive_context,
+                goal_index=goal_index, channel_hint=channel_hint, session_key=session_key,
+            ):
+                yield event
+            return
         if start_resp.status_code >= 400:
             raise HermesError(
                 f"Hermes API {start_resp.status_code}: "
@@ -453,19 +481,31 @@ class HermesClient:
             max(360.0, float(self.settings.hermes_timeout_seconds)),
             connect=10.0,
         )
-        async with self._client.stream(
-            "GET",
-            f"/v1/runs/{run_id}/events",
-            headers={"Accept": "text/event-stream"},
-            timeout=stream_timeout,
-        ) as response:
-            if response.status_code >= 400:
-                body = await response.aread()
-                raise HermesError(
-                    f"Hermes API {response.status_code}: {_extract_error(body, response.status_code)}"
-                )
-            async for event in iter_hermes_events(response.aiter_lines()):
-                yield event
+        state = HermesParserState()
+        for attempt in range(3):
+            if attempt:
+                await asyncio.sleep(0.25 * attempt)
+            stream_headers = {"Accept": "text/event-stream"}
+            if state.last_seq >= 0:
+                stream_headers["Last-Event-ID"] = str(state.last_seq)
+            try:
+                async with self._client.stream(
+                    "GET", f"/v1/runs/{run_id}/events",
+                    headers=stream_headers, timeout=stream_timeout,
+                ) as response:
+                    response.raise_for_status()
+                    async for event in iter_hermes_events(response.aiter_lines(), state=state):
+                        if event.response_id and event.response_id != run_id:
+                            continue
+                        yield event
+                        if event.kind in {"completed", "failed", "cancelled"}:
+                            return
+            except httpx.HTTPStatusError as exc:
+                if exc.response.status_code < 500:
+                    break
+            except httpx.HTTPError:
+                pass
+        # ChatService reconciles a lost terminal event via GET /v1/runs/{id}.
 
     async def stream_turn(
         self,
@@ -550,9 +590,12 @@ class HermesClient:
             body = {"choice": choice}
             if request_id:
                 body["request_id"] = request_id
-        response = await self._client.post(
-            f"/v1/runs/{run_id}/approval", json=body, timeout=15.0
-        )
+        try:
+            response = await self._client.post(
+                f"/v1/runs/{run_id}/approval", json=body, timeout=15.0
+            )
+        except httpx.HTTPError as exc:
+            raise HermesError("未确认 Hermes 审批结果，请刷新后核对") from exc
         if response.status_code == 409:
             raise HermesApprovalConflict(
                 _extract_error(response.content, response.status_code)
@@ -564,19 +607,33 @@ class HermesClient:
             )
         try:
             data = response.json()
-        except ValueError:
-            return {"ok": True}
-        if isinstance(data, dict) and data.get("status") == "already_resolved":
+        except ValueError as exc:
+            raise HermesError("未确认 Hermes 审批结果") from exc
+        if not isinstance(data, dict):
+            raise HermesError("未确认 Hermes 审批结果")
+        if data.get("status") == "already_resolved" or data.get("resolved") == 0:
             raise HermesApprovalConflict("Approval was already resolved")
-        return data if isinstance(data, dict) else {"ok": True}
+        if (
+            (data.get("status") != "resolved" and data.get("resolved") != 1)
+            or data.get("prompt_id", data.get("request_id", request_id)) != request_id
+            or data.get("run_id", run_id) != run_id
+            or data.get("choice", choice) != choice
+        ):
+            raise HermesError("未确认 Hermes 审批结果")
+        return data
 
     async def stop_run(self, run_id: str) -> None:
         if not run_id or not run_id.startswith("run_"):
             return
-        try:
-            await self._client.post(f"/v1/runs/{run_id}/stop", json={}, timeout=5.0)
-        except httpx.HTTPError:
-            pass
+        for attempt in range(2):
+            try:
+                response = await self._client.post(f"/v1/runs/{run_id}/stop", json={}, timeout=5.0)
+                if response.status_code in {404, 409} or response.is_success:
+                    return
+                response.raise_for_status()
+            except httpx.HTTPError as exc:
+                if attempt:
+                    logger.warning("Hermes stop unconfirmed for %s: %s", run_id, exc)
 
     async def wakeup_turn(
         self,

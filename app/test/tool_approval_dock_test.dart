@@ -263,6 +263,15 @@ void main() {
         expect(posted.length, 1);
         expect(posted.single, {'decision': 'allow_once', 'approval_id': 'req_lock'});
 
+        // A replay through the second transport cannot unlock the same request.
+        ProviderScope.containerOf(tester.element(find.byType(ChatPage)))
+            .read(chatControllerProvider.notifier)
+            .applyRealtimeEvent({
+          'type': 'turn.approval_required',
+          'payload': {'turn_id': 42, 'approval': approval.toJson()},
+        });
+        await tester.pump();
+
         // All buttons must be locked while submission is in flight.
         final denyBtn = tester.widget<OutlinedButton>(
           find.byKey(const Key('approval-deny-button')),
@@ -426,7 +435,7 @@ void main() {
         );
         await tester.pump();
 
-        // Deliver a live approval that expires in 1 second.
+        // Deliver a live approval that expires in 400 ms.
         final soon = DateTime.now().toUtc().add(const Duration(milliseconds: 400)).toIso8601String();
         container.read(chatControllerProvider.notifier).applyRealtimeEvent({
           'type': 'turn.approval_required',
@@ -445,11 +454,11 @@ void main() {
         expect(find.text('高危工具审批 · terminal'), findsOneWidget);
 
         // Wait past expiry; local timer transitions approval to expired greyed-out state.
-        await tester.pump(const Duration(milliseconds: 1200));
+        await tester.pump(const Duration(milliseconds: 650));
         await tester.pump();
 
         expect(find.byKey(const Key('approval-expired-banner')), findsOneWidget);
-        expect(find.text('该审批请求已超时失效，操作未执行'), findsOneWidget);
+        expect(find.text('该审批请求已超时，请核对执行结果'), findsOneWidget);
         final allowBtn = tester.widget<FilledButton>(
           find.byKey(const Key('approval-allow-once-button')),
         );
@@ -462,8 +471,11 @@ void main() {
         );
         expect(opacity.opacity, lessThan(1.0));
 
-        // Tapping disabled button sends no request.
-        await tester.tap(find.byKey(const Key('approval-allow-once-button')));
+        // Scroll through the risk details before tapping the disabled button.
+        final expiredButton = find.byKey(const Key('approval-allow-once-button'));
+        await tester.ensureVisible(expiredButton);
+        await tester.pump();
+        await tester.tap(expiredButton);
         await tester.pump();
         expect(postCalls, 0);
 
@@ -478,6 +490,64 @@ void main() {
   });
 
   group('Approval recovery across reconnect and background resume', () {
+    test('late decisions and taps stay bound to the displayed request', () async {
+      final previous = ToolApprovalRequest.fromJson(_approvalJson(id: 'old'));
+      final next = _approvalJson(id: 'new');
+      final posted = <String>[];
+      const cfg = AppConfig(serverUrl: 'http://example.local', token: 'tok');
+      final api = TalariaApi(cfg, client: MockClient((request) async {
+        posted.add(request.body);
+        return http.Response('{}', 500);
+      }));
+      final container = ProviderContainer(overrides: [
+        apiProvider.overrideWithValue(api),
+        chatControllerProvider.overrideWith(() => _SeededChatController(
+          ChatState(turns: const [42], pendingApproval: previous),
+        )),
+      ]);
+      addTearDown(container.dispose);
+      final chat = container.read(chatControllerProvider.notifier);
+      chat.applyRealtimeEvent({
+        'type': 'turn.approval_required',
+        'payload': {'turn_id': 42, 'approval': next},
+      });
+      expect(await chat.submitApproval('allow_once', displayed: previous), isFalse);
+      expect(posted, isEmpty);
+      chat.applyRealtimeEvent({
+        'type': 'turn.approval_resolved',
+        'payload': {'turn_id': 42, 'approval': _approvalJson(id: 'old', status: 'resolved')},
+      });
+      expect(container.read(chatControllerProvider).pendingApproval?.approvalId, 'new');
+      chat.applyRealtimeEvent({
+        'type': 'turn.approval_resolved',
+        'payload': {
+          'turn_id': 42,
+          'approval': _approvalJson(id: 'new', status: 'resolved'),
+          'pending_approval': _approvalJson(id: 'remaining'),
+        },
+      });
+      expect(container.read(chatControllerProvider).pendingApproval?.approvalId, 'remaining');
+      chat.accept({'turn_id': 42, 'status': 'cancelled'});
+      expect(container.read(chatControllerProvider).pendingApproval, isNull);
+    });
+
+    testWidgets('expired requests release the dock automatically', (tester) async {
+      final container = ProviderContainer(overrides: [
+        chatControllerProvider.overrideWith(() => _SeededChatController(
+          const ChatState(turns: [42]),
+        )),
+      ]);
+      addTearDown(container.dispose);
+      final chat = container.read(chatControllerProvider.notifier);
+      chat.applyRealtimeEvent({
+        'type': 'turn.approval_required',
+        'payload': {'turn_id': 42, 'approval': _approvalJson(expiresAt: '2020-01-01T00:00:00Z')},
+      });
+      expect(container.read(chatControllerProvider).pendingApproval?.isExpired, isTrue);
+      await tester.pump(const Duration(seconds: 1));
+      expect(container.read(chatControllerProvider).pendingApproval, isNull);
+    });
+
     test('recovers pending approval from GET /api/v1/messages and GET /api/v1/turns/{id}', () async {
       var turnEndpointCalls = 0;
       var resolvedOnTurn = false;

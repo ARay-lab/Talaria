@@ -303,3 +303,40 @@ async def test_database_migrates_legacy_messages_without_content_blocks_column(t
         assert "content_blocks_json" in cols
     finally:
         await db.close()
+
+
+def test_markdown_examples_spacing_and_truncated_cards():
+    example = "    代码\n换行  \n下一行\n~~~~markdown\n```openui\n\n\n示例\n```\n~~~~"
+    result = extract_inline_openui(example + '\n```openui\nbox = Card([Title("指标")])')
+    assert result.content_md == example
+    assert result.openui_dsl.startswith("root = box\n")
+    assert result.card_title == "指标"
+    for ending in ("", "\n```\n尾段"):
+        broken = extract_inline_openui('上文\n```OPENUI\nroot = Card([Text("残缺' + ending)
+        assert broken.openui_dsl is None
+        assert "root" not in broken.content_md
+        assert "上文" in broken.content_md
+        if ending:
+            assert broken.content_md.endswith("尾段")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("terminal", ["cancelled", "failed"])
+async def test_interrupted_turn_never_persists_partial_dsl_or_active_actions(app, terminal):
+    class Interrupted:
+        async def stream_turn(self, *args, **kwargs):
+            yield HermesEvent(kind="delta", text='保留正文\n```openui\nroot = ActionButtons([Action("a","执行")])')
+            yield HermesEvent(kind=terminal, error="interrupted")
+
+        async def close(self):
+            pass
+
+    svc = app.state.services
+    svc.hermes = Interrupted()
+    tid = (await svc.chat.submit("test"))["turn_id"]
+    await _wait_turn(svc, tid)
+    status = await svc.chat.status(tid)
+    assert status["status"] == terminal
+    assert "保留正文" in status["result"]["content_md"]
+    assert "ActionButtons" not in status["result"]["content_md"]
+    assert status["result"]["openui_dsl"] is None

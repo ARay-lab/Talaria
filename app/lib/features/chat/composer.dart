@@ -375,11 +375,11 @@ class _ComposerState extends ConsumerState<Composer> with WidgetsBindingObserver
           ),
         );
 
-    final pendingDockItem =
-        _expanded ? null : resolvePendingComposerDockItem(chat);
+    final pendingDockItem = _expanded && chat.pendingApproval == null
+        ? null : resolvePendingComposerDockItem(chat);
 
     return _HeightReporter(
-      enabled: !_expanded,
+      enabled: !_expanded || pendingDockItem != null,
       onHeightChanged: widget.onDockedHeightChanged,
       child: SafeArea(
         top: false,
@@ -391,6 +391,7 @@ class _ComposerState extends ConsumerState<Composer> with WidgetsBindingObserver
                 : 260.0;
             final extras = <Widget>[
             ComposerActionDock(
+              key: ValueKey(chat.generation),
               item: pendingDockItem,
               maxBodyHeight: dockBodyMaxHeight,
             ),

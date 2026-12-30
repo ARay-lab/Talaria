@@ -188,14 +188,13 @@ class TalariaApi {
   Future<Map<String, dynamic>> submitTurnApproval(
     int turnId, {
     required String decision,
-    String? approvalId,
+    required String approvalId,
   }) {
     return _request(
       '/api/v1/turns/$turnId/approval',
       body: {
         'decision': decision,
-        if (approvalId != null && approvalId.trim().isNotEmpty)
-          'approval_id': approvalId.trim(),
+        'approval_id': approvalId.trim(),
       },
     );
   }

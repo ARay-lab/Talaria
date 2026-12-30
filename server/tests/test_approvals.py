@@ -9,7 +9,7 @@ import httpx
 import pytest
 
 from talaria_server.db import Database
-from talaria_server.hermes.client import HermesApprovalConflict, HermesClient
+from talaria_server.hermes.client import HermesApprovalConflict, HermesClient, HermesError
 from talaria_server.hermes.parser import HermesEvent, iter_hermes_events
 
 
@@ -467,6 +467,7 @@ async def test_approval_rejects_allow_session_when_disallowed_and_supports_stop(
     # Stopping the turn cancels the pending approval and notifies Hermes /stop
     stop_resp = await client.post(f"/api/v1/messages/stop?turn_id={turn_id}", headers=auth_headers)
     assert stop_resp.status_code == 200
+    assert stop_resp.json()["turn"]["pending_approval"] is None
     turn = services.chat._active.get(turn_id)
     if turn is not None and turn.task is not None:
         await turn.task
@@ -476,6 +477,8 @@ async def test_approval_rejects_allow_session_when_disallowed_and_supports_stop(
     final_status = (await client.get(f"/api/v1/turns/{turn_id}", headers=auth_headers)).json()
     assert final_status["pending_approval"] is None
     assert final_status["approvals"][0]["status"] == "cancelled"
+    events = await services.repo.list_events()
+    assert len([e for e in events if e.type == "turn.approval_resolved"]) == 1
 
 
 @pytest.mark.asyncio
@@ -512,6 +515,11 @@ async def test_database_migration_creates_turn_approvals_table(tmp_path):
                 interaction_id INTEGER,
                 card_id TEXT UNIQUE
             );
+            INSERT INTO context_segments(id, external_id, created_at) VALUES (1, 'legacy', 'now');
+            INSERT INTO messages(segment_id, role, content_md, created_at)
+                VALUES (1, 'user', '历史', 'now'), (1, 'assistant', '保留', 'now');
+            INSERT INTO turns(turn_id, request_id, status, result_id)
+                VALUES (1, 'legacy-turn', 'completed', 2);
             """
         )
         await conn.commit()
@@ -524,6 +532,15 @@ async def test_database_migration_creates_turn_approvals_table(tmp_path):
             for row in await db.fetchall("SELECT name FROM sqlite_master WHERE type='table'")
         }
         assert "turn_approvals" in tables
+        await db.close()
+        await db.connect()
+        row = await db.fetchone(
+            "SELECT * FROM turns JOIN messages ON messages.id=turns.result_id WHERE turn_id=1"
+        )
+        assert row["content_md"] == "保留"
+        assert row["content_blocks_json"] is row["injected_context_json"] is None
+        assert row["queue_order"] == 1
+        assert await db.fetchall("PRAGMA foreign_key_check") == []
     finally:
         await db.close()
 
@@ -578,3 +595,243 @@ async def test_hermes_client_submit_approval_already_resolved_raises_conflict(se
             )
     finally:
         await client.close()
+
+
+@pytest.mark.asyncio
+async def test_runs_resume_exact_cursor_and_keep_session_multimodal_context(settings, tmp_path):
+    image = tmp_path / "test.png"
+    image.write_bytes(b"\x89PNG\r\n\x1a\n")
+    file = tmp_path / "data.txt"
+    file.write_text("附件正文")
+    headers = []
+
+    def handle(req):
+        if req.url.path == "/v1/capabilities":
+            return httpx.Response(200, json={"features": {
+                "run_approval_response": True, "run_events_sse": True,
+            }})
+        if req.url.path == "/v1/runs":
+            assert req.headers["X-Hermes-Session-Key"] == "session-original"
+            assert req.headers["Idempotency-Key"] == "talaria-segment-12"
+            body = json.loads(req.content)
+            assert set(body) == {"input", "model"}
+            assert body["model"] == settings.hermes_model
+            assert body["input"][0]["role"] == "user"
+            text, media = body["input"][0]["content"]
+            assert text["type"] == "text"
+            for item in ("hint", "提醒内容", "goal", "提问", "附件正文"):
+                assert text["text"].count(item) == 1
+            assert media == {"type": "image_url", "image_url": {"url": "data:image/png;base64,iVBORw0KGgo="}}
+            return httpx.Response(202, json={"run_id": "run_resume"})
+        assert req.url.path == "/v1/runs/run_resume/events"
+        headers.append(req.headers.get("Last-Event-ID"))
+        frames = [
+            {"event": "tool.started", "tool": "terminal", "tool_call_id": "c"},
+            {"event": "message.delta", "delta": "first"},
+            {"event": "approval.request", "prompt_id": "p", "execution_generation": 3},
+            {"event": "approval.settled", "prompt_id": "p"},
+            {"event": "tool.completed", "tool_call_id": "c"},
+            {"event": "run.completed", "output": "ok"},
+        ]
+        indexes = [0, 1] if len(headers) == 1 else [1, 2, 3, 4, 5]
+        data = ": keepalive\n\n" + "".join(
+            f"id: {i}\ndata: {json.dumps(dict(frames[i], seq=i, run_id='run_resume'))}\n\n"
+            for i in indexes
+        )
+        return httpx.Response(200, text=data)
+
+    hermes = HermesClient(settings, transport=httpx.MockTransport(handle))
+    try:
+        events = [event async for event in hermes.stream_turn(
+            "提问", segment_external_id="segment", message_id=12, session_key="session-original",
+            interactive_approvals=True, channel_hint="hint", goal_index="goal",
+            proactive_context=[{"id": 5, "content_md": "提醒内容"}],
+            attachments=[{"path": str(path), "filename": path.name, "mime_type": mime}
+                         for path, mime in ((image, "image/png"), (file, "text/plain; charset=utf-8"))],
+        )]
+        assert headers == [None, "1"]
+        assert [e.kind for e in events] == [
+            "created", "tool_started", "delta", "approval_required", "approval_resolved",
+            "tool_completed", "completed",
+        ]
+        assert events[3].approval["tool_name"] == events[5].tool_name == "terminal"
+        assert events[4].approval["request_id"] == "p"
+    finally:
+        await hermes.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [405, 503])
+async def test_only_unsupported_run_creation_falls_back(settings, status):
+    calls = []
+
+    def handle(req):
+        calls.append(req.url.path)
+        if req.url.path == "/v1/capabilities":
+            return httpx.Response(200, json={"features": {
+                "run_approval_response": True, "run_events_sse": True,
+            }})
+        if req.url.path == "/v1/runs":
+            assert json.loads(req.content)["input"] == "hello"
+            return httpx.Response(status)
+        assert json.loads(req.content)["conversation"] == "talaria-abc"
+        return httpx.Response(200, text='data: {"type":"response.completed","response":{"output":"ok"}}\n\n')
+
+    hermes = HermesClient(settings, transport=httpx.MockTransport(handle))
+    try:
+        stream = hermes.stream_turn("hello", segment_external_id="abc", message_id=1, interactive_approvals=True)
+        if status == 405:
+            assert [e.text async for e in stream] == ["ok"]
+            assert calls[-1] == "/v1/responses"
+        else:
+            with pytest.raises(HermesError):
+                await anext(stream)
+            assert calls[-1] == "/v1/runs"
+    finally:
+        await hermes.close()
+
+
+@pytest.mark.asyncio
+async def test_concurrent_approvals_are_bound_to_displayed_request(app, client, auth_headers):
+    svc = app.state.services
+    ready = asyncio.Event()
+    posted = []
+
+    class Parallel:
+        async def stream_turn(self, *args, **kwargs):
+            yield HermesEvent(kind="created", response_id="run_parallel")
+            for request_id in ("first", "second"):
+                yield HermesEvent(kind="approval_required", approval={"request_id": request_id})
+            ready.set()
+            await asyncio.Event().wait()
+
+        async def submit_approval(self, run_id, **kwargs):
+            posted.append(kwargs["request_id"])
+            await asyncio.sleep(0)
+            if kwargs["request_id"] == "first":
+                raise HermesApprovalConflict("already_resolved")
+
+        async def stop_run(self, run_id):
+            pass
+
+        async def close(self):
+            pass
+
+    svc.hermes = Parallel()
+    tid = (await svc.chat.submit("test"))["turn_id"]
+    await asyncio.wait_for(ready.wait(), 2)
+    turn = svc.chat._active[tid]
+    assert len(turn.approval_timers) == 2
+
+    async def post(**ids):
+        return await client.post(f"/api/v1/turns/{tid}/approval", headers=auth_headers,
+                                 json={"decision": "allow_once", **ids})
+
+    assert (await post()).status_code == 422
+    assert (await post(approval_id="first", request_id="second")).status_code == 422
+    replies = await asyncio.gather(post(approval_id="second"), post(request_id="second"))
+    assert sorted(r.status_code for r in replies) == [200, 409]
+    assert posted == ["second"]
+    assert turn.pending_approval["request_id"] == "first"
+    assert list(turn.approval_timers) == ["first"]
+    assert (await post(approval_id="first")).status_code == 409
+    assert turn.pending_approval is None
+    assert not turn.approval_timers
+    resolved = [e.payload for e in await svc.repo.list_events() if e.type == "turn.approval_resolved"]
+    assert len(resolved) == 2
+    assert resolved[0]["pending_approval"]["request_id"] == "first"
+    assert resolved[1]["approval"]["reason"] == "upstream_not_pending"
+    await svc.chat.stop_active(tid)
+    await turn.task
+
+
+@pytest.mark.asyncio
+async def test_restart_orphans_stopped_and_completed_context_consumed_once(app):
+    svc = app.state.services
+    segment = await svc.repo.get_or_create_active_segment()
+    sid = segment["id"]
+    stopped = []
+
+    class Recovery:
+        async def get_response(self, rid):
+            if rid == "run_pending":
+                return {"status": "waiting_for_approval"}
+            return {"status": "completed", "output": "ok"}
+
+        async def stop_run(self, rid):
+            stopped.append(rid)
+
+        async def close(self):
+            pass
+
+    svc.hermes = Recovery()
+    _, hint = await svc.channel_hint_for_segment(sid)
+    for rid in ("run_pending", "run_done"):
+        msg = await svc.repo.add_message(sid, "user", rid)
+        async with svc.repo.db.transaction() as conn:
+            await conn.execute(
+                "INSERT INTO turns(turn_id, request_id, status, response_id, injected_context_json) "
+                "VALUES(?, ?, 'running', ?, ?)",
+                (msg["id"], rid, rid, json.dumps({"channel_hint": hint})),
+            )
+            await conn.execute(
+                "INSERT INTO turn_approvals(turn_id, run_id, request_id, created_at) VALUES(?,?,?,?)",
+                (msg["id"], rid, rid, "now"),
+            )
+    await svc.chat.recover_pending()
+    await svc.chat.recover_pending()
+    assert stopped == ["run_pending"]
+    assert await svc.channel_hint_for_segment(sid) is None
+    assert await svc.repo.db.fetchall("SELECT * FROM turn_approvals WHERE status='pending'") == []
+    assert len([e for e in await svc.repo.list_events() if e.type == "turn.approval_resolved"]) == 2
+
+
+@pytest.mark.asyncio
+async def test_run_creation_racing_stop_waits_for_id_and_stops_once(settings):
+    started = asyncio.Event()
+    release = asyncio.Event()
+    calls = []
+
+    async def handle(req):
+        calls.append(req.url.path)
+        if req.url.path == "/v1/capabilities":
+            return httpx.Response(200, json={"features": {
+                "run_approval_response": True, "run_events_sse": True,
+            }})
+        if req.url.path == "/v1/runs":
+            started.set()
+            await release.wait()
+            return httpx.Response(202, json={"run_id": "run_stop"})
+        return httpx.Response(200, json={"status": "stopping"})
+
+    hermes = HermesClient(settings, transport=httpx.MockTransport(handle))
+    try:
+        stream = hermes.stream_turn("hello", segment_external_id="seg", message_id=1, interactive_approvals=True)
+        task = asyncio.create_task(anext(stream))
+        await asyncio.wait_for(started.wait(), 2)
+        task.cancel()
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert calls == ["/v1/capabilities", "/v1/runs", "/v1/runs/run_stop/stop"]
+    finally:
+        await hermes.close()
+
+
+@pytest.mark.asyncio
+async def test_approval_replay_does_not_reset_timeout_and_bad_ack_is_not_success(settings):
+    events = [e async for e in iter_hermes_events(_aiter(_sse(None, {
+        "event": "approval.request", "run_id": "run_1", "request_id": "req",
+        "timestamp": 1800000000.5, "timeout_s": 60, "choices": ["once", "deny"],
+    })))]
+    assert events[0].approval["expires_at"].startswith("2027-01-15T08:01:00.500")
+
+    def handle(req):
+        return httpx.Response(200, text="invalid")
+
+    hermes = HermesClient(settings, transport=httpx.MockTransport(handle))
+    try:
+        with pytest.raises(HermesError, match="未确认"):
+            await hermes.submit_approval("run_1", decision="deny", request_id="req")
+    finally:
+        await hermes.close()

@@ -357,6 +357,8 @@ object NotificationHelper {
         level: String,
         title: String,
         body: String,
+        approvalTag: String?,
+        approvalDeadlineMs: Long?,
     ) {
         val channel = BackgroundPolicy.channelFor(type, level) ?: return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
@@ -443,13 +445,19 @@ object NotificationHelper {
             .setPriority(NotificationCompat.PRIORITY_HIGH)
         if (avatar != null) builder.setLargeIcon(avatar)
         launchIntent(context, notificationId, targetId, false)?.let { builder.setContentIntent(it) }
-        manager.notify(notificationId, builder.build())
+        if (approvalTag != null && approvalDeadlineMs != null) {
+            val remaining = approvalDeadlineMs - System.currentTimeMillis()
+            if (remaining <= 0) return
+            builder.setTimeoutAfter(remaining)
+        }
+        // Concurrent prompts share a turn target, but settle independently.
+        manager.notify(approvalTag, notificationId, builder.build())
         android.util.Log.d("TalariaBgService", "event=$eventId posted channel=$channel id=$notificationId")
     }
 
-    fun cancelApprovalNotification(context: Context, targetId: Long) {
-        if (targetId <= 0L) return
+    fun cancelApprovalNotification(context: Context, targetId: Long, approvalTag: String?) {
+        if (targetId <= 0L || approvalTag == null) return
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
-        manager.cancel(BackgroundPolicy.urgentNotificationId(targetId))
+        manager.cancel(approvalTag, BackgroundPolicy.urgentNotificationId(targetId))
     }
 }

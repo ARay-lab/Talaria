@@ -65,7 +65,7 @@ def _parse_block_defs(raw: str) -> tuple[str, dict[str, Any]] | None:
             try:
                 key, val = _StatementParser(stmt).parse()
                 defs[key] = val
-            except ValueError:
+            except (ValueError, RecursionError):
                 continue
         return defs
 
@@ -78,7 +78,10 @@ def _parse_block_defs(raw: str) -> tuple[str, dict[str, Any]] | None:
         if "root" in wrapped_defs:
             return wrapped, wrapped_defs
     if defs:
-        return cleaned, defs
+        # Dart resolves only an explicit root. Preserve a single named card.
+        name = next(iter(defs))
+        if isinstance(defs[name], _Call):
+            return f"root = {name}\n{cleaned}", {"root": _Ref(name), **defs}
     return None
 
 
@@ -128,10 +131,9 @@ def _merge_openui_blocks(blocks: list[tuple[str, dict[str, Any]]]) -> str:
 
 
 def _clean_markdown(text: str) -> str:
-    lines = [re.sub(r"[ \t]+$", "", line) for line in text.splitlines()]
-    joined = "\n".join(lines)
-    joined = re.sub(r"\n{3,}", "\n\n", joined)
-    return joined.strip()
+    # Trim separators only. Indentation, hard breaks and fenced examples
+    # inside a Markdown section are significant.
+    return text.strip("\r\n") if text.strip() else ""
 
 
 def extract_inline_openui(text: str) -> OpenUIExtractionResult:
@@ -152,7 +154,6 @@ def extract_inline_openui(text: str) -> OpenUIExtractionResult:
     in_openui = False
     fence_char = ""
     fence_len = 0
-    open_fence_line = ""
     stripped_empty_openui = False
 
     def flush_md() -> None:
@@ -160,10 +161,7 @@ def extract_inline_openui(text: str) -> OpenUIExtractionResult:
             return
         chunk = "".join(md_buf)
         md_buf.clear()
-        if raw_blocks and raw_blocks[-1][0] == "markdown":
-            raw_blocks[-1] = ("markdown", raw_blocks[-1][1] + chunk)
-        else:
-            raw_blocks.append(("markdown", chunk))
+        raw_blocks.append(("markdown", chunk))
 
     for raw_line in lines:
         line_no_nl = raw_line.rstrip("\r\n")
@@ -180,7 +178,6 @@ def extract_inline_openui(text: str) -> OpenUIExtractionResult:
                 fence_len = len(token)
                 if _is_openui_info(info, fence_char):
                     in_openui = True
-                    open_fence_line = raw_line
                     openui_buf.clear()
                 else:
                     in_openui = False
@@ -204,6 +201,7 @@ def extract_inline_openui(text: str) -> OpenUIExtractionResult:
                 fence_char = ""
                 fence_len = 0
                 if not body.strip():
+                    flush_md()
                     stripped_empty_openui = True
                     continue
                 parsed = _parse_block_defs(body)
@@ -211,9 +209,8 @@ def extract_inline_openui(text: str) -> OpenUIExtractionResult:
                     flush_md()
                     raw_blocks.append(("openui", parsed))
                 else:
-                    md_buf.append(open_fence_line)
-                    md_buf.append(body)
-                    md_buf.append(raw_line)
+                    stripped_empty_openui = True
+                    md_buf.append("[卡片内容不完整]\n")
                 continue
             openui_buf.append(raw_line)
         else:
@@ -232,8 +229,8 @@ def extract_inline_openui(text: str) -> OpenUIExtractionResult:
         elif not body.strip():
             stripped_empty_openui = True
         else:
-            md_buf.append(open_fence_line)
-            md_buf.append(body)
+            stripped_empty_openui = True
+            md_buf.append("[卡片内容不完整]")
 
     flush_md()
 
@@ -242,7 +239,9 @@ def extract_inline_openui(text: str) -> OpenUIExtractionResult:
     ]
     if not openui_entries:
         if stripped_empty_openui:
-            cleaned = _clean_markdown("".join(item for kind, item in raw_blocks if kind == "markdown"))
+            cleaned = "\n\n".join(
+                _clean_markdown(item) for kind, item in raw_blocks if kind == "markdown" and item.strip()
+            )
             return OpenUIExtractionResult(content_md=cleaned)
         return OpenUIExtractionResult(content_md=text)
 
@@ -266,7 +265,10 @@ def extract_inline_openui(text: str) -> OpenUIExtractionResult:
             content_blocks.append({"type": "openui", "dsl": dsl})
 
     merged_dsl = _merge_openui_blocks(openui_entries)
-    card_title = parse_openui_metadata(merged_dsl).card_title
+    try:
+        card_title = parse_openui_metadata(merged_dsl).card_title
+    except RecursionError:
+        card_title = None
     return OpenUIExtractionResult(
         content_md="\n\n".join(md_parts),
         openui_dsl=merged_dsl,

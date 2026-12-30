@@ -12,6 +12,8 @@ data class ParsedEvent(
     val notifyTitle: String,
     val notifyBody: String,
     val targetId: Long,
+    val approvalTag: String?,
+    val approvalDeadlineMs: Long?,
 )
 
 /**
@@ -47,7 +49,7 @@ object BackgroundPolicy {
      * ("重要提醒") whenever a non-silent notify level is attached.
      */
     fun channelFor(type: String, level: String): String? {
-        if (type.startsWith("feed.")) return null
+        if (type.startsWith("feed.") || type == "turn.approval_resolved") return null
         val lvl = level.trim().lowercase()
         if (lvl.isEmpty() || lvl == "silent") return null
         if (type == "turn.approval_required") return CHANNEL_URGENT
@@ -169,7 +171,16 @@ object BackgroundPolicy {
                 val msgId = payload?.optLong("message_id", 0L) ?: 0L
                 if (msgId > 0L) msgId else payload?.optLong("turn_id", 0L) ?: 0L
             }
+            val approval = payload?.optJSONObject("approval")
+            val requestId = approval?.optString("approval_id").orEmpty()
+                .ifBlank { approval?.optString("request_id").orEmpty() }
+            val deadline = approval?.optString("expires_at").orEmpty()
             ParsedEvent(
+                approvalTag = if (type.startsWith("turn.approval_")) "approval:$targetId:$requestId" else null,
+                approvalDeadlineMs = if (deadline.isBlank()) null else runCatching {
+                    java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSSXXX", java.util.Locale.US)
+                        .parse(deadline)?.time
+                }.getOrNull(),
                 targetId = targetId,
                 eventId = eventId,
                 type = type,

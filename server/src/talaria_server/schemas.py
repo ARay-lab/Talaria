@@ -202,9 +202,11 @@ class TurnApprovalCreate(BaseModel):
     approval_id: str | None = Field(default=None, min_length=1, max_length=256)
     request_id: str | None = Field(default=None, min_length=1, max_length=256)
 
-    def resolved_request_id(self) -> str | None:
-        raw = self.request_id or self.approval_id
-        return raw.strip() if isinstance(raw, str) and raw.strip() else None
+    def resolved_request_id(self) -> str:
+        ids = {value.strip() for value in (self.request_id, self.approval_id) if value is not None}
+        if len(ids) != 1 or "" in ids:
+            raise ValueError("请提供唯一且非空的审批请求编号")
+        return ids.pop()
 
 
 class CommandExec(BaseModel):

@@ -467,7 +467,8 @@ class BackgroundConnectionService : Service() {
                 ServicePrefs.setLastEventId(this, event.eventId)
             }
             if (event.type == "turn.approval_resolved" && event.targetId > 0L) {
-                NotificationHelper.cancelApprovalNotification(this, event.targetId)
+                NotificationHelper.cancelApprovalNotification(this, event.targetId, event.approvalTag)
+                return
             }
             val level = event.notifyLevel ?: return
             val mode = ServicePrefs.notificationMode(this)
@@ -489,6 +490,8 @@ class BackgroundConnectionService : Service() {
                     level,
                     event.notifyTitle,
                     event.notifyBody,
+                    event.approvalTag,
+                    event.approvalDeadlineMs,
                 )
             }
         } catch (e: Exception) {

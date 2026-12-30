@@ -277,7 +277,7 @@ class ChatController extends Notifier<ChatState> {
   final _ended = <int>{};
   final _cancelledQueued = <int>{};
   final _acceptedRequests = <String, int>{};
-  final _settledApprovals = <String>{};
+  final _settledApprovals = <(int, String)>{};
   Timer? _approvalExpiryTimer;
   Timer? _approvalCollapseTimer;
   Future<void>? _refresh;
@@ -393,6 +393,7 @@ class ChatController extends Notifier<ChatState> {
     if (api == null) return;
     final serverKey = api.config.baseUrl;
     final turnsBeforeLoad = state.turns.toSet();
+    final approvalBeforeLoad = state.pendingApproval;
     final queueRevision = _queueRevision;
     state = state.copyWith(loading: state.messages.isEmpty);
     try {
@@ -433,6 +434,14 @@ class ChatController extends Notifier<ChatState> {
       final staleTurns = state.turns
           .where((t) => turnsBeforeLoad.contains(t) && !pendingSet.contains(t))
           .toList();
+      if (staleTurns.contains(state.pendingApproval?.turnId)) {
+        _cancelApprovalTimers();
+        state = state.copyWith(
+          clearPendingApproval: true,
+          submittingApproval: false,
+          clearSubmittingApprovalDecision: true,
+        );
+      }
       for (final stale in staleTurns) {
         _ended.add(stale);
       }
@@ -475,8 +484,12 @@ class ChatController extends Notifier<ChatState> {
         supportsTurns: api.turns,
         clearError: true,
       );
+      final approvalUnchanged = identical(state.pendingApproval, approvalBeforeLoad);
       for (final turn in api.pending) {
-        accept(turn);
+        // A live approval event may have overtaken the HTTP snapshot.
+        accept(approvalUnchanged || state.pendingApproval == null
+            ? turn
+            : (Map<String, dynamic>.of(turn)..remove('pending_approval')));
       }
       if (previousActive != state.turns.firstOrNull) {
         _subscribe();
@@ -718,6 +731,7 @@ class ChatController extends Notifier<ChatState> {
           rawApproval.cast<String, dynamic>(),
           fallbackTurnId: turnId,
           resolvedEvent: type == 'turn.approval_resolved',
+          nextPending: data['pending_approval'],
         );
       }
       return;
@@ -756,8 +770,7 @@ class ChatController extends Notifier<ChatState> {
       final current = state.pendingApproval;
       if (current != null &&
           current.approvalId == approvalId &&
-          !current.isPending &&
-          !current.isExpired) {
+          !current.isPending) {
         state = state.copyWith(
           clearPendingApproval: true,
           submittingApproval: false,
@@ -773,7 +786,8 @@ class ChatController extends Notifier<ChatState> {
     if (!current.isPending) return;
     _approvalExpiryTimer?.cancel();
     _approvalExpiryTimer = null;
-    _settledApprovals.add(approvalId);
+    _settledApprovals.add((current.turnId, approvalId));
+    _scheduleApprovalCollapse(approvalId);
     state = state.copyWith(
       pendingApproval: current.copyWith(
         status: 'expired',
@@ -808,20 +822,34 @@ class ChatController extends Notifier<ChatState> {
     Map<String, dynamic> raw, {
     int? fallbackTurnId,
     required bool resolvedEvent,
+    dynamic nextPending,
   }) {
     final parsed = ToolApprovalRequest.fromJson(
       raw,
       fallbackTurnId: fallbackTurnId,
     );
-    if (parsed.approvalId.isEmpty) return;
+    if (parsed.approvalId.isEmpty || parsed.turnId <= 0 ||
+        (fallbackTurnId != null && parsed.turnId != fallbackTurnId)) {
+      return;
+    }
+    final key = (parsed.turnId, parsed.approvalId);
 
     if (resolvedEvent || !parsed.isPending) {
-      _settledApprovals.add(parsed.approvalId);
+      _settledApprovals.add(key);
       final current = state.pendingApproval;
-      final matchesCurrent = current != null &&
-          (current.approvalId == parsed.approvalId ||
-              (parsed.turnId > 0 && current.turnId == parsed.turnId && current.isPending));
-      if (!matchesCurrent) return;
+      if (current != null && (current.approvalId != parsed.approvalId ||
+          current.turnId != parsed.turnId)) {
+        return;
+      }
+      if (nextPending is Map) {
+        _applyApprovalPayload(
+          nextPending.cast<String, dynamic>(),
+          fallbackTurnId: parsed.turnId,
+          resolvedEvent: false,
+        );
+        if (state.pendingApproval?.approvalId != parsed.approvalId) return;
+      }
+      if (current == null) return;
 
       _approvalExpiryTimer?.cancel();
       _approvalExpiryTimer = null;
@@ -835,22 +863,29 @@ class ChatController extends Notifier<ChatState> {
         submittingApproval: false,
         clearSubmittingApprovalDecision: true,
       );
-      if (settled.isExpired) {
-        _approvalCollapseTimer?.cancel();
-        _approvalCollapseTimer = null;
-      } else if (!alreadyCollapsedPending) {
+      if (!alreadyCollapsedPending) {
         _scheduleApprovalCollapse(settled.approvalId);
       }
       return;
     }
 
-    if (_settledApprovals.contains(parsed.approvalId)) return;
-    if (parsed.turnId > 0 && _ended.contains(parsed.turnId)) return;
+    if (_settledApprovals.contains(key)) return;
+    if (_ended.contains(parsed.turnId)) return;
+    final current = state.pendingApproval;
+    if (current != null && current.turnId == parsed.turnId && current.isPending &&
+        !_settledApprovals.contains((current.turnId, current.approvalId))) {
+      // SSE and WebSocket can both deliver the prompt, including during POST.
+      if (current.approvalId == parsed.approvalId) return;
+      final incomingTime = DateTime.tryParse(parsed.createdAt);
+      final currentTime = DateTime.tryParse(current.createdAt);
+      if (incomingTime != null && currentTime != null && incomingTime.isBefore(currentTime)) return;
+    }
 
     _approvalCollapseTimer?.cancel();
     _approvalCollapseTimer = null;
     if (parsed.isPastExpiry()) {
-      _settledApprovals.add(parsed.approvalId);
+      _settledApprovals.add(key);
+      _scheduleApprovalCollapse(parsed.approvalId);
       state = state.copyWith(
         pendingApproval: parsed.copyWith(status: 'expired', reason: 'timeout'),
         submittingApproval: false,
@@ -866,17 +901,26 @@ class ChatController extends Notifier<ChatState> {
     _scheduleApprovalExpiry(parsed);
   }
 
-  Future<bool> submitApproval(String decision) async {
+  Future<bool> submitApproval(String decision, {required ToolApprovalRequest displayed}) async {
     final api = _api();
     final approval = state.pendingApproval;
-    if (api == null || approval == null) return false;
+    if (api == null || approval == null || approval.turnId != displayed.turnId ||
+        approval.approvalId != displayed.approvalId) {
+      return false;
+    }
     if (!approval.isPending || state.submittingApproval) return false;
     if (approval.isPastExpiry()) {
       _markApprovalExpiredLocally(approval.approvalId);
       return false;
     }
-    if (decision == 'allow_session' && !approval.canAllowSession) return false;
+    if (!approval.allowedDecisions.contains(decision) ||
+        (decision == 'allow_session' && !approval.canAllowSession)) {
+      return false;
+    }
     final gen = _generation;
+    bool stillSubmitting() => _current(gen) && state.submittingApproval &&
+        state.pendingApproval?.turnId == approval.turnId &&
+        state.pendingApproval?.approvalId == approval.approvalId;
     state = state.copyWith(
       submittingApproval: true,
       submittingApprovalDecision: decision,
@@ -890,28 +934,21 @@ class ChatController extends Notifier<ChatState> {
       );
       if (!_current(gen)) return false;
       final raw = data['approval'];
-      if (raw is Map) {
-        _applyApprovalPayload(
-          raw.cast<String, dynamic>(),
-          fallbackTurnId: approval.turnId,
-          resolvedEvent: true,
-        );
-      } else {
-        _applyApprovalPayload(
-          {
-            ...approval.toJson(),
-            'status': 'resolved',
-            'decision': decision,
-            'resolved_at': DateTime.now().toUtc().toIso8601String(),
-          },
-          fallbackTurnId: approval.turnId,
-          resolvedEvent: true,
-        );
+      if (raw is! Map || (raw['approval_id'] ?? raw['request_id']) != approval.approvalId ||
+          raw['status'] != 'resolved') {
+        throw const FormatException('未确认审批结果，请刷新核对');
       }
+      _applyApprovalPayload(
+        raw.cast<String, dynamic>(),
+        fallbackTurnId: approval.turnId,
+        resolvedEvent: true,
+        nextPending: data['pending_approval'],
+      );
       return true;
     } on TalariaApiException catch (e) {
-      if (!_current(gen)) return false;
+      if (!stillSubmitting()) return false;
       if (e.statusCode == 409) {
+        _markApprovalExpiredLocally(approval.approvalId, reason: 'conflict');
         state = state.copyWith(
           submittingApproval: false,
           clearSubmittingApprovalDecision: true,
@@ -920,11 +957,7 @@ class ChatController extends Notifier<ChatState> {
         try {
           final latest = await api.turn(approval.turnId);
           if (_current(gen)) accept(latest);
-        } catch (_) {
-          if (_current(gen)) {
-            _markApprovalExpiredLocally(approval.approvalId, reason: 'conflict');
-          }
-        }
+        } catch (_) {}
         return false;
       }
       state = state.copyWith(
@@ -934,7 +967,7 @@ class ChatController extends Notifier<ChatState> {
       );
       return false;
     } catch (e) {
-      if (_current(gen)) {
+      if (stillSubmitting()) {
         state = state.copyWith(
           submittingApproval: false,
           clearSubmittingApprovalDecision: true,
@@ -1107,42 +1140,35 @@ class ChatController extends Notifier<ChatState> {
   }
 
   void _reconcileTurnApproval(Map<String, dynamic> data, int turnId) {
+    if (!data.containsKey('pending_approval')) return;
     final rawPending = data['pending_approval'];
+    final approvals = data['approvals'];
+    if (approvals is List) {
+      // Mark settled IDs before replaying the surviving prompt. It may have
+      // been created earlier than the one displayed when the app went offline.
+      for (final entry in approvals.whereType<Map>()) {
+        if (entry['status'] != 'pending') {
+          _applyApprovalPayload(
+            entry.cast<String, dynamic>(),
+            fallbackTurnId: turnId,
+            resolvedEvent: true,
+          );
+        }
+      }
+    }
     if (rawPending is Map) {
       _applyApprovalPayload(
         rawPending.cast<String, dynamic>(),
         fallbackTurnId: turnId,
         resolvedEvent: false,
       );
-      return;
-    }
-    if (data.containsKey('pending_approval') && rawPending == null) {
-      final current = state.pendingApproval;
-      if (current != null && current.turnId == turnId && current.isPending) {
-        final rawList = data['approvals'];
-        if (rawList is List) {
-          for (final entry in rawList) {
-            if (entry is Map) {
-              final map = entry.cast<String, dynamic>();
-              final id = '${map['approval_id'] ?? map['request_id'] ?? ''}'.trim();
-              if (id == current.approvalId) {
-                _applyApprovalPayload(
-                  map,
-                  fallbackTurnId: turnId,
-                  resolvedEvent: true,
-                );
-                return;
-              }
-            }
-          }
-        }
-        _cancelApprovalTimers();
-        state = state.copyWith(
-          clearPendingApproval: true,
-          submittingApproval: false,
-          clearSubmittingApprovalDecision: true,
-        );
-      }
+    } else if (state.pendingApproval?.turnId == turnId && state.pendingApproval!.isPending) {
+      _cancelApprovalTimers();
+      state = state.copyWith(
+        clearPendingApproval: true,
+        submittingApproval: false,
+        clearSubmittingApprovalDecision: true,
+      );
     }
   }
 
@@ -1310,6 +1336,7 @@ class ChatController extends Notifier<ChatState> {
             rawRes.cast<String, dynamic>(),
             fallbackTurnId: turnId ?? (data['turn_id'] is int ? data['turn_id'] as int : null),
             resolvedEvent: true,
+            nextPending: data['pending_approval'],
           );
         }
         break;

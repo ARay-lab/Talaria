@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import time
 import uuid
+import weakref
 from collections import deque
 from contextlib import suppress
 from dataclasses import dataclass, field
@@ -23,7 +25,7 @@ from .openui import extract_inline_openui
 
 logger = logging.getLogger("talaria.turns")
 TERMINAL = {"completed": "chat.message", "failed": "chat.error", "cancelled": "chat.stopped"}
-DEFAULT_APPROVAL_TIMEOUT_SECONDS = 180
+DEFAULT_APPROVAL_TIMEOUT_SECONDS = 300
 VALID_APPROVAL_DECISIONS = frozenset({"allow_once", "allow_session", "deny"})
 
 
@@ -114,7 +116,7 @@ class Turn:
     attachments: list[dict[str, Any]] = field(default_factory=list)
     hermes_text: str | None = None
     pending_approval: dict[str, Any] | None = None
-    approval_timer: asyncio.Task | None = None
+    approval_timers: dict[str, asyncio.Task] = field(default_factory=dict)
 
     def push(self, kind, **data):
         self.seq += 1
@@ -162,7 +164,7 @@ class ChatService:
         self._dispatcher: asyncio.Task | None = None
         self._cancel_tasks: set[asyncio.Task] = set()
         self._bg_tasks: set[asyncio.Task] = set()
-        self._approval_locks: dict[int, asyncio.Lock] = {}
+        self._approval_locks: weakref.WeakValueDictionary[int, asyncio.Lock] = weakref.WeakValueDictionary()
         self.admission = asyncio.Lock()
         self.admission_count = 0
 
@@ -216,8 +218,10 @@ class ChatService:
     async def _record_approval_required(
         self, turn: Turn, raw: dict[str, Any]
     ) -> dict[str, Any] | None:
-        request_id = str(raw.get("request_id") or "").strip() or f"appr-{uuid.uuid4().hex[:12]}"
-        run_id = str(raw.get("run_id") or turn.response_id or "").strip() or f"turn-{turn.id}"
+        request_id = str(raw.get("request_id") or "").strip()
+        run_id = str(raw.get("run_id") or turn.response_id or "").strip()
+        if not request_id or not run_id:
+            raise ValueError("Hermes 审批缺少请求或运行编号")
         if run_id and not turn.response_id:
             turn.response_id = run_id
             async with self.repo.db.transaction() as conn:
@@ -227,7 +231,7 @@ class ChatService:
         raw_timeout = raw.get("timeout_seconds")
         timeout_seconds = (
             int(raw_timeout)
-            if isinstance(raw_timeout, int) and not isinstance(raw_timeout, bool) and raw_timeout > 0
+            if isinstance(raw_timeout, int) and not isinstance(raw_timeout, bool) and raw_timeout >= 0
             else DEFAULT_APPROVAL_TIMEOUT_SECONDS
         )
         now_dt = datetime.now(timezone.utc)
@@ -248,9 +252,7 @@ class ChatService:
             if existing is not None:
                 if existing["status"] != "pending":
                     return None
-                approval = _public_approval(existing)
-                turn.pending_approval = approval
-                return approval
+                return _public_approval(existing)
 
             raw_gen = raw.get("execution_generation")
             exec_gen = (
@@ -303,10 +305,8 @@ class ChatService:
                     notify=notify,
                 )
             turn.pending_approval = approval
-            if turn.approval_timer is not None and not turn.approval_timer.done():
-                turn.approval_timer.cancel()
             delay = max(0.05, (parsed_expires - datetime.now(timezone.utc)).total_seconds())
-            turn.approval_timer = self._spawn_bg(
+            turn.approval_timers[request_id] = self._spawn_bg(
                 self._watch_approval_expiry(turn.id, request_id, delay)
             )
             await self.services.bus.publish(event)
@@ -336,57 +336,60 @@ class ChatService:
         reason: str | None = None,
     ) -> dict[str, Any] | None:
         async with self._approval_lock(turn_id):
-            if request_id:
+            if not request_id:
+                # Legacy /approval without request_id consumes the FIFO head.
                 row = await self.repo.db.fetchone(
-                    "SELECT * FROM turn_approvals WHERE turn_id=? AND request_id=? AND status='pending'",
+                    "SELECT request_id FROM turn_approvals WHERE turn_id=? AND status='pending' "
+                    "ORDER BY id LIMIT 1", (turn_id,),
+                )
+                if not row:
+                    return None
+                request_id = row["request_id"]
+            if status == "resolved" and decision is None:
+                # Authority approval.settled also fires on timeout, with no choice.
+                row = await self.repo.db.fetchone(
+                    "SELECT expires_at FROM turn_approvals WHERE turn_id=? AND request_id=?",
                     (turn_id, request_id),
                 )
-            else:
-                row = await self.repo.db.fetchone(
-                    "SELECT * FROM turn_approvals WHERE turn_id=? AND status='pending' ORDER BY id DESC LIMIT 1",
-                    (turn_id,),
-                )
-            if row is None:
+                if row is not None and _approval_expired(row["expires_at"]):
+                    status, reason = "expired", "timeout"
+            return await self._settle_locked(
+                turn_id, request_id, status=status, decision=decision, reason=reason
+            )
+
+    async def _settle_locked(
+        self, turn_id: int, request_id: str, *, status: str,
+        decision: str | None = None, reason: str | None = None,
+    ) -> dict[str, Any] | None:
+        """Called under the turn's approval lock for HTTP, SSE and timeout races."""
+        async with self.repo.db.transaction() as conn:
+            cur = await conn.execute(
+                "UPDATE turn_approvals SET status=?, decision=?, reason=?, resolved_at=? "
+                "WHERE turn_id=? AND request_id=? AND status='pending'",
+                (status, decision, reason, utc_now(), turn_id, request_id),
+            )
+            if not cur.rowcount:
                 return None
-            resolved_at = utc_now()
-            target_req = str(row["request_id"])
-            async with self.repo.db.transaction() as conn:
-                cur = await conn.execute(
-                    "UPDATE turn_approvals SET status=?, decision=COALESCE(?, decision), "
-                    "reason=COALESCE(?, reason), resolved_at=? "
-                    "WHERE turn_id=? AND request_id=? AND status='pending'",
-                    (status, decision, reason, resolved_at, turn_id, target_req),
-                )
-                if cur.rowcount == 0:
-                    return None
-                updated_row = await (
-                    await conn.execute(
-                        "SELECT * FROM turn_approvals WHERE turn_id=? AND request_id=?",
-                        (turn_id, target_req),
-                    )
-                ).fetchone()
-                approval = _public_approval(updated_row)
-                event = await self.repo.append_event(
-                    "turn.approval_resolved",
-                    {
-                        "turn_id": turn_id,
-                        "message_id": turn_id,
-                        "approval": approval,
-                    },
-                )
-            turn = self._active.get(turn_id)
-            if isinstance(turn, Turn):
-                if (
-                    turn.pending_approval is not None
-                    and turn.pending_approval.get("request_id") == target_req
-                ):
-                    turn.pending_approval = None
-                    if turn.approval_timer is not None and not turn.approval_timer.done():
-                        turn.approval_timer.cancel()
-                        turn.approval_timer = None
-                turn.push("turn.approval_resolved", approval=approval)
-            await self.services.bus.publish(event)
-            return approval
+            row = await self.repo.db.fetchone(
+                "SELECT * FROM turn_approvals WHERE turn_id=? AND request_id=?",
+                (turn_id, request_id),
+            )
+            approval = _public_approval(row)
+            pending = await self._latest_pending_approval(turn_id)
+            event = await self.repo.append_event(
+                "turn.approval_resolved",
+                {"turn_id": turn_id, "message_id": turn_id, "approval": approval,
+                 "pending_approval": pending},
+            )
+        turn = self._active.get(turn_id)
+        if isinstance(turn, Turn):
+            timer = turn.approval_timers.pop(request_id, None)
+            if timer is not None and timer is not asyncio.current_task():
+                timer.cancel()
+            turn.pending_approval = pending
+            turn.push("turn.approval_resolved", approval=approval, pending_approval=pending)
+        await self.services.bus.publish(event)
+        return approval
 
     async def _settle_all_pending_approvals(
         self, turn_id: int, *, status: str, reason: str | None = None
@@ -410,149 +413,39 @@ class ChatService:
         tid = int(turn_id)
         if decision not in VALID_APPROVAL_DECISIONS:
             raise ValueError("decision 必须为 allow_once、allow_session 或 deny")
-        turn_row = await self.repo.db.fetchone(
-            "SELECT * FROM turns WHERE turn_id=?", (tid,)
-        )
-        if turn_row is None:
-            raise TurnNotFound(tid)
-
+        if not request_id:
+            raise ValueError("请提供审批请求编号")
         async with self._approval_lock(tid):
-            if turn_row["result_id"] is not None or turn_row["status"] in TERMINAL:
-                raise Conflict("回合已结束，无法审批")
-
-            if request_id:
-                row = await self.repo.db.fetchone(
-                    "SELECT * FROM turn_approvals WHERE turn_id=? AND request_id=?",
-                    (tid, request_id),
-                )
-            else:
-                row = await self.repo.db.fetchone(
-                    "SELECT * FROM turn_approvals WHERE turn_id=? ORDER BY id DESC LIMIT 1",
-                    (tid,),
-                )
-            if row is None:
-                raise Conflict("当前回合没有待审批请求")
-
-            target_req = str(row["request_id"])
-            if row["status"] == "pending" and _approval_expired(row["expires_at"]):
-                resolved_at = utc_now()
-                async with self.repo.db.transaction() as conn:
-                    await conn.execute(
-                        "UPDATE turn_approvals SET status='expired', reason='timeout', resolved_at=? "
-                        "WHERE turn_id=? AND request_id=? AND status='pending'",
-                        (resolved_at, tid, target_req),
-                    )
-                    updated_row = await (
-                        await conn.execute(
-                            "SELECT * FROM turn_approvals WHERE turn_id=? AND request_id=?",
-                            (tid, target_req),
-                        )
-                    ).fetchone()
-                    expired_approval = _public_approval(updated_row)
-                    event = await self.repo.append_event(
-                        "turn.approval_resolved",
-                        {
-                            "turn_id": tid,
-                            "message_id": tid,
-                            "approval": expired_approval,
-                        },
-                    )
-                turn = self._active.get(tid)
-                if isinstance(turn, Turn):
-                    turn.pending_approval = None
-                    if turn.approval_timer is not None and not turn.approval_timer.done():
-                        turn.approval_timer.cancel()
-                        turn.approval_timer = None
-                    turn.push("turn.approval_resolved", approval=expired_approval)
-                await self.services.bus.publish(event)
+            turn_row = await self.repo.db.fetchone("SELECT * FROM turns WHERE turn_id=?", (tid,))
+            if turn_row is None:
+                raise TurnNotFound(tid)
+            row = await self.repo.db.fetchone(
+                "SELECT * FROM turn_approvals WHERE turn_id=? AND request_id=?", (tid, request_id)
+            )
+            if row is None or row["status"] != "pending":
+                raise Conflict("审批请求已失效或已处理")
+            if _approval_expired(row["expires_at"]):
+                await self._settle_locked(tid, request_id, status="expired", reason="timeout")
                 raise Conflict("审批请求已超时失效")
-
-            if row["status"] == "expired":
-                raise Conflict("审批请求已超时失效")
-            if row["status"] != "pending":
-                raise Conflict("审批请求已处理，请勿重复提交")
-
             if decision == "allow_session" and not bool(row["allow_session"]):
                 raise ValueError("当前操作仅支持允许一次或拒绝")
-
-            if not hasattr(self.services.hermes, "submit_approval"):
-                raise Conflict("当前 Hermes 客户端未启用审批回传")
-
+            turn = self._active.get(tid)
+            if (not isinstance(turn, Turn) or turn.stop.is_set() or turn.committing
+                    or turn_row["status"] != "running" or turn_row["result_id"] is not None
+                    or turn.response_id != row["run_id"]):
+                raise Conflict("回合已结束，无法审批")
             try:
                 await self.services.hermes.submit_approval(
-                    str(row["run_id"]),
-                    decision=decision,
-                    request_id=target_req,
+                    str(row["run_id"]), decision=decision, request_id=request_id,
                     execution_generation=row["execution_generation"],
                 )
             except HermesApprovalConflict as exc:
-                resolved_at = utc_now()
-                async with self.repo.db.transaction() as conn:
-                    await conn.execute(
-                        "UPDATE turn_approvals SET status='expired', reason='upstream_not_pending', resolved_at=? "
-                        "WHERE turn_id=? AND request_id=? AND status='pending'",
-                        (resolved_at, tid, target_req),
-                    )
-                    updated_row = await (
-                        await conn.execute(
-                            "SELECT * FROM turn_approvals WHERE turn_id=? AND request_id=?",
-                            (tid, target_req),
-                        )
-                    ).fetchone()
-                    stale_approval = _public_approval(updated_row)
-                    event = await self.repo.append_event(
-                        "turn.approval_resolved",
-                        {
-                            "turn_id": tid,
-                            "message_id": tid,
-                            "approval": stale_approval,
-                        },
-                    )
-                turn = self._active.get(tid)
-                if isinstance(turn, Turn):
-                    turn.pending_approval = None
-                    if turn.approval_timer is not None and not turn.approval_timer.done():
-                        turn.approval_timer.cancel()
-                        turn.approval_timer = None
-                    turn.push("turn.approval_resolved", approval=stale_approval)
-                await self.services.bus.publish(event)
+                await self._settle_locked(
+                    tid, request_id, status="expired", reason="upstream_not_pending"
+                )
                 raise Conflict("审批已失效或已在其他端处理") from exc
-
-            resolved_at = utc_now()
-            async with self.repo.db.transaction() as conn:
-                await conn.execute(
-                    "UPDATE turn_approvals SET status='resolved', decision=?, resolved_at=? "
-                    "WHERE turn_id=? AND request_id=? AND status='pending'",
-                    (decision, resolved_at, tid, target_req),
-                )
-                updated_row = await (
-                    await conn.execute(
-                        "SELECT * FROM turn_approvals WHERE turn_id=? AND request_id=?",
-                        (tid, target_req),
-                    )
-                ).fetchone()
-                approval = _public_approval(updated_row)
-                event = await self.repo.append_event(
-                    "turn.approval_resolved",
-                    {
-                        "turn_id": tid,
-                        "message_id": tid,
-                        "approval": approval,
-                    },
-                )
-            turn = self._active.get(tid)
-            if isinstance(turn, Turn):
-                if (
-                    turn.pending_approval is not None
-                    and turn.pending_approval.get("request_id") == target_req
-                ):
-                    turn.pending_approval = None
-                    if turn.approval_timer is not None and not turn.approval_timer.done():
-                        turn.approval_timer.cancel()
-                        turn.approval_timer = None
-                turn.push("turn.approval_resolved", approval=approval)
-            await self.services.bus.publish(event)
-            return {"turn_id": tid, "approval": approval}
+            approval = await self._settle_locked(tid, request_id, status="resolved", decision=decision)
+            return {"turn_id": tid, "approval": approval, "pending_approval": turn.pending_approval}
 
     def _ensure_dispatcher(self) -> None:
         if self._dispatcher is None or self._dispatcher.done():
@@ -579,9 +472,8 @@ class ChatService:
                     row["queue_order"] if row["queue_order"] is not None else tid
                 ),
             }
-            pending_approval = await self._latest_pending_approval(tid)
-            if pending_approval is not None:
-                entry["pending_approval"] = pending_approval
+            if row["status"] == "running":
+                entry["pending_approval"] = await self._latest_pending_approval(tid)
             items.append(entry)
         return items
 
@@ -633,14 +525,20 @@ class ChatService:
 
     async def status(self, turn_id):
         await self._expire_stale_approvals(int(turn_id))
+        async with self.repo.db.transaction():
+            return await self._read_status(turn_id)
+
+    async def _read_status(self, turn_id):
         row = await self.repo.db.fetchone("SELECT * FROM turns WHERE turn_id=?", (turn_id,))
         if not row:
             return None
         result = dict(row)
+        result.pop("injected_context_json", None)
         result["message"] = await self.repo.get_message(turn_id)
-        pending_approval = await self._latest_pending_approval(int(turn_id))
-        result["pending_approval"] = pending_approval
         approvals = await self._list_turn_approvals(int(turn_id))
+        result["pending_approval"] = next(
+            (a for a in reversed(approvals) if a["status"] == "pending"), None
+        )
         if approvals:
             result["approvals"] = approvals
         if row["result_id"]:
@@ -831,7 +729,12 @@ class ChatService:
                 turn.response_id = event.response_id
                 async with self.repo.db.transaction() as conn:
                     await conn.execute(
-                        "UPDATE turns SET response_id=? WHERE turn_id=?", (turn.response_id, turn.id)
+                        "UPDATE turns SET response_id=?, injected_context_json=? WHERE turn_id=?",
+                        (turn.response_id, json.dumps({
+                            "goal_index": turn.goal_index_signature,
+                            "channel_hint": turn.channel_hint_signature,
+                            "proactive_ids": turn.proactive_ids,
+                        }), turn.id),
                     )
             if event.kind == "delta":
                 turn.text += event.text
@@ -903,7 +806,9 @@ class ChatService:
                 turn.push("tool.progress", tool=item.copy())
             elif event.kind == "completed":
                 return "completed", event.text or turn.text
-            elif event.kind in ("failed", "cancelled"):
+            elif event.kind == "cancelled":
+                return "cancelled", ""
+            elif event.kind == "failed":
                 turn.text = event.text or turn.text
                 return "failed", event.error or "Hermes 未完成回复"
         return await self._recover(turn, "上游连接结束，未收到完成事件")
@@ -914,17 +819,38 @@ class ChatService:
                 data = await self.services.hermes.get_response(turn.response_id)
                 if data.get("status") == "completed":
                     return "completed", response_text(data) or turn.text
+                if data.get("status") == "failed":
+                    return "failed", data.get("error") if isinstance(data.get("error"), str) else reason
+                if data.get("status") in {"cancelled", "interrupted"}:
+                    return "cancelled", ""
                 turn.text = response_text(data) or turn.text
             except (httpx.HTTPError, ValueError, TypeError, AttributeError):
                 logger.warning("turn=%s response lookup failed", turn.id)
+            if turn.response_id.startswith("run_") and hasattr(self.services.hermes, "stop_run"):
+                # Never abandon an interactive run after losing its only observer.
+                await self.services.hermes.stop_run(turn.response_id)
         return "failed", reason
 
     async def recover_pending(self):
+        stale = await self.repo.db.fetchall(
+            "SELECT DISTINCT a.turn_id FROM turn_approvals a JOIN turns t ON t.turn_id=a.turn_id "
+            "WHERE a.status='pending' AND t.result_id IS NOT NULL"
+        )
+        for row in stale:
+            await self._settle_all_pending_approvals(
+                row["turn_id"], status="cancelled", reason="turn_ended"
+            )
         rows = await self.repo.db.fetchall(
             "SELECT t.*,m.segment_id FROM turns t JOIN messages m ON m.id=t.turn_id WHERE result_id IS NULL"
         )
         for row in rows:
             turn = Turn(row["turn_id"], response_id=row["response_id"])
+            # Only commit consumption markers if the run really completed.
+            with suppress(ValueError, TypeError, AttributeError):
+                context = json.loads(row["injected_context_json"] or "{}")
+                turn.goal_index_signature = context.get("goal_index")
+                turn.channel_hint_signature = context.get("channel_hint")
+                turn.proactive_ids = context.get("proactive_ids") or []
             result = await self._recover(turn, "服务重启，未确认完成。请核对后重试")
             await self._finish(turn, row["segment_id"], *result)
 
@@ -1142,10 +1068,6 @@ class ChatService:
             state = "cancelled"
             value = ""
         turn.committing = True
-        if turn.approval_timer is not None and not turn.approval_timer.done():
-            turn.approval_timer.cancel()
-            turn.approval_timer = None
-        turn.pending_approval = None
         await self._settle_all_pending_approvals(
             turn.id,
             status="cancelled" if state in {"cancelled", "failed"} else "expired",
@@ -1176,6 +1098,8 @@ class ChatService:
                 text = extracted.content_md
                 fallback = "回复已完成"
             attachments = extracted.attachments
+            if not text.strip() and not openui_dsl and not attachments:
+                text = "助手未返回可显示的内容。"
             notify = {
                 "level": "normal",
                 "title": self.services.settings.assistant_name,
@@ -1183,10 +1107,12 @@ class ChatService:
             }
         elif state == "cancelled":
             source = "cancelled_queued" if queued_cancel else "stopped"
-            text = (turn.text + "\n\n已停止生成。").strip()
+            partial = extract_inline_openui(turn.text).content_md
+            text = (partial + "\n\n已停止生成。").strip()
         else:
             source = "system"
-            text = (turn.text + "\n\nHermes 调用失败：" + value).strip()
+            partial = extract_inline_openui(turn.text).content_md
+            text = (partial + "\n\nHermes 调用失败：" + value).strip()
         async with self.repo.db.transaction() as conn:
             await self.services.persist_media(attachments)
             message = await self.repo.add_message(
@@ -1200,7 +1126,7 @@ class ChatService:
                 source_type=source,
             )
             await conn.execute(
-                "UPDATE turns SET status=?, result_id=? WHERE turn_id=?", (state, message["id"], turn.id)
+                "UPDATE turns SET status=?, result_id=?, injected_context_json=NULL WHERE turn_id=?", (state, message["id"], turn.id)
             )
             if state == "completed" and turn.goal_index_signature:
                 await self.services.mark_goal_index_injected(segment_id, turn.goal_index_signature)
@@ -1238,7 +1164,12 @@ class ChatService:
             and turn.response_id.startswith("run_")
             and hasattr(self.services.hermes, "stop_run")
         ):
-            self._spawn_bg(self.services.hermes.stop_run(turn.response_id))
+            stopping = self._spawn_bg(self.services.hermes.stop_run(turn.response_id))
+            if turn.pending_approval is not None:
+                await self._settle_all_pending_approvals(
+                    turn.id, status="cancelled", reason="turn_cancelled"
+                )
+                await asyncio.shield(stopping)
         if turn.state == "queued":
             async with self._queue_lock:
                 self._queue = [item for item in self._queue if item is not turn]
@@ -1279,8 +1210,8 @@ class ChatService:
         for turn in list(self._active.values()):
             if not isinstance(turn, Turn):
                 continue
-            if turn.approval_timer is not None and not turn.approval_timer.done():
-                turn.approval_timer.cancel()
+            for timer in turn.approval_timers.values():
+                timer.cancel()
             if turn.upstream is not None and not turn.upstream.done():
                 turn.upstream.cancel()
                 upstreams.append(turn.upstream)

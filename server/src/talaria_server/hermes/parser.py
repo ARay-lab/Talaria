@@ -93,8 +93,9 @@ def _error_message(payload: dict[str, Any], fallback: str = "Hermes request fail
     return fallback
 
 
-class _ParserState:
+class HermesParserState:
     def __init__(self) -> None:
+        self.last_seq = -1
         self.tool_names: dict[str, str] = {}
         self.commentary_ids: set[str] = set()
         self.emitted_commentary: set[str] = set()
@@ -107,9 +108,9 @@ def _parse_timeout_seconds(value: Any) -> int | None:
         return None
     try:
         parsed = int(float(value))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
-    return parsed if parsed > 0 else None
+    return max(0, parsed)
 
 
 def _parse_expires_at(value: Any) -> str | None:
@@ -118,16 +119,19 @@ def _parse_expires_at(value: Any) -> str | None:
     if isinstance(value, (int, float)):
         if value <= 0:
             return None
-        return datetime.fromtimestamp(float(value), tz=timezone.utc).isoformat(
-            timespec="milliseconds"
-        )
+        try:
+            return datetime.fromtimestamp(float(value), tz=timezone.utc).isoformat(
+                timespec="milliseconds"
+            )
+        except (ValueError, OverflowError, OSError):
+            return None
     if isinstance(value, str) and value.strip():
         return value.strip()
     return None
 
 
 def _normalize_approval_request(
-    payload: dict[str, Any], state: _ParserState
+    payload: dict[str, Any], state: HermesParserState
 ) -> dict[str, Any]:
     request_id = str(payload.get("request_id") or payload.get("prompt_id") or "").strip()
     run_id = str(payload.get("run_id") or payload.get("response_id") or "").strip()
@@ -141,12 +145,12 @@ def _normalize_approval_request(
     if not tool_name:
         if pattern_key == "execute_code":
             tool_name = "execute_code"
+        elif approval_kind:
+            tool_name = approval_kind
         elif state.last_tool_name:
             tool_name = state.last_tool_name
         elif pattern_key:
             tool_name = pattern_key
-        elif approval_kind:
-            tool_name = approval_kind
         else:
             tool_name = "dangerous_tool"
     raw_command = (
@@ -188,6 +192,10 @@ def _normalize_approval_request(
     raw_expires = payload.get("expires_at")
     if raw_expires is None:
         raw_expires = payload.get("deadline_at")
+    # Replaying a non-authority prompt must not restart the approval clock.
+    stamp = payload.get("timestamp")
+    if raw_expires is None and timeout_seconds is not None and isinstance(stamp, (int, float)):
+        raw_expires = stamp + timeout_seconds
     expires_at = _parse_expires_at(raw_expires)
     return {
         "request_id": request_id,
@@ -229,7 +237,7 @@ def _normalize_approval_resolved(payload: dict[str, Any]) -> dict[str, Any]:
 
 
 def _dispatch_frame(
-    event_name: str | None, data_lines: list[str], state: _ParserState
+    event_name: str | None, data_lines: list[str], state: HermesParserState
 ) -> list[HermesEvent]:
     if not data_lines:
         return []
@@ -243,7 +251,12 @@ def _dispatch_frame(
     if not isinstance(payload, dict):
         return []
 
-    frame_type = str(payload.get("type") or payload.get("event") or event_name or "")
+    seq = payload.get("seq")
+    if "run_id" in payload and isinstance(seq, int) and not isinstance(seq, bool):
+        if seq <= state.last_seq:
+            return []
+        state.last_seq = seq
+    frame_type = str(payload.get("event") or payload.get("type") or event_name or "")
     run_id = payload.get("run_id") if isinstance(payload.get("run_id"), str) else None
     events: list[HermesEvent] = []
 
@@ -272,6 +285,9 @@ def _dispatch_frame(
         if isinstance(delta, str) and delta:
             return [HermesEvent(kind="delta", text=delta, response_id=run_id)]
         return []
+
+    if frame_type == "reasoning.available":
+        return [HermesEvent(kind="reasoning", text=str(payload.get("text") or ""))]
 
     if frame_type == "message.interim":
         text = str(payload.get("text") or "").strip()
@@ -326,6 +342,7 @@ def _dispatch_frame(
             HermesEvent(
                 kind="failed",
                 response_id=run_id,
+                text=response_text(payload),
                 error=_error_message(payload, "Hermes run failed"),
             )
         ]
@@ -516,10 +533,12 @@ def _dispatch_frame(
     return []
 
 
-async def iter_hermes_events(lines: AsyncIterable[str]) -> AsyncIterator[HermesEvent]:
+async def iter_hermes_events(
+    lines: AsyncIterable[str], *, state: HermesParserState | None = None
+) -> AsyncIterator[HermesEvent]:
     """Parse Hermes Responses/Chat SSE lines with keepalive and custom-event tolerance."""
 
-    state = _ParserState()
+    state = state or HermesParserState()
     event_name: str | None = None
     data_lines: list[str] = []
 

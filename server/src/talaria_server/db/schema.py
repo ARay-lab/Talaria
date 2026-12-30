@@ -32,7 +32,8 @@ CREATE TABLE IF NOT EXISTS turns (
     result_id INTEGER REFERENCES messages(id),
     interaction_id INTEGER REFERENCES interactions(id),
     card_id TEXT UNIQUE,
-    queue_order INTEGER
+    queue_order INTEGER,
+    injected_context_json TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_turns_status ON turns(status);
 CREATE TABLE IF NOT EXISTS turn_approvals (

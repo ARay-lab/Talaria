@@ -257,6 +257,7 @@ OpenUISplitResult splitOpenUIDocument(
         }
       }
     }
+    if (options.isEmpty) return;
     choiceGroups.add(
       OpenUIChoiceGroupSpec(
         id: id,
@@ -304,6 +305,7 @@ OpenUISplitResult splitOpenUIDocument(
         ),
       );
     }
+    if (fields.isEmpty) return;
     forms.add(
       OpenUIQuickFormSpec(
         fields: fields,
@@ -549,7 +551,8 @@ OpenUISplitResult splitOpenUIDocument(
 
 ResolvedMessageContent splitMessageOpenUI(Message message) {
   final blocks = message.contentBlocks;
-  if (blocks.isNotEmpty) {
+  if (blocks.any((b) => (b.isMarkdown && b.content.trim().isNotEmpty) ||
+      (b.isOpenUI && b.dsl.trim().isNotEmpty))) {
     final hasMarkdown = blocks.any((b) => b.isMarkdown && b.content.trim().isNotEmpty);
     final segments = <ResolvedMessageSegment>[];
     OpenUIInteractiveSpec? combinedInteractive;
@@ -557,8 +560,8 @@ ResolvedMessageContent splitMessageOpenUI(Message message) {
 
     for (final block in blocks) {
       if (block.isMarkdown) {
-        final text = block.content.trim();
-        if (text.isNotEmpty) {
+        final text = block.content;
+        if (text.trim().isNotEmpty) {
           segments.add(ResolvedMessageSegment.markdown(text));
         }
       } else if (block.isOpenUI && block.dsl.trim().isNotEmpty) {
@@ -584,8 +587,8 @@ ResolvedMessageContent splitMessageOpenUI(Message message) {
     );
   }
 
-  final text = message.contentMd.trim();
-  final hasMarkdown = text.isNotEmpty;
+  final text = message.contentMd;
+  final hasMarkdown = text.trim().isNotEmpty;
   final segments = <ResolvedMessageSegment>[
     if (hasMarkdown) ResolvedMessageSegment.markdown(text),
   ];
@@ -656,7 +659,8 @@ List<ResolvedMessageSegment> splitStreamingContent(String raw) {
       if (streaming) segments.add(const ResolvedMessageSegment.loadingCard());
       return;
     }
-    final doc = streaming ? parseOpenUIStreaming(dsl) : parseOpenUI(dsl);
+    final source = RegExp(r'^[A-Za-z_]\w*\(').hasMatch(dsl) ? 'root = $dsl' : dsl;
+    final doc = streaming ? parseOpenUIStreaming(source) : parseOpenUI(source);
     final split = splitOpenUIDocument(
       doc,
       hasSurroundingText: segments.any((s) => s.isMarkdown),
@@ -668,7 +672,8 @@ List<ResolvedMessageSegment> splitStreamingContent(String raw) {
     }
   }
 
-  for (final rawLine in lines) {
+  for (var index = 0; index < lines.length; index++) {
+    final rawLine = lines[index];
     final line = rawLine.endsWith('\r') ? rawLine.substring(0, rawLine.length - 1) : rawLine;
     if (!inFence) {
       final match = _openFenceRegExp.firstMatch(line);
@@ -682,6 +687,11 @@ List<ResolvedMessageSegment> splitStreamingContent(String raw) {
         inFence = true;
         fenceChar = token[0];
         fenceLen = token.length;
+        // Hold back a possible language tag while the final line is incomplete.
+        if (index == lines.length - 1 && 'openui-lang'.startsWith(info.trimLeft().toLowerCase())) {
+          flushMd();
+          return segments;
+        }
         if (_isOpenUIInfoString(info, fenceChar)) {
           flushMd();
           inOpenUI = true;

@@ -351,8 +351,9 @@ class _OpenUIRendererState extends State<OpenUIRenderer> {
     _fieldMetaOrder.clear();
     _fieldMetaByName.clear();
     final rootIsCard = root is OpenUICall && root.name == 'Card';
-    Widget view = _buildValue(context, root, 0, <String>{}, cardDepth: 0);
-    if (_isStandaloneCard && !rootIsCard) {
+    final wrapRoot = _isStandaloneCard && !rootIsCard;
+    Widget view = _buildValue(context, root, 0, <String>{}, cardDepth: wrapRoot ? 1 : 0);
+    if (wrapRoot) {
       view = _wrapStandaloneShell(context, p, view);
     }
     if (widget.displayOnly) {
@@ -692,17 +693,24 @@ class _OpenUIRendererState extends State<OpenUIRenderer> {
       case 'Row':
         final values =
             _list(call.positional.isNotEmpty ? call.positional.first : call.named['children'], visiting);
-        return SingleChildScrollView(
-          scrollDirection: Axis.horizontal,
-          child: Row(
-            children: [
-              for (var i = 0; i < values.length; i++) ...[
-                if (i > 0) const SizedBox(width: 8),
-                _buildValue(context, values[i], depth + 1, visiting, cardDepth: cardDepth),
+        return LayoutBuilder(builder: (context, constraints) {
+          final width = constraints.hasBoundedWidth
+              ? constraints.maxWidth : MediaQuery.sizeOf(context).width;
+          return SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: [
+                for (var i = 0; i < values.length; i++) ...[
+                  if (i > 0) const SizedBox(width: 8),
+                  ConstrainedBox(
+                    constraints: BoxConstraints(maxWidth: width),
+                    child: _buildValue(context, values[i], depth + 1, visiting, cardDepth: cardDepth),
+                  ),
+                ],
               ],
-            ],
-          ),
-        );
+            ),
+          );
+        });
 
       case 'Grid':
         final values =
