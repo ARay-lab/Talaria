@@ -26,7 +26,14 @@ from talaria_server.hermes import HermesError
 from .db.repository import public_attachment
 from .feed_autonomy import FeedAutonomyService, content_fingerprint
 from .interactions import build_interaction_receipt
-from .schemas import normalize_feed_media, normalize_topic
+from .media_extract import (
+    discover_feed_media,
+    extract_urls,
+    localize_feed_media,
+    notification_body,
+    process_media_text,
+)
+from .schemas import normalize_feed_media, normalize_topic, normalize_source_urls
 from .turns import ChatService, Conflict
 from .wakeup import WakeupService
 
@@ -66,6 +73,7 @@ class Services:
         self.chat = ChatService(self)
         self.wakeup = WakeupService(self)
         self.feed_autonomy = FeedAutonomyService(self)
+        self.http_transport: Any | None = None
         self.health_poll_interval = HERMES_HEALTH_POLL_SECONDS
         self._health_state: dict[str, Any] = {"status": "unknown", "reachable": False}
         self._health_initialized = False
@@ -337,6 +345,43 @@ class Services:
             raise NotFound(attachment_id)
         return meta
 
+    async def extract_inline_media(self, text: str):
+        """Resolve MEDIA: markers in assistant/proactive messages."""
+        return await process_media_text(self, text)
+
+    async def prepare_feed_media(
+        self,
+        *,
+        media: list[dict[str, Any]] | None = None,
+        content_md: str = "",
+        source_urls: list[str] | None = None,
+    ) -> list[dict[str, Any]]:
+        """Localize explicit media or auto-discover images for a Feed item.
+
+        Network IO here always happens outside any database transaction.
+        """
+        normalized_media = list(normalize_feed_media(media) or [])
+        if normalized_media:
+            try:
+                return await localize_feed_media(self, normalized_media)
+            except Exception:  # noqa: BLE001 - never fail feed creation
+                logger.exception("failed to localize feed media")
+                return normalized_media
+        urls: list[str] = []
+        for raw in normalize_source_urls(source_urls):
+            if raw not in urls:
+                urls.append(raw)
+        for url in extract_urls(content_md):
+            if url not in urls:
+                urls.append(url)
+        if not urls:
+            return []
+        try:
+            return await discover_feed_media(self, urls)
+        except Exception:  # noqa: BLE001 - force graceful degradation to media=[]
+            logger.exception("failed to auto-discover feed media")
+            return []
+
     async def upload_profile_avatar(
         self,
         filename: str,
@@ -415,9 +460,16 @@ class Services:
         # compatibility but never forwarded into the event notification envelope.
         del notify_level
         cleaned_topic = normalize_topic(topic)
+        cleaned_source_urls = normalize_source_urls(source_urls)
         resolved_media = await self.resolve_feed_media(
             media=media,
             attachment_ids=attachment_ids,
+        )
+        # Network image localization/discovery must stay outside DB transactions.
+        resolved_media = await self.prepare_feed_media(
+            media=resolved_media,
+            content_md=content_md,
+            source_urls=cleaned_source_urls,
         )
         fingerprint = dedup_hash or content_fingerprint(title, summary, content_md)
         async with self.repo.db.transaction():
@@ -432,7 +484,7 @@ class Services:
                 topic=cleaned_topic,
                 origin=origin,
                 dedup_hash=fingerprint,
-                source_urls=source_urls,
+                source_urls=cleaned_source_urls,
                 created_at=created_at,
             )
             event = await self.repo.append_event(
@@ -584,19 +636,22 @@ class Services:
         wakeup_id: str | None = None,
     ) -> tuple[dict[str, Any], Event]:
         segment = await self.repo.get_or_create_active_segment()
+        extracted = await self.extract_inline_media(text)
+        content = extracted.content_md
+        attachments = extracted.attachments
         if wakeup_id is not None:
             message = await self.wakeup.add_message(
-                wakeup_id, segment["id"], text, openui_dsl
+                wakeup_id, segment["id"], content, openui_dsl, attachments=attachments
             )
         else:
             message = await self.repo.add_message(
-                segment["id"], "assistant", text,
-                openui_dsl=openui_dsl, source_type="proactive",
+                segment["id"], "assistant", content,
+                openui_dsl=openui_dsl, attachments=attachments, source_type="proactive",
             )
         notify = {
             "level": notify_level,
             "title": self.settings.assistant_name,
-            "body": text[:160],
+            "body": notification_body(content, attachments, fallback=""),
         }
         event = await self.emit(
             "chat.proactive",
@@ -759,7 +814,7 @@ class Services:
         return profile
 
     # --------------------------------------------------------------------- goals
-    GOAL_STATUSES = ("active", "completed")
+    GOAL_STATUSES = ("active", "archived")
     GOAL_ENTRY_TYPES = ("note", "milestone", "adjustment", "review")
 
     @staticmethod
@@ -943,6 +998,39 @@ class Services:
             if goal.get("status", "active") == "active"
         )
 
+    async def _archived_goal_count(self, tree: dict[str, Any] | None = None) -> int:
+        if tree is None:
+            tree = await self._load_goal_tree()
+        return sum(
+            1
+            for goal in tree["top_level"]
+            if goal.get("status") == "archived"
+        )
+
+    async def _goal_counts(self, tree: dict[str, Any] | None = None) -> tuple[int, int]:
+        if tree is None:
+            tree = await self._load_goal_tree()
+        active_count = sum(
+            1 for goal in tree["top_level"] if goal.get("status", "active") == "active"
+        )
+        archived_count = sum(
+            1 for goal in tree["top_level"] if goal.get("status") == "archived"
+        )
+        return active_count, archived_count
+
+    @staticmethod
+    def _normalize_goal_status(status: Any) -> str:
+        if isinstance(status, str):
+            cleaned = status.strip().lower()
+            if cleaned == "completed":
+                return "archived"
+            return cleaned
+        return str(status)
+
+    async def goal_counts(self) -> dict[str, int]:
+        active_count, archived_count = await self._goal_counts()
+        return {"active_count": active_count, "archived_count": archived_count}
+
     async def _goal_detail_summary(
         self, goal_id: int, tree: dict[str, Any] | None = None
     ) -> dict[str, Any] | None:
@@ -959,9 +1047,10 @@ class Services:
 
     @staticmethod
     def _validate_goal_status(status: Any) -> str:
-        if status not in ("active", "completed"):
-            raise ValueError("status 必须为 active 或 completed")
-        return str(status)
+        normalized = Services._normalize_goal_status(status)
+        if normalized not in ("active", "archived"):
+            raise ValueError("status 必须为 active 或 archived")
+        return normalized
 
     @staticmethod
     def _validate_entry_type(entry_type: Any) -> str:
@@ -982,14 +1071,34 @@ class Services:
         return title.strip()
 
     async def list_goals(self, status: str = "active") -> dict[str, Any]:
-        if status not in ("active", "completed", "all"):
-            raise ValueError("status 必须为 active、completed 或 all")
+        normalized_status = self._normalize_goal_status(status)
+        if normalized_status not in ("active", "archived", "all"):
+            raise ValueError("status 必须为 active、archived 或 all")
         tree = await self._load_goal_tree()
+        children_map = tree["children"]
         items: list[dict[str, Any]] = []
         for goal in tree["top_level"]:
-            if status != "all" and goal.get("status", "active") != status:
+            if (
+                normalized_status != "all"
+                and goal.get("status", "active") != normalized_status
+            ):
                 continue
-            items.append(self._goal_summary(goal, tree, include_subgoals=True))
+            summary = self._goal_summary(goal, tree, include_subgoals=True)
+            scope_ids = self._goal_scope_ids(goal, children_map, include_subgoals=True)
+            child_titles = {
+                int(child["id"]): child["title"]
+                for child in children_map.get(int(goal["id"]), [])
+            }
+            rows = await self.repo.list_goal_logs(scope_ids, limit=2)
+            recent_logs = [
+                self._public_goal_log(row, subgoal_title=child_titles.get(int(row["goal_id"])))
+                for row in rows
+            ]
+            recent_logs.sort(key=self._log_sort_key, reverse=True)
+            recent_logs = recent_logs[:2]
+            summary["recent_logs"] = recent_logs
+            summary["latest_log"] = recent_logs[0] if recent_logs else summary.get("latest_log")
+            items.append(summary)
         items.sort(
             key=lambda item: (
                 parse_iso(item.get("last_activity_at")) or parse_iso("1970-01-01T00:00:00Z"),
@@ -997,8 +1106,13 @@ class Services:
             ),
             reverse=True,
         )
-        active_count = await self._active_goal_count(tree)
-        return {"items": items, "count": len(items), "active_count": active_count}
+        active_count, archived_count = await self._goal_counts(tree)
+        return {
+            "items": items,
+            "count": len(items),
+            "active_count": active_count,
+            "archived_count": archived_count,
+        }
 
     async def get_goal_detail(
         self,
@@ -1060,7 +1174,7 @@ class Services:
             tree = await self._load_goal_tree()
             summary = await self._goal_detail_summary(goal["id"], tree)
             assert summary is not None
-            active_count = await self._active_goal_count(tree)
+            active_count, archived_count = await self._goal_counts(tree)
             event = await self.repo.append_event(
                 "goal.created",
                 {
@@ -1068,6 +1182,7 @@ class Services:
                     "goal_id": goal["id"],
                     "parent_id": goal.get("parent_id"),
                     "active_count": active_count,
+                    "archived_count": archived_count,
                 },
             )
         await self.bus.publish(event)
@@ -1114,7 +1229,7 @@ class Services:
             tree = await self._load_goal_tree()
             summary = await self._goal_detail_summary(goal_id, tree)
             assert summary is not None
-            active_count = await self._active_goal_count(tree)
+            active_count, archived_count = await self._goal_counts(tree)
             event = None
             if cleaned:
                 event = await self.repo.append_event(
@@ -1125,6 +1240,7 @@ class Services:
                         "parent_id": updated.get("parent_id"),
                         "changes": cleaned,
                         "active_count": active_count,
+                        "archived_count": archived_count,
                     },
                 )
         if event is not None:
@@ -1140,7 +1256,7 @@ class Services:
             if not deleted_ids:
                 raise NotFound(f"goal {goal_id}")
             tree = await self._load_goal_tree()
-            active_count = await self._active_goal_count(tree)
+            active_count, archived_count = await self._goal_counts(tree)
             event = await self.repo.append_event(
                 "goal.deleted",
                 {
@@ -1148,6 +1264,7 @@ class Services:
                     "deleted_goal_ids": deleted_ids,
                     "parent_id": existing.get("parent_id"),
                     "active_count": active_count,
+                    "archived_count": archived_count,
                 },
             )
         await self.bus.publish(event)
@@ -1156,6 +1273,7 @@ class Services:
             "goal_id": int(goal_id),
             "deleted_goal_ids": deleted_ids,
             "active_count": active_count,
+            "archived_count": archived_count,
         }
 
     async def add_goal_log(
@@ -1183,7 +1301,7 @@ class Services:
             subgoal_title = goal["title"] if goal.get("parent_id") is not None else None
             public_log = self._public_goal_log(log, subgoal_title=subgoal_title)
             tree = await self._load_goal_tree()
-            active_count = await self._active_goal_count(tree)
+            active_count, archived_count = await self._goal_counts(tree)
             event = await self.repo.append_event(
                 "goal.log_created",
                 {
@@ -1191,6 +1309,7 @@ class Services:
                     "log_id": log["id"],
                     "log": public_log,
                     "active_count": active_count,
+                    "archived_count": archived_count,
                 },
             )
         await self.bus.publish(event)
@@ -1223,7 +1342,7 @@ class Services:
             subgoal_title = goal["title"] if goal.get("parent_id") is not None else None
             public_log = self._public_goal_log(updated, subgoal_title=subgoal_title)
             tree = await self._load_goal_tree()
-            active_count = await self._active_goal_count(tree)
+            active_count, archived_count = await self._goal_counts(tree)
             event = None
             if cleaned:
                 event = await self.repo.append_event(
@@ -1234,6 +1353,7 @@ class Services:
                         "log": public_log,
                         "changes": cleaned,
                         "active_count": active_count,
+                        "archived_count": archived_count,
                     },
                 )
         if event is not None:
@@ -1254,7 +1374,7 @@ class Services:
             subgoal_title = goal["title"] if goal.get("parent_id") is not None else None
             public_log = self._public_goal_log(existing, subgoal_title=subgoal_title)
             tree = await self._load_goal_tree()
-            active_count = await self._active_goal_count(tree)
+            active_count, archived_count = await self._goal_counts(tree)
             event = await self.repo.append_event(
                 "goal.log_deleted",
                 {
@@ -1262,6 +1382,7 @@ class Services:
                     "log_id": int(log_id),
                     "log": public_log,
                     "active_count": active_count,
+                    "archived_count": archived_count,
                 },
             )
         await self.bus.publish(event)
@@ -1270,6 +1391,7 @@ class Services:
             "goal_id": int(goal_id),
             "log_id": int(log_id),
             "active_count": active_count,
+            "archived_count": archived_count,
         }
 
     async def goal_overview(
@@ -1280,8 +1402,9 @@ class Services:
         recent_logs_per_goal: int = 3,
         proactive_only: bool = False,
     ) -> list[dict[str, Any]]:
-        if status not in ("active", "completed", "all"):
-            raise ValueError("status 必须为 active、completed 或 all")
+        normalized_status = self._normalize_goal_status(status)
+        if normalized_status not in ("active", "archived", "all"):
+            raise ValueError("status 必须为 active、archived 或 all")
         tree = await self._load_goal_tree()
         if proactive_only:
             # Filter before computing the latest log and last activity for each parent.
@@ -1294,7 +1417,10 @@ class Services:
         now = parse_iso(utc_now())
         results: list[dict[str, Any]] = []
         for goal in tree["top_level"]:
-            if status != "all" and goal.get("status", "active") != status:
+            if (
+                normalized_status != "all"
+                and goal.get("status", "active") != normalized_status
+            ):
                 continue
             summary = self._goal_summary(goal, tree, include_subgoals=include_subgoals)
             scope_ids = self._goal_scope_ids(

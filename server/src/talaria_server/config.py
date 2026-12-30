@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -37,6 +38,9 @@ class Settings:
     assistant_name: str = "Hermes"
     assistant_avatar_url: str | None = None
     max_attachment_bytes: int = 5 * 1024 * 1024
+    media_roots: list[Path] = field(default_factory=list)
+    media_fetch_enabled: bool = True
+    media_fetch_timeout_seconds: float = 6.0
     wakeup_scheduler_enabled: bool = True
     feed_autonomy_scheduler_enabled: bool = True
     feed_autonomy_timeout_seconds: float = 180.0
@@ -47,6 +51,12 @@ class Settings:
         commands_file = os.getenv("TALARIA_COMMANDS_FILE")
         bridge = os.getenv("HERMES_COMMAND_BRIDGE_URL")
         host_attachments = (os.getenv("TALARIA_HOST_ATTACHMENTS_DIR") or "").strip()
+        media_roots: list[Path] = []
+        raw_roots = os.getenv("TALARIA_MEDIA_ROOTS", "")
+        for piece in re.split(rf"[{re.escape(os.pathsep)},]", raw_roots):
+            cleaned = piece.strip()
+            if cleaned:
+                media_roots.append(Path(cleaned).expanduser())
         return cls(
             talaria_token=os.getenv("TALARIA_TOKEN", "talaria-dev-token"),
             host=os.getenv("TALARIA_HOST", "0.0.0.0"),
@@ -64,6 +74,11 @@ class Settings:
             assistant_name=os.getenv("TALARIA_ASSISTANT_NAME", "Hermes"),
             assistant_avatar_url=os.getenv("TALARIA_ASSISTANT_AVATAR_URL"),
             max_attachment_bytes=int(os.getenv("TALARIA_MAX_ATTACHMENT_BYTES", str(5 * 1024 * 1024))),
+            media_roots=media_roots,
+            media_fetch_enabled=_bool_env("TALARIA_MEDIA_FETCH_ENABLED", True),
+            media_fetch_timeout_seconds=float(
+                os.getenv("TALARIA_MEDIA_FETCH_TIMEOUT_SECONDS", "6")
+            ),
             wakeup_scheduler_enabled=_bool_env("TALARIA_WAKEUP_SCHEDULER_ENABLED", True),
             feed_autonomy_scheduler_enabled=_bool_env(
                 "TALARIA_FEED_AUTONOMY_SCHEDULER_ENABLED", True

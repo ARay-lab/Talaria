@@ -13,6 +13,7 @@ import httpx
 
 from .db import utc_now
 from .hermes.parser import response_text
+from .media_extract import notification_body
 
 logger = logging.getLogger("talaria.turns")
 TERMINAL = {"completed": "chat.message", "failed": "chat.error", "cancelled": "chat.stopped"}
@@ -418,13 +419,16 @@ class ChatService:
                     status="completed" if state == "completed" else "stopped", finished_at=utc_now()
                 )
         notify = None
+        attachments = None
         if state == "completed":
             source = "agent"
-            text = value
+            extracted = await self.services.extract_inline_media(value)
+            text = extracted.content_md
+            attachments = extracted.attachments
             notify = {
                 "level": "normal",
                 "title": self.services.settings.assistant_name,
-                "body": text[:160] or "回复已完成",
+                "body": notification_body(text, attachments, fallback="回复已完成"),
             }
         elif state == "cancelled":
             source = "cancelled_queued" if queued_cancel else "stopped"
@@ -434,7 +438,12 @@ class ChatService:
             text = (turn.text + "\n\nHermes 调用失败：" + value).strip()
         async with self.repo.db.transaction() as conn:
             message = await self.repo.add_message(
-                segment_id, "assistant", text, tool_trace=turn.tools, source_type=source
+                segment_id,
+                "assistant",
+                text,
+                tool_trace=turn.tools,
+                attachments=attachments,
+                source_type=source,
             )
             await conn.execute(
                 "UPDATE turns SET status=?, result_id=? WHERE turn_id=?", (state, message["id"], turn.id)

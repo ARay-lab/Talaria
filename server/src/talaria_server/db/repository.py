@@ -360,8 +360,16 @@ class Repository:
         data.pop("feedback_client_seqs_json", None)
         data["feedback_rev"] = int(data.get("feedback_rev") or 0)
         data["topic"] = normalize_topic(data.get("topic"))
-        data["media"] = _loads(data.pop("media_json", "[]"), [])
-        data["source_urls"] = _loads(data.pop("source_urls_json", "[]"), [])
+        media = _loads(data.pop("media_json", "[]"), [])
+        data["media"] = media if isinstance(media, list) else []
+        source_urls = _loads(data.pop("source_urls_json", "[]"), [])
+        if not isinstance(source_urls, list):
+            source_urls = []
+        data["source_urls"] = [
+            str(url).strip()
+            for url in source_urls
+            if isinstance(url, str) and url.strip()
+        ]
         data["origin"] = data.get("origin") or "external"
         data.setdefault("dedup_hash", None)
         data.setdefault("read_at", None)
@@ -825,7 +833,7 @@ class Repository:
             "SELECT gl.*, g.title AS _goal_title FROM goal_logs gl "
             f"JOIN goals g ON g.id = gl.goal_id "
             f"WHERE gl.goal_id IN ({placeholders}){before_sql} "
-            "ORDER BY gl.id DESC LIMIT ?",
+            "ORDER BY gl.created_at DESC, gl.id DESC LIMIT ?",
             tuple(params),
         )
         return [self._decode_goal_log(row) for row in rows]

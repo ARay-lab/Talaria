@@ -105,7 +105,7 @@ CREATE TABLE IF NOT EXISTS goals (
     category TEXT NOT NULL DEFAULT 'custom',
     title TEXT NOT NULL,
     description TEXT NOT NULL DEFAULT '',
-    status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','completed')),
+    status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','archived')),
     progress REAL,
     allow_proactive INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL,

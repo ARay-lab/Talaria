@@ -368,7 +368,13 @@ class WakeupService:
         )
 
     async def add_message(
-        self, wakeup_id: str, segment_id: int, text: str, openui_dsl: str | None
+        self,
+        wakeup_id: str,
+        segment_id: int,
+        text: str,
+        openui_dsl: str | None,
+        *,
+        attachments: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         async with self._send_lock, self.services.chat.admission, self.repo.db.transaction():
             if not wakeup_id or wakeup_id != self._active_id:
@@ -401,6 +407,7 @@ class WakeupService:
                 raise ValueError("唤醒已结束")
             message = await self.repo.add_message(
                 segment_id, "assistant", text, openui_dsl=openui_dsl,
+                attachments=attachments,
                 source_type="proactive", wakeup_quota=WakeupQuota(day, _iso(now), limit),
             )
             if self._request_id:

@@ -47,6 +47,7 @@ async def create_feed(payload: FeedCreate, request: Request):
             priority=payload.priority,
             topic=payload.topic,
             notify_level=payload.notify_level,
+            source_urls=payload.source_urls,
         )
     except FeedAttachmentNotFound as exc:
         raise HTTPException(status_code=422, detail=f"Unknown attachment: {exc}") from exc

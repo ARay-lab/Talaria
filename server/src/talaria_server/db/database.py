@@ -285,12 +285,15 @@ class Database:
     async def _migrate_goals(self, conn: aiosqlite.Connection) -> None:
         cols = await self._table_columns(conn, "goals")
         ddl = await self._table_sql(conn, "goals")
+        ddl_lower = ddl.lower()
         needs_rebuild = (
             "parent_id" not in cols
             or "check_in_rule" in cols
             or "milestones_json" in cols
             or (cols.get("progress") is not None and bool(cols["progress"]["notnull"]))
             or "CHECK" not in ddl.upper()
+            or "'completed'" in ddl_lower
+            or "'archived'" not in ddl_lower
         )
         if not needs_rebuild:
             if "allow_proactive" not in cols:
@@ -311,7 +314,7 @@ class Database:
                 category TEXT NOT NULL DEFAULT 'custom',
                 title TEXT NOT NULL,
                 description TEXT NOT NULL DEFAULT '',
-                status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','completed')),
+                status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','archived')),
                 progress REAL,
                 allow_proactive INTEGER NOT NULL DEFAULT 1,
                 created_at TEXT NOT NULL,
@@ -320,6 +323,15 @@ class Database:
             """
         )
         parent_expr = "parent_id" if "parent_id" in cols else "NULL"
+        if "status" in cols:
+            status_expr = (
+                "CASE "
+                "WHEN status IN ('active', 'archived') THEN status "
+                "WHEN status = 'completed' THEN 'archived' "
+                "ELSE 'active' END"
+            )
+        else:
+            status_expr = "'active'"
         category_expr = "COALESCE(category, 'custom')" if "category" in cols else "'custom'"
         desc_expr = "COALESCE(description, '')" if "description" in cols else "''"
         progress_expr = "progress" if "progress" in cols else "NULL"
@@ -337,7 +349,7 @@ class Database:
                 {category_expr},
                 title,
                 {desc_expr},
-                CASE WHEN status IN ('active', 'completed') THEN status ELSE 'active' END,
+                {status_expr},
                 {progress_expr},
                 {allow_expr},
                 created_at,

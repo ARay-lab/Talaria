@@ -579,17 +579,24 @@ class FeedAutonomyService:
             [
                 "",
                 "【Muse 短帖写作规范】",
-                "- 短帖读起来像一条克制、有信息密度的分享：标题清楚，summary 用 2-4 句自然语言直给重点，"
-                "content_md 可补充背景、要点和可点击参考。",
-                "- 正文使用行内 Markdown 蓝链，例如 [关键词](https://example.com/article)；只使用 http/https 链接。",
+                "- 每条动态都是一条可以直接读完的短帖：用 2-4 句精炼、自然的语言把重点说明白，"
+                "不要写冗长文章，也不要要求用户点进二级页才能读懂全文。",
+                "- summary 用 2-4 句自然语言直给核心信息；content_md 保持简短，可补充一句背景或可点击参考，"
+                "不要重复堆砌长篇正文。",
+                "- 每条外部资讯动态都必须在 sources 中提供真实、可点击的 http/https 原文链接，"
+                "供客户端点击卡片直接跳转原文；正文中的链接也使用行内 Markdown 蓝链，"
+                "例如 [关键词](https://example.com/article)，只使用 http/https 链接，禁止编造链接。",
                 "- topic 必须使用稳定英文主题标签（如 ai、tech、health、life、finance、homelab、reading、news、sport），"
                 "不要输出 muted_topics 中的主题。",
-                "- media 可选，图片链接必须是 http/https 或 /api/v1/attachments/...；sources 列出本次参考的来源 URL。",
+                "- 如果检索结果自带高质量配图 URL，请顺手填入 media（例如 "
+                '{"kind": "image", "url": "https://..."}）；没有合适配图时可留空，服务端会尝试从来源页自动抓取配图并转存本地附件。'
+                "图片链接必须是 http/https 或 /api/v1/attachments/...。",
                 "",
                 f"【输出要求】最多生成 {max_items} 条；宁缺毋滥，没有足够好的内容就返回 {{\"items\": []}}。",
                 "只返回如下 JSON，不要输出额外解释或 Markdown 代码块以外的文字：",
-                '{"items": [{"title": "...", "topic": "ai", "summary": "...", '
-                '"content_md": "...", "media": [], "sources": ["https://..."]}]}',
+                '{"items": [{"title": "...", "topic": "ai", "summary": "2-4 句短帖正文", '
+                '"content_md": "简短补充", "media": [{"kind": "image", "url": "https://..."}], '
+                '"sources": ["https://..."]}]}',
                 "",
                 "【严格限制】",
                 "禁止调用任何发送消息或写入工具（后台回合严禁调用 talaria_send_message、"
@@ -867,6 +874,37 @@ class FeedAutonomyService:
         events: list[Any] = []
         now = self._now()
         local = await self._local_now(now)
+        run_snapshot = await self.repo.get_autonomous_run(run_id)
+        if run_snapshot is None or run_snapshot.get("status") != "running":
+            return run_snapshot or {"run_id": run_id, "status": "unknown", "outcome": "unknown"}
+        parsed_candidates: dict[int, dict[str, Any]] = {}
+        for index, raw in enumerate(candidates):
+            candidate = self._parse_candidate(raw)
+            if candidate is not None:
+                parsed_candidates[index] = candidate
+        if parsed_candidates:
+            # Image localization/discovery performs network IO and must happen
+            # before opening the SQLite write transaction.
+            semaphore = asyncio.Semaphore(8)
+
+            async def _prepare_candidate(index: int, candidate: dict[str, Any]) -> None:
+                async with semaphore:
+                    try:
+                        candidate["media"] = await self.services.prepare_feed_media(
+                            media=candidate["media"],
+                            content_md=candidate["content_md"],
+                            source_urls=candidate["sources"],
+                        )
+                    except Exception:  # noqa: BLE001 - never block feed persistence
+                        logger.exception("failed to prepare candidate media")
+                        candidate["media"] = []
+
+            await asyncio.gather(
+                *(
+                    _prepare_candidate(index, candidate)
+                    for index, candidate in parsed_candidates.items()
+                )
+            )
         async with self.repo.db.transaction():
             run = await self.repo.get_autonomous_run(run_id)
             if run is None or run.get("status") != "running":
@@ -956,7 +994,7 @@ class FeedAutonomyService:
                 if published >= allowed:
                     filtered["over_limit"] += 1
                     continue
-                candidate = self._parse_candidate(raw)
+                candidate = parsed_candidates.get(index)
                 if candidate is None:
                     filtered["invalid"] += 1
                     continue
