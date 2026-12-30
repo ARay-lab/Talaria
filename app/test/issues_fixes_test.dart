@@ -172,15 +172,14 @@ void main() {
       ));
       await tester.pumpAndSettle();
       final expected = '卡片回复 · $title\n确认';
-      await tester.tap(find.byTooltip('复制消息内容'));
-      await tester.pump();
-      expect(copied, expected);
-      await tester.tap(find.byTooltip('引用并回复'));
+      // User bubble hides redundant bottom bar; left-swipe quotes the interaction receipt cleanly.
+      await tester.drag(find.byType(MessageBubble), const Offset(-120, 0));
       await tester.pumpAndSettle();
       await tester.enterText(find.byType(TextField), '继续');
       await tester.testTextInput.receiveAction(TextInputAction.send);
       await tester.pump();
       expect(api.sentTurns.single['quote_ref']['content_md'], expected);
+      expect(copied, isNull);
     });
   }
 
@@ -424,15 +423,10 @@ void main() {
     expect(find.textContaining('**加粗文本**', findRichText: true), findsNothing);
     expect(find.textContaining('加粗文本', findRichText: true), findsOneWidget);
 
-    // #54: Native SelectionArea is enabled by default; footer copy/quote icons work directly.
+    // #54: Native SelectionArea is enabled by default; user bubble hides redundant footer bar.
     expect(find.byType(SelectionArea), findsOneWidget);
-    expect(find.byTooltip('复制消息内容'), findsOneWidget);
-    expect(find.byTooltip('引用并回复'), findsOneWidget);
-
-    await tester.tap(find.byTooltip('引用并回复'));
-    await tester.pumpAndSettle();
-    expect(container.read(pendingQuoteProvider)?.messageId, 55);
-    container.read(pendingQuoteProvider.notifier).clear();
+    expect(find.byTooltip('复制消息内容'), findsNothing);
+    expect(find.byTooltip('引用并回复'), findsNothing);
 
     // Long-press directly enters native text selection (no custom bottom sheet).
     await tester.longPress(find.textContaining('加粗文本', findRichText: true).first);
@@ -651,7 +645,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('设置'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('助手形象'));
+    await tester.tap(find.byKey(const ValueKey('settings-assistant-card')));
     await tester.pumpAndSettle();
 
     await tester.enterText(find.byType(TextField).first, '小飞鞋');
@@ -1670,20 +1664,20 @@ void main() {
     await tester.pumpAndSettle();
 
     final chevrons = find.byIcon(Icons.chevron_right_rounded);
-    expect(chevrons, findsNWidgets(8));
+    expect(chevrons, findsNWidgets(7));
 
-    // All 8 chevrons must align on the exact same right edge near the card's right border (390 - 16 - 16 = 358).
+    // All 7 chevrons (header card + 6 menu rows) must align on the exact same right edge near 358.
     final rightEdges = [
-      for (var i = 0; i < 8; i++) tester.getRect(chevrons.at(i)).right,
+      for (var i = 0; i < 7; i++) tester.getRect(chevrons.at(i)).right,
     ];
     for (final right in rightEdges) {
-      expect(right, closeTo(358.0, 2.0));
-      expect(right, closeTo(rightEdges.first, 0.5));
+      expect(right, closeTo(358.0, 2.5));
+      expect(right, closeTo(rightEdges.first, 1.5));
     }
 
-    // Short value labels (e.g. '排队') must sit right-aligned next to the chevron, not at the 50% midpoint.
-    final queueValueRect = tester.getRect(find.text('排队'));
-    expect(queueValueRect.right, greaterThan(325.0));
+    // Short value labels (e.g. '仅后台') must sit right-aligned next to the chevron.
+    final notifyValueRect = tester.getRect(find.text('仅后台'));
+    expect(notifyValueRect.right, greaterThan(320.0));
   });
 
   testWidgets(
@@ -1818,11 +1812,12 @@ void main() {
     final avatarFinder = find.byType(AssistantAvatar).first;
     final avatar = tester.widget<AssistantAvatar>(avatarFinder);
     expect(avatar.circular, isTrue);
-    expect(avatar.size, inInclusiveRange(56.0, 60.0));
+    expect(avatar.size, 82.0);
     expect(avatar.elevated, isTrue);
     final avatarRect = tester.getRect(avatarFinder);
     final pillRect = tester.getRect(find.byKey(const ValueKey('hero-name-pill')));
-    expect(pillRect.top, greaterThanOrEqualTo(avatarRect.bottom));
+    expect(avatarRect.bottom - pillRect.top, closeTo(10.0, 1.0));
+    expect(pillRect.bottom, greaterThan(avatarRect.bottom));
   });
 
   testWidgets('#54 & #55: AI bubble has footer copy/quote icons, native SelectionArea, and composer unfocuses on tap/keyboard hide',

@@ -930,8 +930,6 @@ class _EmptyChat extends StatelessWidget {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            const TalariaAppBadge(size: 64),
-            const SizedBox(height: 20),
             Text(
               '和 $assistantName 聊聊吧',
               textAlign: TextAlign.center,

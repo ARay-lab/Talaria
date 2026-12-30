@@ -25,6 +25,7 @@ class FloatingCircleButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = context.talaria;
+    final dark = Theme.of(context).brightness == Brightness.dark;
     final hitSize = size < 48 ? 48.0 : size;
     final button = Semantics(
       button: true,
@@ -49,8 +50,13 @@ class FloatingCircleButton extends StatelessWidget {
                     decoration: BoxDecoration(
                       color: p.elevated,
                       shape: BoxShape.circle,
-                      border: Border.all(color: p.hairline),
-                      boxShadow: p.cardShadow,
+                      border: dark
+                          ? Border.all(
+                              color: Colors.white.withValues(alpha: 0.09),
+                              width: 0.75,
+                            )
+                          : null,
+                      boxShadow: p.pillShadow,
                     ),
                     child: Center(
                       child: IconTheme(
@@ -119,7 +125,7 @@ class MinimalMenuIcon extends StatelessWidget {
   }
 }
 
-/// Clean rounded segmented pill control (replaces clunky Android DropdownButtons).
+/// Clean rounded segmented pill control with compact track proportions.
 class SegmentedPill<T> extends StatelessWidget {
   const SegmentedPill({
     super.key,
@@ -137,23 +143,34 @@ class SegmentedPill<T> extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = context.talaria;
-    return Container(
-      padding: const EdgeInsets.all(3),
-      decoration: BoxDecoration(
-        color: p.surfaceSoft,
-        borderRadius: BorderRadius.circular(999),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          for (final (optValue, label) in options)
-            _SegmentItem(
-              label: label,
-              selected: optValue == value,
-              compact: compact,
-              onTap: () => onChanged(optValue),
+    final trackMinHeight = compact ? 34.0 : 36.0;
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 4),
+      child: ConstrainedBox(
+        constraints: BoxConstraints(minHeight: trackMinHeight),
+        child: Container(
+          padding: const EdgeInsets.all(3),
+          decoration: BoxDecoration(
+            color: p.surfaceSoft,
+            borderRadius: BorderRadius.circular(999),
+            border: Border.all(color: p.hairline, width: 0.75),
+          ),
+          child: IntrinsicHeight(
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                for (final (optValue, label) in options)
+                  _SegmentItem(
+                    label: label,
+                    selected: optValue == value,
+                    compact: compact,
+                    onTap: () => onChanged(optValue),
+                  ),
+              ],
             ),
-        ],
+          ),
+        ),
       ),
     );
   }
@@ -186,38 +203,40 @@ class _SegmentItem extends StatelessWidget {
         child: InkWell(
           borderRadius: radius,
           onTap: onTap,
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
-            child: Center(
-              child: AnimatedContainer(
-                duration: const Duration(milliseconds: 180),
-                curve: Curves.easeOutCubic,
-                padding: EdgeInsets.symmetric(
-                  horizontal: compact ? 11 : 13,
-                  vertical: compact ? 6 : 7,
-                ),
-                decoration: BoxDecoration(
-                  color: selected ? p.elevated : Colors.transparent,
-                  borderRadius: radius,
-                  boxShadow: selected
-                      ? [
-                          BoxShadow(
-                            color: p.shadowColor.withValues(alpha: 0.08),
-                            blurRadius: 8,
-                            offset: const Offset(0, 2),
-                          ),
-                        ]
-                      : null,
-                ),
-                child: Text(
-                  label,
-                  style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                        fontSize: compact ? 12 : 12.5,
-                        color: selected ? p.textPrimary : p.textMuted,
-                        fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 180),
+            curve: Curves.easeOutCubic,
+            constraints: BoxConstraints(
+              minWidth: compact ? 48 : 56,
+              minHeight: compact ? 28 : 30,
+            ),
+            padding: EdgeInsets.symmetric(
+              horizontal: compact ? 11 : 13,
+              vertical: compact ? 4.5 : 5.5,
+            ),
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: selected ? p.elevated : Colors.transparent,
+              borderRadius: radius,
+              boxShadow: selected
+                  ? [
+                      BoxShadow(
+                        color: p.shadowColor.withValues(alpha: 0.08),
+                        blurRadius: 6,
+                        offset: const Offset(0, 1.5),
                       ),
-                ),
-              ),
+                    ]
+                  : null,
+            ),
+            child: Text(
+              label,
+              maxLines: 1,
+              style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                    fontSize: compact ? 12 : 12.5,
+                    height: 1.15,
+                    color: selected ? p.textPrimary : p.textMuted,
+                    fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                  ),
             ),
           ),
         ),

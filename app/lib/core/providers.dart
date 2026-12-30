@@ -248,6 +248,7 @@ class ChatController extends Notifier<ChatState> {
   ChatState build() => const ChatState();
   int _generation = 0;
   int _watch = 0;
+  int _queueRevision = 0;
   final _ended = <int>{};
   final _cancelledQueued = <int>{};
   final _acceptedRequests = <String, int>{};
@@ -312,7 +313,7 @@ class ChatController extends Notifier<ChatState> {
             _cancelledQueued.addAll(cachedCancelled);
             final visible = _filterHiddenMessages(cached, _cancelledQueued);
             if (visible.isNotEmpty && state.messages.isEmpty) {
-              state = state.copyWith(messages: _sorted(visible));
+              state = state.copyWith(messages: _sorted(visible, activeTurnId: state.turns.firstOrNull));
             }
           }
         } catch (_) {}
@@ -333,6 +334,7 @@ class ChatController extends Notifier<ChatState> {
     if (api == null) return;
     final serverKey = api.config.baseUrl;
     final turnsBeforeLoad = state.turns.toSet();
+    final queueRevision = _queueRevision;
     state = state.copyWith(loading: state.messages.isEmpty);
     try {
       final messages = await api.getMessages();
@@ -356,10 +358,15 @@ class ChatController extends Notifier<ChatState> {
             m.id,
       };
 
-      final pendingIds = [
-        for (final t in api.pending)
-          if (t['turn_id'] is int && !_ended.contains(t['turn_id'])) t['turn_id'] as int,
-      ]..sort();
+      final pendingIds = <int>[];
+      final pendingSeen = <int>{};
+      for (final t in api.pending) {
+        final rawId = t['turn_id'];
+        final id = rawId is int ? rawId : (rawId is num ? rawId.toInt() : null);
+        if (id != null && !_ended.contains(id) && pendingSeen.add(id)) {
+          pendingIds.add(id);
+        }
+      }
       final pendingSet = pendingIds.toSet();
       final previousActive = state.turns.firstOrNull;
       // Only reconcile turns that were already tracked before this HTTP snapshot started.
@@ -370,9 +377,18 @@ class ChatController extends Notifier<ChatState> {
       for (final stale in staleTurns) {
         _ended.add(stale);
       }
-      final staleSet = staleTurns.toSet();
-      final reconciledTurns = state.turns.where((t) => !staleSet.contains(t)).toList();
-      final liveTurns = {...reconciledTurns, ...pendingIds}.toList()..sort();
+      final inFlightNewTurns = state.turns
+          .where((t) => !turnsBeforeLoad.contains(t) && !pendingSet.contains(t) && !_ended.contains(t))
+          .toList();
+      // Keep the snapshot's membership, but never undo a more recent reorder.
+      final liveIds = {...pendingIds, ...inFlightNewTurns};
+      final liveTurns = queueRevision == _queueRevision
+          ? liveIds.toList()
+          : <int>[
+              for (final id in state.turns)
+                if (liveIds.remove(id)) id,
+              ...liveIds,
+            ];
       final liveQueuedIds = liveTurns.length > 1 ? liveTurns.skip(1).toSet() : const <int>{};
 
       final visibleExisting = _filterHiddenMessages(state.messages, _cancelledQueued);
@@ -386,12 +402,15 @@ class ChatController extends Notifier<ChatState> {
         if (msg != null) nextQueued[qid] = msg;
       }
 
-      final visibleMessages = _sorted(merged.values.toList());
+      final visibleMessages = _sorted(
+        merged.values.toList(),
+        activeTurnId: liveTurns.firstOrNull,
+      );
       state = state.copyWith(
         messages: visibleMessages,
         queuedMessages: nextQueued,
-        turns: reconciledTurns,
-        streaming: reconciledTurns.isNotEmpty && state.streaming,
+        turns: liveTurns,
+        streaming: liveTurns.isNotEmpty && (state.streaming || previousActive != liveTurns.firstOrNull),
         loading: false,
         cards: {...state.cards, ...api.submitted},
         supportsTurns: api.turns,
@@ -400,7 +419,7 @@ class ChatController extends Notifier<ChatState> {
       for (final turn in api.pending) {
         accept(turn);
       }
-      if (previousActive != null && previousActive != state.turns.firstOrNull) {
+      if (previousActive != state.turns.firstOrNull) {
         _subscribe();
       }
       final cacheable = visibleFetched.where((m) => !liveQueuedIds.contains(m.id)).toList();
@@ -460,20 +479,117 @@ class ChatController extends Notifier<ChatState> {
     } catch (_) {}
   }
 
-  int _compareMessages(Message a, Message b) {
-    final aAnchor = a.replyToTurnId ?? a.id;
-    final bAnchor = b.replyToTurnId ?? b.id;
-    final anchorCmp = aAnchor.compareTo(bAnchor);
-    if (anchorCmp != 0) return anchorCmp;
+  bool _turnListEquals(List<int> a, List<int> b) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i] != b[i]) return false;
+    }
+    return true;
+  }
+
+  List<int>? _extractTurnIdList(dynamic raw) {
+    if (raw is! List) return null;
+    final ids = <int>[];
+    final seen = <int>{};
+    for (final entry in raw) {
+      int? id;
+      if (entry is int) {
+        id = entry;
+      } else if (entry is num) {
+        id = entry.toInt();
+      } else if (entry is Map && entry['turn_id'] is num) {
+        id = (entry['turn_id'] as num).toInt();
+      }
+      if (id != null && !_ended.contains(id) && seen.add(id)) {
+        ids.add(id);
+      }
+    }
+    return ids;
+  }
+
+  void _applyQueueOrderPayload(Map<String, dynamic> data) {
+    final rawIds = _extractTurnIdList(data['turn_ids']) ??
+        _extractTurnIdList(data['queued_turn_ids']) ??
+        _extractTurnIdList(data['queue']) ??
+        _extractTurnIdList(data['pending']);
+    if (rawIds == null) return;
+    _queueRevision++;
+    if (state.turns.isEmpty) {
+      // A reorder can arrive before the first message snapshot. The server
+      // reports the running turn separately from queued_turn_ids.
+      final running = data['active_turn_id'];
+      final turns = <int>{
+        if (running is int && !_ended.contains(running)) running,
+        ...rawIds,
+      };
+      if (turns.isEmpty) return;
+      state = state.copyWith(turns: turns.toList(), streaming: true);
+      _subscribe();
+      return;
+    }
+    final active = state.turns.first;
+    final remaining = <int>[];
+    final seen = <int>{active};
+    for (final id in rawIds) {
+      if (seen.add(id)) remaining.add(id);
+    }
+    for (final id in state.turns.skip(1)) {
+      if (seen.add(id)) remaining.add(id);
+    }
+    final nextTurns = [active, ...remaining];
+    if (_turnListEquals(nextTurns, state.turns)) return;
+    state = state.copyWith(turns: nextTurns);
+  }
+
+  int _compareMessages(
+    Message a,
+    Message b, {
+    required Map<int, int> replyOrderByTurnId,
+    int? activeTurnId,
+  }) {
+    final aTurn = a.replyToTurnId ?? a.id;
+    final bTurn = b.replyToTurnId ?? b.id;
+    final aPendingActive =
+        activeTurnId != null && aTurn == activeTurnId && !replyOrderByTurnId.containsKey(aTurn);
+    final bPendingActive =
+        activeTurnId != null && bTurn == activeTurnId && !replyOrderByTurnId.containsKey(bTurn);
+    if (aPendingActive != bPendingActive) return aPendingActive ? 1 : -1;
+
+    final aOrder = replyOrderByTurnId[aTurn] ?? aTurn;
+    final bOrder = replyOrderByTurnId[bTurn] ?? bTurn;
+    final orderCmp = aOrder.compareTo(bOrder);
+    if (orderCmp != 0) return orderCmp;
+
+    final turnCmp = aTurn.compareTo(bTurn);
+    if (turnCmp != 0) return turnCmp;
+
     final aRank = a.replyToTurnId == null ? 0 : 1;
     final bRank = b.replyToTurnId == null ? 0 : 1;
     final rankCmp = aRank.compareTo(bRank);
     if (rankCmp != 0) return rankCmp;
+
     return a.id.compareTo(b.id);
   }
 
-  List<Message> _sorted(List<Message> input) {
-    final copy = [...input]..sort(_compareMessages);
+  List<Message> _sorted(List<Message> input, {int? activeTurnId}) {
+    final replyOrderByTurnId = <int, int>{};
+    for (final m in input) {
+      final turnId = m.replyToTurnId;
+      if (turnId == null) continue;
+      final prev = replyOrderByTurnId[turnId];
+      if (prev == null || m.id > prev) {
+        replyOrderByTurnId[turnId] = m.id;
+      }
+    }
+    final copy = [...input]
+      ..sort(
+        (a, b) => _compareMessages(
+          a,
+          b,
+          replyOrderByTurnId: replyOrderByTurnId,
+          activeTurnId: activeTurnId,
+        ),
+      );
     return copy;
   }
 
@@ -488,10 +604,15 @@ class ChatController extends Notifier<ChatState> {
     return message;
   }
 
-  void addIncomingMessage(Message message) {
+  void addIncomingMessage(Message message, {int? activeTurnId}) {
     if (message.id <= 0) return;
     if (state.messages.any((m) => m.id == message.id)) return;
-    state = state.copyWith(messages: _sorted([...state.messages, message]));
+    state = state.copyWith(
+      messages: _sorted(
+        [...state.messages, message],
+        activeTurnId: activeTurnId ?? state.turns.firstOrNull,
+      ),
+    );
   }
 
   void _add(dynamic raw, {int? replyToTurnId}) {
@@ -509,8 +630,13 @@ class ChatController extends Notifier<ChatState> {
   }
 
   void applyRealtimeEvent(Map<String, dynamic> envelope) {
+    final type = '${envelope['type'] ?? ''}';
     final data = envelope['payload'];
     if (data is! Map<String, dynamic>) return;
+    if (type == 'chat.queue_reordered') {
+      _applyQueueOrderPayload(data);
+      return;
+    }
     final turnId = data['turn_id'] is int ? data['turn_id'] as int : null;
     if (turnId != null) {
       accept(data);
@@ -626,19 +752,29 @@ class ChatController extends Notifier<ChatState> {
     }
 
     final alreadyTracked = state.turns.contains(turnId);
-    final turns = alreadyTracked ? state.turns : ([...state.turns, turnId]..sort());
+    var turns = alreadyTracked ? state.turns : [...state.turns, turnId];
+    if (status == 'running' && turns.length > 1 && turns.first != turnId) {
+      // Server started this queued turn while previous turn's terminal event is still in flight;
+      // ensure it sits directly behind turns[0] so it promotes next without demoting turns[0].
+      turns = [turns.first, turnId, ...turns.skip(1).where((t) => t != turnId)];
+    }
     final isQueued = turns.isNotEmpty && turns.first != turnId;
 
     if (incomingMessage != null) {
       if (isQueued && incomingMessage.isUser && incomingMessage.id == turnId) {
         _storeQueuedMessage(turnId, incomingMessage);
       } else {
-        addIncomingMessage(incomingMessage);
+        addIncomingMessage(incomingMessage, activeTurnId: turns.firstOrNull);
       }
     }
-    if (incomingResult != null) addIncomingMessage(incomingResult);
+    if (incomingResult != null) {
+      addIncomingMessage(incomingResult, activeTurnId: turns.firstOrNull);
+    }
 
     if (alreadyTracked) {
+      if (!_turnListEquals(turns, state.turns)) {
+        state = state.copyWith(turns: turns);
+      }
       if (state.activity == '等待恢复' && turnId == state.turns.first) _subscribe();
       return;
     }
@@ -657,8 +793,15 @@ class ChatController extends Notifier<ChatState> {
     if (wasFirst && turns.isNotEmpty) {
       final promoted = nextQueued.remove(turns.first);
       if (promoted != null && promoted.id > 0 && !nextMessages.any((m) => m.id == promoted.id)) {
-        nextMessages = _sorted([...nextMessages, promoted]);
+        nextMessages = _sorted(
+          [...nextMessages, promoted],
+          activeTurnId: turns.firstOrNull,
+        );
+      } else {
+        nextMessages = _sorted(nextMessages, activeTurnId: turns.firstOrNull);
       }
+    } else if (wasFirst) {
+      nextMessages = _sorted(nextMessages, activeTurnId: null);
     }
     state = state.copyWith(
       turns: turns,
@@ -911,6 +1054,137 @@ class ChatController extends Notifier<ChatState> {
       }
     } catch (e) {
       if (_current(gen)) state = state.copyWith(error: '停止未确认：$e', activity: '');
+    }
+  }
+
+  Future<bool> reorderQueuedTurns(List<int> orderedQueuedIds) async {
+    final api = _api();
+    if (api == null || !api.queueControls || state.turns.length <= 2) return false;
+    final active = state.turns.first;
+    final currentQueued = state.turns.sublist(1);
+    final currentQueuedSet = currentQueued.toSet();
+    final nextQueued = <int>[];
+    final seen = <int>{};
+    for (final id in orderedQueuedIds) {
+      if (currentQueuedSet.contains(id) && seen.add(id)) {
+        nextQueued.add(id);
+      }
+    }
+    for (final id in currentQueued) {
+      if (seen.add(id)) nextQueued.add(id);
+    }
+    if (_turnListEquals(nextQueued, currentQueued)) return true;
+
+    final gen = _generation;
+    final previousTurns = List<int>.of(state.turns);
+    final revision = ++_queueRevision;
+    state = state.copyWith(turns: [active, ...nextQueued], clearError: true);
+    try {
+      final data = await api.reorderTurns(nextQueued);
+      if (!_current(gen)) return false;
+      if (revision == _queueRevision) _applyQueueOrderPayload(data);
+      return true;
+    } catch (e) {
+      if (_current(gen) && revision == _queueRevision) {
+        _queueRevision++;
+        if (state.turns.length > 1) {
+          final currentActive = state.turns.first;
+          final liveQueued = state.turns.sublist(1);
+          final liveQueuedSet = liveQueued.toSet();
+          final restored = <int>[
+            for (final id in previousTurns.skip(1))
+              if (liveQueuedSet.contains(id)) id,
+            for (final id in liveQueued)
+              if (!previousTurns.contains(id)) id,
+          ];
+          state = state.copyWith(
+            turns: [currentActive, ...restored],
+            error: '调整排队顺序失败：$e',
+          );
+        } else {
+          state = state.copyWith(error: '调整排队顺序失败：$e');
+        }
+      }
+      return false;
+    }
+  }
+
+  Future<bool> sendQueuedTurnNow(int turnId) async {
+    final api = _api();
+    if (api == null || !api.queueControls) return false;
+    if (!state.queuedTurnIds.contains(turnId)) return false;
+    final gen = _generation;
+    final previousActive = state.turns.first;
+    state = state.copyWith(clearError: true);
+    try {
+      final data = await api.sendQueuedTurnNow(turnId);
+      if (!_current(gen)) return false;
+
+      // Move target turn to the front of the queue so it promotes immediately when active finishes.
+      if (state.turns.length > 1 &&
+          state.turns.first != turnId &&
+          state.turns.contains(turnId)) {
+        final promotedQueue = [
+          state.turns.first,
+          turnId,
+          ...state.turns.skip(1).where((t) => t != turnId),
+        ];
+        if (!_turnListEquals(promotedQueue, state.turns)) {
+          _queueRevision++;
+          state = state.copyWith(turns: promotedQueue);
+        }
+      }
+
+      _applyQueueOrderPayload(data);
+
+      final responseTurnId = data['turn_id'] is int
+          ? data['turn_id'] as int
+          : (data['turn_id'] is num ? (data['turn_id'] as num).toInt() : null);
+      final responseStatus = data['status'] as String?;
+
+      if (responseTurnId == turnId && responseStatus == 'running') {
+        if (state.turns.firstOrNull == previousActive &&
+            previousActive != turnId &&
+            !_ended.contains(previousActive)) {
+          try {
+            final prev = await api.turn(previousActive);
+            if (!_current(gen)) return false;
+            accept(prev);
+          } catch (_) {}
+          if (_current(gen) &&
+              state.turns.firstOrNull == previousActive &&
+              !_ended.contains(previousActive)) {
+            _finish(previousActive);
+          }
+        }
+        if (_current(gen)) accept(data);
+        return true;
+      }
+
+      if (responseTurnId != null && responseStatus != null) {
+        accept(data);
+      }
+
+      if (_current(gen) &&
+          state.turns.firstOrNull == previousActive &&
+          previousActive != turnId &&
+          !_ended.contains(previousActive)) {
+        try {
+          final prev = await api.turn(previousActive);
+          if (_current(gen)) {
+            final prevStatus = prev['status'];
+            if (['failed', 'cancelled', 'completed'].contains(prevStatus)) {
+              accept(prev);
+            }
+          }
+        } catch (_) {
+          // Wait for realtime SSE/WS events to complete the turn transition.
+        }
+      }
+      return true;
+    } catch (e) {
+      if (_current(gen)) state = state.copyWith(error: '立即发送失败：$e');
+      return false;
     }
   }
 
@@ -1682,8 +1956,12 @@ class GoalsState {
     this.generation = 0,
     this.filter = 'active',
     this.items = const [],
+    this.archivedItems = const [],
     this.activeCount = 0,
+    this.archivedCount = 0,
     this.loading = false,
+    this.archivedLoading = false,
+    this.archivedError,
     this.error,
     this.details = const {},
   });
@@ -1691,8 +1969,12 @@ class GoalsState {
   final int generation;
   final String filter;
   final List<GoalItem> items;
+  final List<GoalItem> archivedItems;
   final int activeCount;
+  final int archivedCount;
   final bool loading;
+  final bool archivedLoading;
+  final String? archivedError;
   final String? error;
   final Map<int, GoalDetail> details;
 
@@ -1700,8 +1982,13 @@ class GoalsState {
     int? generation,
     String? filter,
     List<GoalItem>? items,
+    List<GoalItem>? archivedItems,
     int? activeCount,
+    int? archivedCount,
     bool? loading,
+    bool? archivedLoading,
+    String? archivedError,
+    bool clearArchivedError = false,
     String? error,
     bool clearError = false,
     Map<int, GoalDetail>? details,
@@ -1710,8 +1997,12 @@ class GoalsState {
       generation: generation ?? this.generation,
       filter: filter ?? this.filter,
       items: items ?? this.items,
+      archivedItems: archivedItems ?? this.archivedItems,
       activeCount: activeCount ?? this.activeCount,
+      archivedCount: archivedCount ?? this.archivedCount,
       loading: loading ?? this.loading,
+      archivedLoading: archivedLoading ?? this.archivedLoading,
+      archivedError: clearArchivedError ? null : (archivedError ?? this.archivedError),
       error: clearError ? null : (error ?? this.error),
       details: details ?? this.details,
     );
@@ -1738,6 +2029,7 @@ class GoalsController extends Notifier<GoalsState> {
   bool _initialized = false;
   int _generation = 0;
   int _refreshSeq = 0;
+  int _archiveSeq = 0;
   Future<void>? _activeRefresh;
   final Set<int> _loadingMore = {};
 
@@ -1788,10 +2080,13 @@ class GoalsController extends Notifier<GoalsState> {
           );
           if (_current(gen) &&
               state.items.isEmpty &&
-              (cached.items.isNotEmpty || cached.activeCount > 0)) {
+              (cached.items.isNotEmpty ||
+                  cached.activeCount > 0 ||
+                  cached.archivedCount > 0)) {
             state = state.copyWith(
               items: cached.items,
               activeCount: cached.activeCount,
+              archivedCount: cached.archivedCount,
             );
           }
         } catch (_) {}
@@ -1820,10 +2115,115 @@ class GoalsController extends Notifier<GoalsState> {
       activeCount: cached.activeCount > 0 || cached.items.isNotEmpty
           ? cached.activeCount
           : state.activeCount,
+      archivedCount: cached.archivedCount > 0 || cached.items.isNotEmpty
+          ? cached.archivedCount
+          : state.archivedCount,
       loading: cached.items.isEmpty,
       clearError: true,
     );
     await refresh();
+  }
+
+  Future<void> loadArchived() async {
+    final gen = _generation;
+    final seq = ++_archiveSeq;
+    bool current() => _current(gen) && seq == _archiveSeq;
+    final serverKey = _serverKey();
+    state = state.copyWith(archivedLoading: true, clearArchivedError: true);
+    if (state.archivedItems.isEmpty && ref.read(cacheEnabledProvider)) {
+      final db = _db();
+      if (db != null) {
+        try {
+          final cached = await db.readCachedGoals(
+            status: 'archived',
+            serverKey: serverKey,
+          );
+          if (current() && cached.items.isNotEmpty) {
+            state = state.copyWith(
+              archivedItems: cached.items,
+              archivedCount: cached.archivedCount > 0
+                  ? cached.archivedCount
+                  : cached.items.length,
+            );
+          }
+        } catch (_) {}
+      }
+    }
+    if (!current()) return;
+    try {
+      final api = _api();
+      if (api == null) throw StateError('尚未连接服务器');
+      final result = await api.getGoals(status: 'archived');
+      if (!current()) return;
+      state = state.copyWith(
+        archivedItems: result.items,
+        activeCount: result.activeCount > 0 || state.items.isEmpty
+            ? result.activeCount
+            : state.activeCount,
+        archivedCount: result.archivedCount > 0 || result.items.isEmpty
+            ? result.archivedCount
+            : result.items.length,
+        archivedLoading: false,
+        clearArchivedError: true,
+      );
+      await _cacheGoals(result, 'archived', serverKey, gen);
+    } catch (e) {
+      if (current()) {
+        state = state.copyWith(archivedLoading: false, archivedError: '$e');
+      }
+    }
+  }
+
+  // Apply the mutation to the persisted list even if this session has never
+  // opened the archive. A partial in-memory list must not replace other rows.
+  Future<void> _syncArchiveCache(
+    List<GoalItem> Function(List<GoalItem>) apply, {
+    (int, int)? deletedLog,
+  }) async {
+    final gen = _generation;
+    final serverKey = _serverKey();
+    final retry = state.archivedLoading;
+    final seq = ++_archiveSeq;
+    try {
+      if (!ref.read(cacheEnabledProvider)) return;
+      final db = _db();
+      if (db == null) return;
+      await db.transaction(() async {
+        final cached = await db.readCachedGoals(status: 'archived', serverKey: serverKey);
+        if (!_current(gen)) return;
+        final items = apply(cached.items);
+        if (deletedLog != null) {
+          final (goalId, logId) = deletedLog;
+          // The log may also appear on its parent's cached timeline, even
+          // when neither detail has been opened in this session.
+          final ids = {
+            goalId,
+            for (final goal in [...cached.items, ...state.items])
+              if (goal.subgoals.any((sub) => sub.id == goalId)) goal.id,
+          };
+          for (final id in ids) {
+            final detail = await db.readCachedGoalDetail(id, serverKey: serverKey);
+            if (detail == null) continue;
+            await db.cacheGoalDetail(
+              _removeDetailLog(detail, goalId, logId),
+              serverKey: serverKey,
+            );
+          }
+          if (!_current(gen)) return;
+        }
+        await db.cacheGoals(
+          GoalsList(items: items, activeCount: state.activeCount, archivedCount: items.length),
+          status: 'archived',
+          serverKey: serverKey,
+        );
+      });
+    } catch (_) {
+      // Cache failures must not undo a confirmed server mutation.
+    } finally {
+      if (retry && _current(gen) && seq == _archiveSeq && state.archivedLoading) {
+        unawaited(loadArchived());
+      }
+    }
   }
 
   Future<void> refresh({bool preserveError = false}) {
@@ -1851,6 +2251,7 @@ class GoalsController extends Notifier<GoalsState> {
       state = state.copyWith(
         items: result.items,
         activeCount: result.activeCount,
+        archivedCount: result.archivedCount,
         loading: false,
         clearError: !preserveError,
       );
@@ -1918,8 +2319,14 @@ class GoalsController extends Notifier<GoalsState> {
     final api = _api();
     if (api == null) return;
     try {
-      final detail = await api.getGoal(goalId);
+      final response = await api.getGoal(goalId);
       if (!_current(gen)) return;
+      // Detail responses carry logs instead of the list endpoint's recent_logs.
+      final detail = response.copyWith(
+        goal: response.goal.copyWith(
+          recentLogs: response.logs.take(2).toList(growable: false),
+        ),
+      );
       final details = Map<int, GoalDetail>.from(state.details)
         ..[goalId] = detail;
       var items = state.items;
@@ -1978,10 +2385,16 @@ class GoalsController extends Notifier<GoalsState> {
       final next = List<GoalItem>.of(items);
       final index = next.indexWhere((item) => item.id == goal.id);
       final matchesFilter = (filter == 'active' && goal.isActive) ||
-          (filter == 'completed' && goal.isCompleted);
+          ((filter == 'archived' || filter == 'completed') && goal.isArchived);
       if (index >= 0) {
         if (matchesFilter) {
-          next[index] = goal;
+          final existing = next[index];
+          next[index] = goal.recentLogs.isEmpty && existing.recentLogs.isNotEmpty
+              ? goal.copyWith(
+                  recentLogs: existing.recentLogs,
+                  latestLog: goal.latestLog ?? existing.latestLog,
+                )
+              : goal;
         } else {
           next.removeAt(index);
         }
@@ -2061,12 +2474,18 @@ class GoalsController extends Notifier<GoalsState> {
   ) async {
     final api = _api();
     if (api == null) throw StateError('尚未连接服务器');
+    final gen = _generation;
     final goal = await api.patchGoal(goalId, changes);
-    if (!ref.mounted) return goal;
+    if (!_current(gen)) return goal;
+    final nextItems = _applyGoalToList(state.items, goal, state.filter);
+    final nextArchived = _applyGoalToList(state.archivedItems, goal, 'archived');
     state = state.copyWith(
-      items: _applyGoalToList(state.items, goal, state.filter),
+      items: nextItems,
+      archivedItems: nextArchived,
       details: _applyGoalToDetails(state.details, goal),
     );
+    await _syncArchiveCache((items) => _applyGoalToList(items, goal, 'archived'));
+    if (!_current(gen)) return goal;
     if (state.details.containsKey(goalId)) {
       await loadDetail(goalId);
     } else if (goal.parentId != null &&
@@ -2074,18 +2493,31 @@ class GoalsController extends Notifier<GoalsState> {
       await loadDetail(goal.parentId!);
     }
     await refresh(preserveError: true);
+    if (state.archivedItems.isNotEmpty || goal.isArchived) {
+      unawaited(loadArchived());
+    }
     return goal;
   }
 
   Future<void> deleteGoal(int goalId) async {
     final api = _api();
     if (api == null) throw StateError('尚未连接服务器');
+    final gen = _generation;
     final result = await api.deleteGoal(goalId);
-    if (!ref.mounted) return;
-    state = _applyGoalDeletion(state, {...result, 'goal_id': goalId});
+    if (!_current(gen)) return;
+    final deletion = {...result, 'goal_id': goalId};
+    state = _applyGoalDeletion(state, deletion);
+    await _syncArchiveDeletion(deletion);
+    if (!_current(gen)) return;
     _schedulePersistCache();
     await refresh(preserveError: true);
   }
+
+  Future<void> _syncArchiveDeletion(Map<String, dynamic> deletion) =>
+      _syncArchiveCache((items) => _applyGoalDeletion(
+            GoalsState(archivedItems: items),
+            deletion,
+          ).archivedItems);
 
   GoalsState _applyGoalDeletion(GoalsState current, Map<String, dynamic> payload) {
     final rawIds = payload['deleted_goal_ids'];
@@ -2098,13 +2530,22 @@ class GoalsController extends Notifier<GoalsState> {
     GoalItem prune(GoalItem goal, List<GoalLog> remaining) {
       final removed = goal.subgoals.where((sub) => ids.contains(sub.id));
       final lostLatest = ids.contains(goal.latestLog?.goalId);
-      if (removed.isEmpty && !lostLatest) return goal;
+      final lostRecent = goal.recentLogs.any((log) => ids.contains(log.goalId));
+      if (removed.isEmpty && !lostLatest && !lostRecent) return goal;
       final count = removed.fold<int>(0, (sum, sub) => sum + sub.logCount);
+      final nextRecent = remaining.isNotEmpty
+          ? remaining.take(2).toList(growable: false)
+          : goal.recentLogs
+              .where((log) => !ids.contains(log.goalId))
+              .take(2)
+              .toList(growable: false);
       return goal.copyWith(
         subgoals: goal.subgoals.where((sub) => !ids.contains(sub.id)).toList(),
         logCount: count > goal.logCount ? 0 : goal.logCount - count,
-        latestLog: lostLatest ? remaining.firstOrNull : null,
-        clearLatestLog: lostLatest && remaining.isEmpty,
+        latestLog: lostLatest ? (nextRecent.firstOrNull ?? remaining.firstOrNull) : null,
+        clearLatestLog: lostLatest && nextRecent.isEmpty && remaining.isEmpty,
+        recentLogs: nextRecent,
+        clearRecentLogs: nextRecent.isEmpty,
       );
     }
 
@@ -2119,13 +2560,26 @@ class GoalsController extends Notifier<GoalsState> {
       );
     }
     final activeCount = payload['active_count'];
+    final archivedCount = payload['archived_count'];
+    final nextArchivedItems = [
+      for (final item in current.archivedItems)
+        if (!ids.contains(item.id)) prune(item, details[item.id]?.logs ?? const []),
+    ];
     return current.copyWith(
       items: [
         for (final item in current.items)
           if (!ids.contains(item.id)) prune(item, details[item.id]?.logs ?? const []),
       ],
+      archivedItems: nextArchivedItems,
       details: details,
       activeCount: activeCount is num ? activeCount.toInt() : null,
+      archivedCount: archivedCount is num
+          ? archivedCount.toInt()
+          : (current.archivedItems.length != nextArchivedItems.length
+              ? (current.archivedCount -
+                      (current.archivedItems.length - nextArchivedItems.length))
+                  .clamp(0, 999999)
+              : null),
     );
   }
 
@@ -2134,9 +2588,14 @@ class GoalsController extends Notifier<GoalsState> {
       detail.goal.subgoals.any((sub) => sub.id == goalId);
 
   GoalItem _appendLogToGoal(GoalItem goal, GoalLog log) {
+    final nextRecent = [
+      log,
+      ...goal.recentLogs.where((entry) => entry.id != log.id),
+    ].take(2).toList(growable: false);
     var next = goal.copyWith(
       logCount: goal.logCount + 1,
       latestLog: log,
+      recentLogs: nextRecent,
       lastActivityAt: log.createdAt,
     );
     if (goal.id != log.goalId) {
@@ -2145,6 +2604,9 @@ class GoalsController extends Notifier<GoalsState> {
         return sub.copyWith(
           logCount: sub.logCount + 1,
           latestLog: log,
+          recentLogs: [log, ...sub.recentLogs.where((e) => e.id != log.id)]
+              .take(2)
+              .toList(growable: false),
           lastActivityAt: log.createdAt,
         );
       }).toList(growable: false);
@@ -2221,37 +2683,72 @@ class GoalsController extends Notifier<GoalsState> {
     return current.copyWith(details: details, items: items);
   }
 
+  GoalItem _removeLog(
+    GoalItem goal,
+    int goalId,
+    int logId, {
+    List<GoalLog>? remaining,
+    bool removedFromDetail = false,
+  }) {
+    if (goal.id != goalId && !goal.subgoals.any((sub) => sub.id == goalId)) {
+      return goal;
+    }
+    final removed = removedFromDetail ||
+        goal.latestLog?.id == logId ||
+        goal.recentLogs.any((log) => log.id == logId);
+    final recent = (remaining ?? goal.recentLogs)
+        .where((log) => log.id != logId)
+        .take(2)
+        .toList(growable: false);
+    return goal.copyWith(
+      logCount: removed && goal.logCount > 0 ? goal.logCount - 1 : goal.logCount,
+      recentLogs: recent,
+      latestLog: recent.firstOrNull,
+      clearLatestLog: recent.isEmpty,
+      subgoals: [
+        for (final sub in goal.subgoals)
+          if (sub.id == goalId) _removeLog(sub, goalId, logId) else sub,
+      ],
+    );
+  }
+
+  Future<void> _syncArchiveLogDeletion(int goalId, int logId) =>
+      _syncArchiveCache(
+        (items) => [for (final item in items) _removeLog(item, goalId, logId)],
+        deletedLog: (goalId, logId),
+      );
+
+  GoalDetail _removeDetailLog(GoalDetail detail, int goalId, int logId) {
+    final logs = detail.logs.where((log) => log.id != logId).toList(growable: false);
+    return detail.copyWith(
+      goal: _removeLog(
+        detail.goal,
+        goalId,
+        logId,
+        remaining: logs,
+        removedFromDetail: logs.length != detail.logs.length,
+      ),
+      logs: logs,
+    );
+  }
+
   GoalsState _applyLogDeleted(GoalsState current, int goalId, int logId) {
     final details = Map<int, GoalDetail>.from(current.details);
     details.forEach((key, detail) {
       if (!_detailIncludesGoal(detail, goalId)) return;
-      final hadLog = detail.logs.any((entry) => entry.id == logId);
-      final logs = detail.logs
-          .where((entry) => entry.id != logId)
-          .toList(growable: false);
-      final latestRemoved = detail.goal.latestLog?.id == logId;
-      final goal = detail.goal.copyWith(
-        logCount: hadLog && detail.goal.logCount > 0
-            ? detail.goal.logCount - 1
-            : detail.goal.logCount,
-        clearLatestLog: latestRemoved && logs.isEmpty,
-        latestLog: latestRemoved
-            ? (logs.isNotEmpty ? logs.first : null)
-            : detail.goal.latestLog,
-      );
-      details[key] = detail.copyWith(goal: goal, logs: logs);
+      details[key] = _removeDetailLog(detail, goalId, logId);
     });
-    final items = current.items.map((item) {
-      final belongs = item.id == goalId ||
-          item.subgoals.any((sub) => sub.id == goalId);
-      if (!belongs) return item;
-      final latestRemoved = item.latestLog?.id == logId;
-      return item.copyWith(
-        logCount: item.logCount > 0 ? item.logCount - 1 : item.logCount,
-        clearLatestLog: latestRemoved,
-      );
-    }).toList();
-    return current.copyWith(details: details, items: items);
+    GoalItem prune(GoalItem item) => _removeLog(
+          item,
+          goalId,
+          logId,
+          remaining: details[item.id]?.logs,
+        );
+    return current.copyWith(
+      details: details,
+      items: current.items.map(prune).toList(),
+      archivedItems: current.archivedItems.map(prune).toList(),
+    );
   }
 
   void _schedulePersistCache() {
@@ -2259,7 +2756,11 @@ class GoalsController extends Notifier<GoalsState> {
     final gen = _generation;
     final serverKey = _serverKey();
     final filter = state.filter;
-    final result = GoalsList(items: state.items, activeCount: state.activeCount);
+    final result = GoalsList(
+      items: state.items,
+      activeCount: state.activeCount,
+      archivedCount: state.archivedCount,
+    );
     final details = List<GoalDetail>.of(state.details.values);
     unawaited(() async {
       if (!_current(gen) || state.filter != filter) return;
@@ -2317,9 +2818,12 @@ class GoalsController extends Notifier<GoalsState> {
   Future<void> deleteGoalLog(int goalId, int logId) async {
     final api = _api();
     if (api == null) throw StateError('尚未连接服务器');
+    final gen = _generation;
     await api.deleteGoalLog(goalId, logId);
-    if (!ref.mounted) return;
+    if (!_current(gen)) return;
     state = _applyLogDeleted(state, goalId, logId);
+    await _syncArchiveLogDeletion(goalId, logId);
+    if (!_current(gen)) return;
     _schedulePersistCache();
     await refresh(preserveError: true);
   }
@@ -2335,20 +2839,27 @@ class GoalsController extends Notifier<GoalsState> {
     if (activeCount is num) {
       next = next.copyWith(activeCount: activeCount.toInt());
     }
+    final archivedCount = payload['archived_count'];
+    if (archivedCount is num) {
+      next = next.copyWith(archivedCount: archivedCount.toInt());
+    }
     switch (type) {
       case 'goal.created':
       case 'goal.updated':
         final rawGoal = payload['goal'];
         if (rawGoal is Map) {
           final goal = GoalItem.fromJson(rawGoal.cast<String, dynamic>());
+          unawaited(_syncArchiveCache((items) => _applyGoalToList(items, goal, 'archived')));
           next = next.copyWith(
             items: _applyGoalToList(next.items, goal, next.filter),
+            archivedItems: _applyGoalToList(next.archivedItems, goal, 'archived'),
             details: _applyGoalToDetails(next.details, goal),
           );
         }
         break;
       case 'goal.deleted':
         next = _applyGoalDeletion(next, payload);
+        unawaited(_syncArchiveDeletion(payload));
         break;
       case 'goal.log_created':
         final rawLog = payload['log'];
@@ -2372,11 +2883,10 @@ class GoalsController extends Notifier<GoalsState> {
         final goalIdRaw = payload['goal_id'];
         final logIdRaw = payload['log_id'];
         if (goalIdRaw is num && logIdRaw is num) {
-          next = _applyLogDeleted(
-            next,
-            goalIdRaw.toInt(),
-            logIdRaw.toInt(),
-          );
+          final goalId = goalIdRaw.toInt();
+          final logId = logIdRaw.toInt();
+          next = _applyLogDeleted(next, goalId, logId);
+          unawaited(_syncArchiveLogDeletion(goalId, logId));
         }
         break;
       default:

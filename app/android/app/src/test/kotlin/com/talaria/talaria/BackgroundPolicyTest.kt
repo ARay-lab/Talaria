@@ -69,9 +69,9 @@ class BackgroundPolicyTest {
     @Test
     fun connectionKeepaliveChannelUsesDedicatedLowInterferenceIdAndDedupesUpdates() {
         assertTrue(BackgroundPolicy.CHANNEL_CONNECTION != BackgroundPolicy.LEGACY_CHANNEL_CONNECTION)
-        assertEquals(true, BackgroundPolicy.shouldUpdateConnectionNotification(null, "后台静默运行中"))
-        assertEquals(false, BackgroundPolicy.shouldUpdateConnectionNotification("后台静默运行中", "后台静默运行中"))
-        assertEquals(true, BackgroundPolicy.shouldUpdateConnectionNotification("后台静默运行中", "正在重新连接…"))
+        assertEquals(true, BackgroundPolicy.shouldUpdateConnectionNotification(null, "保持消息实时接收"))
+        assertEquals(false, BackgroundPolicy.shouldUpdateConnectionNotification("保持消息实时接收", "保持消息实时接收"))
+        assertEquals(true, BackgroundPolicy.shouldUpdateConnectionNotification("保持消息实时接收", "正在恢复连接…"))
     }
 
     @Test
@@ -80,8 +80,9 @@ class BackgroundPolicyTest {
         assertNull(BackgroundPolicy.channelFor("chat.message", ""))
         assertEquals(BackgroundPolicy.CHANNEL_URGENT, BackgroundPolicy.channelFor("chat.message", "urgent"))
         assertEquals(BackgroundPolicy.CHANNEL_PROACTIVE, BackgroundPolicy.channelFor("chat.message", "normal"))
-        assertEquals(BackgroundPolicy.CHANNEL_URGENT, BackgroundPolicy.channelFor("feed.created", "important"))
-        assertEquals(BackgroundPolicy.CHANNEL_FEED, BackgroundPolicy.channelFor("feed.created", "normal"))
+        assertNull(BackgroundPolicy.channelFor("feed.created", "important"))
+        assertNull(BackgroundPolicy.channelFor("feed.created", "normal"))
+        assertNull(BackgroundPolicy.channelFor("feed.created", "urgent"))
         assertEquals(BackgroundPolicy.CHANNEL_PROACTIVE, BackgroundPolicy.channelFor("chat.proactive", "important"))
     }
 
@@ -158,8 +159,9 @@ class BackgroundPolicyTest {
     @Test
     fun channelMappingCoversAllServerNotifyLevels() {
         assertNull(BackgroundPolicy.channelFor("feed.created", "silent"))
-        assertEquals(BackgroundPolicy.CHANNEL_FEED, BackgroundPolicy.channelFor("feed.created", "normal"))
-        assertEquals(BackgroundPolicy.CHANNEL_URGENT, BackgroundPolicy.channelFor("feed.created", "urgent"))
+        assertNull(BackgroundPolicy.channelFor("feed.created", "normal"))
+        assertNull(BackgroundPolicy.channelFor("feed.created", "important"))
+        assertNull(BackgroundPolicy.channelFor("feed.created", "urgent"))
         assertEquals(BackgroundPolicy.CHANNEL_URGENT, BackgroundPolicy.channelFor("chat.proactive", "urgent"))
         assertEquals(BackgroundPolicy.CHANNEL_PROACTIVE, BackgroundPolicy.channelFor("chat.proactive", "important"))
         assertEquals(BackgroundPolicy.CHANNEL_PROACTIVE, BackgroundPolicy.channelFor("chat.proactive", "normal"))
@@ -184,5 +186,34 @@ class BackgroundPolicyTest {
         val truncated = BackgroundPolicy.formatNotificationPreview(longText, maxChars = 20)
         assertEquals(20, truncated.length)
         assertEquals(true, truncated.endsWith("…"))
+    }
+
+    @Test
+    fun avatarUrlResolutionAndBearerScopingProtectCredentials() {
+        assertNull(BackgroundPolicy.resolveAvatarUrl("https://talaria.example", ""))
+        assertNull(BackgroundPolicy.resolveAvatarUrl("https://talaria.example", "file:///tmp/a.png"))
+        assertNull(BackgroundPolicy.resolveAvatarUrl("", "/api/v1/attachments/a1"))
+        assertEquals(
+            "https://talaria.example/api/v1/attachments/a1",
+            BackgroundPolicy.resolveAvatarUrl("https://talaria.example/", "/api/v1/attachments/a1"),
+        )
+        assertEquals(
+            "https://cdn.other.com/avatar.png",
+            BackgroundPolicy.resolveAvatarUrl("https://talaria.example", "https://cdn.other.com/avatar.png"),
+        )
+        assertEquals(
+            true,
+            BackgroundPolicy.shouldAttachBearerToken(
+                "https://talaria.example/",
+                "https://talaria.example/api/v1/attachments/a1",
+            ),
+        )
+        assertEquals(
+            false,
+            BackgroundPolicy.shouldAttachBearerToken(
+                "https://talaria.example",
+                "https://cdn.other.com/avatar.png",
+            ),
+        )
     }
 }

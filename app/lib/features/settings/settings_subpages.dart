@@ -22,10 +22,12 @@ class SettingsScaffold extends StatelessWidget {
     super.key,
     required this.title,
     required this.body,
+    this.bottomBar,
   });
 
   final String title;
   final Widget body;
+  final Widget? bottomBar;
 
   @override
   Widget build(BuildContext context) {
@@ -33,6 +35,7 @@ class SettingsScaffold extends StatelessWidget {
     final textTheme = Theme.of(context).textTheme;
     return Scaffold(
       backgroundColor: p.canvas,
+      bottomNavigationBar: bottomBar,
       body: Column(
         children: [
           SafeArea(
@@ -70,35 +73,40 @@ class SettingsScaffold extends StatelessWidget {
 
 class _SettingsSection extends StatelessWidget {
   const _SettingsSection({
-    required this.title,
+    this.title,
     required this.children,
   });
 
-  final String title;
+  final String? title;
   final List<Widget> children;
 
   @override
   Widget build(BuildContext context) {
     final p = context.talaria;
     final textTheme = Theme.of(context).textTheme;
+    final eyebrow = title?.trim() ?? '';
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(6, 0, 6, 8),
-          child: Text(
-            title,
-            style: textTheme.titleSmall?.copyWith(
-              color: p.textPrimary,
-              fontWeight: FontWeight.w700,
+        if (eyebrow.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(10, 0, 10, 7),
+            child: Text(
+              eyebrow,
+              style: textTheme.labelSmall?.copyWith(
+                fontSize: 12,
+                color: p.textSubtle,
+                fontWeight: FontWeight.w600,
+                letterSpacing: 0.4,
+              ),
             ),
           ),
-        ),
         Container(
           padding: const EdgeInsets.all(16),
           decoration: BoxDecoration(
             color: p.elevated,
-            borderRadius: BorderRadius.circular(24),
+            borderRadius: BorderRadius.circular(22),
+            border: Border.all(color: p.hairline),
             boxShadow: p.cardShadow,
           ),
           child: Column(
@@ -107,6 +115,109 @@ class _SettingsSection extends StatelessWidget {
           ),
         ),
       ],
+    );
+  }
+}
+
+class _CollapsibleSettingsCard extends StatelessWidget {
+  const _CollapsibleSettingsCard({
+    this.toggleKey,
+    required this.icon,
+    required this.title,
+    this.subtitle,
+    required this.expanded,
+    required this.onToggle,
+    required this.children,
+  });
+
+  final Key? toggleKey;
+  final IconData icon;
+  final String title;
+  final String? subtitle;
+  final bool expanded;
+  final VoidCallback onToggle;
+  final List<Widget> children;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.talaria;
+    final textTheme = Theme.of(context).textTheme;
+    return Container(
+      decoration: BoxDecoration(
+        color: p.elevated,
+        borderRadius: BorderRadius.circular(22),
+        border: Border.all(color: p.hairline),
+        boxShadow: p.cardShadow,
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Material(
+            color: Colors.transparent,
+            child: InkWell(
+              key: toggleKey,
+              onTap: onToggle,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+                child: Row(
+                  children: [
+                    Container(
+                      width: 30,
+                      height: 30,
+                      decoration: BoxDecoration(
+                        color: p.surfaceSoft,
+                        borderRadius: BorderRadius.circular(9),
+                      ),
+                      alignment: Alignment.center,
+                      child: Icon(icon, size: 17, color: p.textMuted),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            title,
+                            style: textTheme.bodyMedium?.copyWith(
+                              fontSize: 14.5,
+                              color: p.textPrimary,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          if (subtitle != null && subtitle!.isNotEmpty) ...[
+                            const SizedBox(height: 1),
+                            Text(
+                              subtitle!,
+                              style: textTheme.labelSmall?.copyWith(color: p.textSubtle),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                    Icon(
+                      expanded ? Icons.expand_less_rounded : Icons.expand_more_rounded,
+                      color: p.textSubtle,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          if (expanded)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Divider(height: 1, color: p.hairline),
+                  const SizedBox(height: 14),
+                  ...children,
+                ],
+              ),
+            ),
+        ],
+      ),
     );
   }
 }
@@ -299,7 +410,7 @@ class _ConnectionSettingsPageState extends ConsumerState<ConnectionSettingsPage>
         padding: EdgeInsets.fromLTRB(16, 4, 16, 36 + bottomInset),
         children: [
           _SettingsSection(
-            title: '服务器配置',
+            title: '服务器地址与鉴权',
             children: [
               TextField(
                 controller: _urlController,
@@ -310,7 +421,7 @@ class _ConnectionSettingsPageState extends ConsumerState<ConnectionSettingsPage>
                   hintText: 'http://192.168.1.10:8765',
                 ),
               ),
-              const SizedBox(height: 10),
+              const SizedBox(height: 12),
               TextField(
                 controller: _tokenController,
                 obscureText: _obscureToken,
@@ -329,7 +440,7 @@ class _ConnectionSettingsPageState extends ConsumerState<ConnectionSettingsPage>
                 ),
               ),
               if (_connectionMessage != null) ...[
-                const SizedBox(height: 10),
+                const SizedBox(height: 12),
                 Container(
                   padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
                   decoration: BoxDecoration(
@@ -364,7 +475,7 @@ class _ConnectionSettingsPageState extends ConsumerState<ConnectionSettingsPage>
                   ),
                 ),
               ],
-              const SizedBox(height: 14),
+              const SizedBox(height: 16),
               Row(
                 children: [
                   Expanded(
@@ -408,7 +519,7 @@ class _ConnectionSettingsPageState extends ConsumerState<ConnectionSettingsPage>
   }
 }
 
-/// Subpage 2: Assistant identity (name + local/URL avatar).
+/// Subpage 2: Assistant identity (clickable circular avatar + name + collapsed URL advanced option).
 class AssistantIdentitySettingsPage extends ConsumerStatefulWidget {
   const AssistantIdentitySettingsPage({super.key});
 
@@ -427,13 +538,12 @@ class _AssistantIdentitySettingsPageState extends ConsumerState<AssistantIdentit
   bool _loadingProfile = true;
   bool _migrateName = false;
   bool _migrateAvatar = false;
+  bool _advancedExpanded = false;
 
   @override
   void initState() {
     super.initState();
     final config = ref.read(configProvider);
-    // Legacy local overrides are used only as a read-only migration fallback
-    // until the server profile finishes loading below.
     _nameController.text = config.assistantNameOverride.trim();
     _avatarController.text = config.assistantAvatarOverride.trim();
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -483,6 +593,55 @@ class _AssistantIdentitySettingsPageState extends ConsumerState<AssistantIdentit
 
   void _showMessage(String message) {
     ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  Future<void> _onTapAvatarPreview() async {
+    if (_picking || _saving) return;
+    final hasCustomAvatar = _avatarController.text.trim().isNotEmpty;
+    if (!hasCustomAvatar) {
+      await _pickLocalAvatar();
+      return;
+    }
+    final action = await showModalBottomSheet<String>(
+      context: context,
+      useSafeArea: true,
+      builder: (ctx) {
+        final p = ctx.talaria;
+        return SafeArea(
+          top: false,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                ListTile(
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                  leading: Icon(Icons.photo_library_outlined, color: p.textPrimary),
+                  title: const Text('从相册选择图片'),
+                  onTap: () => Navigator.of(ctx).pop('pick'),
+                ),
+                ListTile(
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                  leading: Icon(Icons.restart_alt_rounded, color: p.danger),
+                  title: Text('恢复默认头像', style: TextStyle(color: p.danger)),
+                  onTap: () => Navigator.of(ctx).pop('reset'),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+    if (!mounted) return;
+    if (action == 'pick') {
+      await _pickLocalAvatar();
+    } else if (action == 'reset') {
+      setState(() {
+        _avatarController.clear();
+        _avatarEdited = true;
+      });
+    }
   }
 
   Future<void> _pickLocalAvatar() async {
@@ -546,7 +705,6 @@ class _AssistantIdentitySettingsPageState extends ConsumerState<AssistantIdentit
       final updateAvatar = _avatarEdited || _migrateAvatar;
       var nextAvatar = _avatarController.text.trim();
       if (_migrateAvatar && !_avatarEdited) {
-        // Only the prior app preference can authorize a local file read.
         nextAvatar = previous.assistantAvatarOverride.trim();
         if (!nextAvatar.startsWith('https://') &&
             !nextAvatar.startsWith('http://') &&
@@ -570,7 +728,6 @@ class _AssistantIdentitySettingsPageState extends ConsumerState<AssistantIdentit
         updateAvatar: updateAvatar,
       );
       if (!mounted) return;
-      // Keep a local override if loading failed and we could not migrate it.
       final clearAvatar = updateAvatar || (updated.avatarUrl?.isNotEmpty ?? false);
       final clearName = updateName || updated.assistantName != 'Hermes';
       await ref.read(configProvider.notifier).saveConfig(
@@ -614,41 +771,87 @@ class _AssistantIdentitySettingsPageState extends ConsumerState<AssistantIdentit
       body: ListView(
         padding: EdgeInsets.fromLTRB(16, 4, 16, 36 + bottomInset),
         children: [
-          // Live preview
-          Container(
-            padding: const EdgeInsets.symmetric(vertical: 20, horizontal: 16),
-            decoration: BoxDecoration(
-              color: p.elevated,
-              borderRadius: BorderRadius.circular(24),
-              boxShadow: p.cardShadow,
-            ),
+          // Interactive circular avatar preview with camera badge
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 16),
             child: Column(
               children: [
-                AssistantAvatar(avatarUrl: previewAvatar, size: 64, circular: true),
-                const SizedBox(height: 10),
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-                  decoration: BoxDecoration(
-                    color: p.surfaceSoft,
-                    borderRadius: BorderRadius.circular(999),
-                    border: Border.all(color: p.hairline),
-                  ),
-                  child: Text(
-                    previewName,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: textTheme.labelMedium?.copyWith(
-                      color: p.textPrimary,
-                      fontWeight: FontWeight.w700,
+                Semantics(
+                  button: true,
+                  label: '更换头像',
+                  child: GestureDetector(
+                    key: const ValueKey('avatar-preview-tap'),
+                    onTap: _picking || _saving ? null : () => unawaited(_onTapAvatarPreview()),
+                    child: Stack(
+                      clipBehavior: Clip.none,
+                      children: [
+                        AssistantAvatar(
+                          avatarUrl: previewAvatar,
+                          size: 84,
+                          circular: true,
+                        ),
+                        Positioned(
+                          right: -2,
+                          bottom: -2,
+                          child: Container(
+                            width: 28,
+                            height: 28,
+                            decoration: BoxDecoration(
+                              color: p.elevated,
+                              shape: BoxShape.circle,
+                              border: Border.all(color: p.hairline, width: 1.2),
+                              boxShadow: p.cardShadow,
+                            ),
+                            alignment: Alignment.center,
+                            child: _picking
+                                ? const SizedBox(
+                                    width: 14,
+                                    height: 14,
+                                    child: CircularProgressIndicator(strokeWidth: 2),
+                                  )
+                                : Icon(
+                                    Icons.camera_alt_outlined,
+                                    size: 15,
+                                    color: p.textPrimary,
+                                  ),
+                          ),
+                        ),
+                      ],
                     ),
                   ),
                 ),
+                const SizedBox(height: 10),
+                Text(
+                  previewName,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  '轻点头像更换图片',
+                  style: textTheme.labelSmall?.copyWith(color: p.textSubtle),
+                ),
+                if (previewAvatar != null) ...[
+                  const SizedBox(height: 4),
+                  TextButton(
+                    onPressed: _saving || _picking
+                        ? null
+                        : () => setState(() {
+                              _avatarController.clear();
+                              _avatarEdited = true;
+                            }),
+                    style: TextButton.styleFrom(
+                      foregroundColor: p.textMuted,
+                      visualDensity: VisualDensity.compact,
+                    ),
+                    child: const Text('恢复默认'),
+                  ),
+                ],
               ],
             ),
           ),
-          const SizedBox(height: 16),
           _SettingsSection(
-            title: '名称与头像',
             children: [
               TextField(
                 controller: _nameController,
@@ -659,51 +862,7 @@ class _AssistantIdentitySettingsPageState extends ConsumerState<AssistantIdentit
                   hintText: '留空使用默认',
                 ),
               ),
-              const SizedBox(height: 12),
-              Row(
-                children: [
-                  Expanded(
-                    child: FilledButton.tonalIcon(
-                      style: FilledButton.styleFrom(
-                        backgroundColor: p.surfaceSoft,
-                        foregroundColor: p.textPrimary,
-                      ),
-                      onPressed: _picking || _saving ? null : _pickLocalAvatar,
-                      icon: _picking
-                          ? const SizedBox(
-                              width: 15,
-                              height: 15,
-                              child: CircularProgressIndicator(strokeWidth: 2),
-                            )
-                          : const Icon(Icons.photo_library_outlined, size: 17),
-                      label: Text(_picking ? '上传中…' : '选择本地图片'),
-                    ),
-                  ),
-                  if (_avatarController.text.trim().isNotEmpty) ...[
-                    const SizedBox(width: 8),
-                    OutlinedButton(
-                      onPressed: _saving || _picking ? null : () => setState(() {
-                        _avatarController.clear();
-                        _avatarEdited = true;
-                      }),
-                      child: const Text('恢复默认'),
-                    ),
-                  ],
-                ],
-              ),
-              const SizedBox(height: 10),
-              TextField(
-                controller: _avatarController,
-                enabled: !_saving && !_picking,
-                onChanged: (_) => setState(() => _avatarEdited = true),
-                keyboardType: TextInputType.url,
-                autocorrect: false,
-                decoration: const InputDecoration(
-                  labelText: '头像地址',
-                  hintText: '图片 URL 或留空恢复默认',
-                ),
-              ),
-              const SizedBox(height: 14),
+              const SizedBox(height: 16),
               FilledButton.icon(
                 onPressed: _saving || _picking || _loadingProfile ? null : _save,
                 icon: _saving
@@ -717,15 +876,37 @@ class _AssistantIdentitySettingsPageState extends ConsumerState<AssistantIdentit
               ),
             ],
           ),
+          const SizedBox(height: 14),
+          _CollapsibleSettingsCard(
+            toggleKey: const ValueKey('avatar-advanced-toggle'),
+            icon: Icons.link_rounded,
+            title: '高级设置',
+            subtitle: '手动指定图片 URL',
+            expanded: _advancedExpanded,
+            onToggle: () => setState(() => _advancedExpanded = !_advancedExpanded),
+            children: [
+              TextField(
+                controller: _avatarController,
+                enabled: !_saving && !_picking,
+                onChanged: (_) => setState(() => _avatarEdited = true),
+                keyboardType: TextInputType.url,
+                autocorrect: false,
+                decoration: const InputDecoration(
+                  labelText: '头像地址',
+                  hintText: '图片 URL 或留空恢复默认',
+                ),
+              ),
+            ],
+          ),
         ],
       ),
     );
   }
 }
 
-/// Subpage 3: Appearance & reading font size.
-class AppearanceSettingsPage extends ConsumerWidget {
-  const AppearanceSettingsPage({super.key});
+/// Merged General & Appearance subpage (Display & Reading + Chat Interaction).
+class GeneralAppearanceSettingsPage extends ConsumerWidget {
+  const GeneralAppearanceSettingsPage({super.key});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -735,7 +916,7 @@ class AppearanceSettingsPage extends ConsumerWidget {
     final bottomInset = MediaQuery.viewPaddingOf(context).bottom;
 
     return SettingsScaffold(
-      title: '外观',
+      title: '通用与外观',
       body: ListView(
         padding: EdgeInsets.fromLTRB(16, 4, 16, 36 + bottomInset),
         children: [
@@ -757,29 +938,9 @@ class AppearanceSettingsPage extends ConsumerWidget {
               ),
             ],
           ),
-        ],
-      ),
-    );
-  }
-}
-
-/// Subpage 4: Chat interaction preferences.
-class ChatSettingsPage extends ConsumerWidget {
-  const ChatSettingsPage({super.key});
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final p = context.talaria;
-    final prefs = ref.watch(displayPrefs);
-    final bottomInset = MediaQuery.viewPaddingOf(context).bottom;
-
-    return SettingsScaffold(
-      title: '对话',
-      body: ListView(
-        padding: EdgeInsets.fromLTRB(16, 4, 16, 36 + bottomInset),
-        children: [
+          const SizedBox(height: 18),
           _SettingsSection(
-            title: '对话偏好',
+            title: '对话交互',
             children: [
               _SegmentedSettingRow<String>(
                 label: '工具调用',
@@ -802,7 +963,7 @@ class ChatSettingsPage extends ConsumerWidget {
   }
 }
 
-/// Subpage 5: Notifications & system permissions (keep-alive runs silently by default).
+/// Subpage: Notifications & system permissions.
 class NotificationSettingsPage extends ConsumerStatefulWidget {
   const NotificationSettingsPage({super.key});
 
@@ -865,7 +1026,7 @@ class _NotificationSettingsPageState extends ConsumerState<NotificationSettingsP
     await _refreshPermissions();
     if (mounted) {
       ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-        SnackBar(content: Text(ok ? '已加入电池白名单' : '请在系统电池设置中设为不限制')),
+        SnackBar(content: Text(ok ? '已开启后台不受限运行' : '请在系统设置中允许后台不受限运行')),
       );
     }
   }
@@ -874,19 +1035,26 @@ class _NotificationSettingsPageState extends ConsumerState<NotificationSettingsP
     final ok = await NativeBridge.openConnectionNotificationSettings();
     if (!ok && mounted) {
       ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-        const SnackBar(content: Text('保活通知出现后可管理')),
+        const SnackBar(content: Text('「后台运行」状态通知出现后可管理')),
       );
     }
   }
+
+  String _notifyModeHint(String mode) => switch (mode) {
+        '每条' => '应用在前台时也弹出系统提醒',
+        '关闭' => '不弹出系统消息提醒',
+        _ => '离开应用或锁屏时提醒，打开应用后自动清除',
+      };
 
   @override
   Widget build(BuildContext context) {
     final p = context.talaria;
     final prefs = ref.watch(displayPrefs);
+    final notifyMode = prefs['notify'] ?? '仅后台';
     final bottomInset = MediaQuery.viewPaddingOf(context).bottom;
 
     return SettingsScaffold(
-      title: '通知',
+      title: '通知与后台',
       body: ListView(
         padding: EdgeInsets.fromLTRB(16, 4, 16, 36 + bottomInset),
         children: [
@@ -895,15 +1063,25 @@ class _NotificationSettingsPageState extends ConsumerState<NotificationSettingsP
             children: [
               _SegmentedSettingRow<String>(
                 label: '消息通知',
-                value: prefs['notify'] ?? '仅后台',
+                value: notifyMode,
                 options: const [('仅后台', '仅后台'), ('每条', '每条'), ('关闭', '关闭')],
                 onChanged: (v) => ref.read(displayPrefs.notifier).set('notify', v),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                _notifyModeHint(notifyMode),
+                key: const ValueKey('notify-mode-hint'),
+                style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                      fontSize: 12.5,
+                      color: p.textSubtle,
+                      height: 1.4,
+                    ),
               ),
             ],
           ),
           const SizedBox(height: 18),
           _SettingsSection(
-            title: '系统权限',
+            title: '后台与系统权限',
             children: [
               _PermissionRow(
                 icon: Icons.notifications_active_outlined,
@@ -914,8 +1092,8 @@ class _NotificationSettingsPageState extends ConsumerState<NotificationSettingsP
               Divider(height: 20, color: p.hairline),
               _PermissionRow(
                 icon: Icons.battery_saver_outlined,
-                title: '电池白名单',
-                subtitle: '避免后台断连',
+                title: '后台运行权限',
+                subtitle: '允许后台不受限运行，避免漏收消息',
                 granted: _batteryIgnored,
                 onTap: _requestBattery,
               ),
@@ -923,8 +1101,8 @@ class _NotificationSettingsPageState extends ConsumerState<NotificationSettingsP
                 Divider(height: 20, color: p.hairline),
                 _PermissionRow(
                   icon: Icons.notifications_paused_outlined,
-                  title: '后台保活通知',
-                  subtitle: '可单独关闭',
+                  title: '「后台运行」状态通知',
+                  subtitle: '可在系统设置中隐藏状态栏常驻提示',
                   granted: null,
                   onTap: _openConnectionNotificationSettings,
                 ),
@@ -957,8 +1135,8 @@ class _PermissionRow extends StatelessWidget {
     final p = context.talaria;
     final textTheme = Theme.of(context).textTheme;
     final badgeText = switch (granted) {
-      true => '已授权',
-      false => '去授权',
+      true => '已开启',
+      false => '去开启',
       null => '设置',
     };
     final badgeColor = granted == true ? p.success : p.accent;
@@ -974,7 +1152,16 @@ class _PermissionRow extends StatelessWidget {
           padding: const EdgeInsets.symmetric(vertical: 4),
           child: Row(
             children: [
-              Icon(icon, size: 20, color: p.textPrimary),
+              Container(
+                width: 32,
+                height: 32,
+                decoration: BoxDecoration(
+                  color: p.surfaceSoft,
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                alignment: Alignment.center,
+                child: Icon(icon, size: 18, color: p.textPrimary),
+              ),
               const SizedBox(width: 12),
               Expanded(
                 child: Column(
@@ -983,6 +1170,7 @@ class _PermissionRow extends StatelessWidget {
                     Text(
                       title,
                       style: textTheme.bodyMedium?.copyWith(
+                        fontSize: 14.5,
                         color: p.textPrimary,
                         fontWeight: FontWeight.w600,
                       ),
@@ -1208,7 +1396,6 @@ class _FeedAutonomySettingsPageState
       padding: padding,
       children: [
         _SettingsSection(
-          title: '自动生成',
           children: [
             Row(
               children: [
@@ -1241,96 +1428,7 @@ class _FeedAutonomySettingsPageState
             ),
           ],
         ),
-        const SizedBox(height: 16),
-        Container(
-          decoration: BoxDecoration(
-            color: p.elevated,
-            borderRadius: BorderRadius.circular(24),
-            boxShadow: p.cardShadow,
-          ),
-          clipBehavior: Clip.antiAlias,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Material(
-                color: Colors.transparent,
-                child: InkWell(
-                  key: const ValueKey('feed-autonomy-runs-toggle'),
-                  onTap: () => setState(() => _runsExpanded = !_runsExpanded),
-                  child: Padding(
-                    padding: const EdgeInsets.all(16),
-                    child: Row(
-                      children: [
-                        Icon(Icons.history_rounded, size: 20, color: p.textPrimary),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: Text(
-                            '最近运行记录',
-                            style: textTheme.titleSmall?.copyWith(
-                              color: p.textPrimary,
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                        ),
-                        Icon(
-                          _runsExpanded
-                              ? Icons.expand_less_rounded
-                              : Icons.expand_more_rounded,
-                          color: p.textSubtle,
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-              if (_runsExpanded)
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      Divider(height: 1, color: p.hairline),
-                      const SizedBox(height: 10),
-                      if (runs.isEmpty)
-                        Padding(
-                          padding: const EdgeInsets.symmetric(vertical: 6),
-                          child: Text(
-                            '暂无运行记录',
-                            style: textTheme.bodySmall?.copyWith(color: p.textSubtle),
-                          ),
-                        )
-                      else
-                        for (var i = 0; i < runs.take(12).length; i++) ...[
-                          if (i > 0) Divider(height: 18, color: p.hairline),
-                          Row(
-                            key: ValueKey('feed-autonomy-run-${runs[i].runId}'),
-                            children: [
-                              Expanded(
-                                child: Text(
-                                  runs[i].outcomeLabel,
-                                  style: textTheme.bodySmall?.copyWith(
-                                    color: p.textPrimary,
-                                    fontWeight: FontWeight.w600,
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(width: 10),
-                              Text(
-                                _formatIsoTime(runs[i].startedAt),
-                                style: textTheme.labelSmall?.copyWith(
-                                  color: p.textSubtle,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ],
-                    ],
-                  ),
-                ),
-            ],
-          ),
-        ),
-        const SizedBox(height: 16),
+        const SizedBox(height: 18),
         _SettingsSection(
           title: '当前助手记住的动态口味',
           children: [
@@ -1376,19 +1474,69 @@ class _FeedAutonomySettingsPageState
                 ),
               ],
             ],
-            const SizedBox(height: 14),
-            OutlinedButton.icon(
-              key: const ValueKey('feed-autonomy-clear-preferences'),
-              onPressed: prefs.isEmpty || _clearing ? null : _clearPreferences,
-              icon: _clearing
-                  ? const SizedBox(
-                      width: 15,
-                      height: 15,
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    )
-                  : const Icon(Icons.delete_outline_rounded, size: 17),
-              label: const Text('清空偏好'),
+            const SizedBox(height: 10),
+            Align(
+              alignment: Alignment.centerRight,
+              child: TextButton.icon(
+                key: const ValueKey('feed-autonomy-clear-preferences'),
+                style: TextButton.styleFrom(
+                  foregroundColor: prefs.isEmpty ? p.textSubtle : p.textMuted,
+                  visualDensity: VisualDensity.compact,
+                ),
+                onPressed: prefs.isEmpty || _clearing ? null : _clearPreferences,
+                icon: _clearing
+                    ? const SizedBox(
+                        width: 14,
+                        height: 14,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.delete_outline_rounded, size: 16),
+                label: const Text('清空偏好'),
+              ),
             ),
+          ],
+        ),
+        const SizedBox(height: 16),
+        _CollapsibleSettingsCard(
+          toggleKey: const ValueKey('feed-autonomy-runs-toggle'),
+          icon: Icons.history_rounded,
+          title: '最近运行记录',
+          expanded: _runsExpanded,
+          onToggle: () => setState(() => _runsExpanded = !_runsExpanded),
+          children: [
+            if (runs.isEmpty)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 4),
+                child: Text(
+                  '暂无运行记录',
+                  style: textTheme.bodySmall?.copyWith(color: p.textSubtle),
+                ),
+              )
+            else
+              for (var i = 0; i < runs.take(12).length; i++) ...[
+                if (i > 0) Divider(height: 18, color: p.hairline),
+                Row(
+                  key: ValueKey('feed-autonomy-run-${runs[i].runId}'),
+                  children: [
+                    Expanded(
+                      child: Text(
+                        runs[i].outcomeLabel,
+                        style: textTheme.bodySmall?.copyWith(
+                          color: p.textPrimary,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Text(
+                      _formatIsoTime(runs[i].startedAt),
+                      style: textTheme.labelSmall?.copyWith(
+                        color: p.textSubtle,
+                      ),
+                    ),
+                  ],
+                ),
+              ],
           ],
         ),
       ],
@@ -1452,7 +1600,7 @@ class _AutonomyPreferenceSection extends StatelessWidget {
   }
 }
 
-/// Subpage 7: Randomized autonomous wakeup settings.
+/// Subpage: Randomized autonomous wakeup settings.
 class WakeupSettingsPage extends ConsumerStatefulWidget {
   const WakeupSettingsPage({super.key});
 
@@ -1468,6 +1616,7 @@ class _WakeupSettingsPageState extends ConsumerState<WakeupSettingsPage> {
   bool _saving = false;
   bool _triggering = false;
   bool _advancedExpanded = false;
+  bool _debugExpanded = false;
   String? _error;
 
   @override
@@ -1480,6 +1629,18 @@ class _WakeupSettingsPageState extends ConsumerState<WakeupSettingsPage> {
   void dispose() {
     _customPromptController.dispose();
     super.dispose();
+  }
+
+  bool get _hasUnsavedChanges {
+    final current = _config;
+    final baseline = _data?.config;
+    if (current == null || baseline == null) return false;
+    final curMap = current.toJson();
+    final baseMap = baseline.toJson();
+    for (final entry in curMap.entries) {
+      if (baseMap[entry.key] != entry.value) return true;
+    }
+    return false;
   }
 
   Future<void> _load() async {
@@ -1621,10 +1782,53 @@ class _WakeupSettingsPageState extends ConsumerState<WakeupSettingsPage> {
 
   @override
   Widget build(BuildContext context) {
+    final p = context.talaria;
     final bottomInset = MediaQuery.viewPaddingOf(context).bottom;
+    final dirty = _hasUnsavedChanges;
+
     return SettingsScaffold(
       title: '随机唤醒',
-      body: _buildBody(context, bottomInset),
+      body: _buildBody(context, dirty ? 16 : bottomInset),
+      bottomBar: dirty
+          ? Container(
+              key: const ValueKey('wakeup-save-bar'),
+              decoration: BoxDecoration(
+                color: p.elevated,
+                border: Border(top: BorderSide(color: p.hairline)),
+                boxShadow: p.cardShadow,
+              ),
+              child: SafeArea(
+                top: false,
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          '有未保存的更改',
+                          style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                                color: p.textMuted,
+                                fontWeight: FontWeight.w500,
+                              ),
+                        ),
+                      ),
+                      FilledButton.icon(
+                        onPressed: _saving ? null : _save,
+                        icon: _saving
+                            ? const SizedBox(
+                                width: 15,
+                                height: 15,
+                                child: CircularProgressIndicator(strokeWidth: 2),
+                              )
+                            : const Icon(Icons.check_rounded, size: 17),
+                        label: Text(_saving ? '保存中…' : '保存设置'),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            )
+          : null,
     );
   }
 
@@ -1667,7 +1871,6 @@ class _WakeupSettingsPageState extends ConsumerState<WakeupSettingsPage> {
       padding: padding,
       children: [
         _SettingsSection(
-          title: '随机唤醒',
           children: [
             Row(
               children: [
@@ -1749,32 +1952,29 @@ class _WakeupSettingsPageState extends ConsumerState<WakeupSettingsPage> {
               onChanged: (value) =>
                   _updateConfig((c) => c.copyWith(maxMessagesPerDay: value)),
             ),
-            const SizedBox(height: 14),
-            FilledButton.icon(
-              onPressed: _saving ? null : _save,
-              icon: _saving
-                  ? const SizedBox(
-                      width: 15,
-                      height: 15,
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    )
-                  : const Icon(Icons.check_rounded, size: 17),
-              label: Text(_saving ? '保存中…' : '保存设置'),
-            ),
           ],
         ),
-        const SizedBox(height: 16),
+        const SizedBox(height: 14),
         _buildAdvancedCard(context, config),
-        const SizedBox(height: 16),
+        const SizedBox(height: 18),
         _SettingsSection(
-          title: '今日状态与最近记录',
+          title: '今日状态',
           children: [
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
+            Row(
               children: [
-                _WakeupStatusPill(label: '今日已唤醒', value: '${state.dailyWakeups} 次'),
-                _WakeupStatusPill(label: '今日已发送', value: '${state.dailySent} 条'),
+                Expanded(
+                  child: _WakeupStatusPill(
+                    label: '今日已唤醒',
+                    value: '${state.dailyWakeups} 次',
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: _WakeupStatusPill(
+                    label: '今日已发送',
+                    value: '${state.dailySent} 条',
+                  ),
+                ),
               ],
             ),
             const SizedBox(height: 12),
@@ -1783,19 +1983,52 @@ class _WakeupSettingsPageState extends ConsumerState<WakeupSettingsPage> {
             _WakeupStatusLine(label: '上次发送', value: _formatIsoTime(state.lastSentAt)),
             if (state.timezone != null && state.timezone!.isNotEmpty)
               _WakeupStatusLine(label: '时区', value: state.timezone!),
-            Divider(height: 22, color: p.hairline),
-            Text(
-              '最近执行记录',
-              style: textTheme.bodyMedium?.copyWith(
-                fontSize: 14.5,
-                color: p.textPrimary,
-                fontWeight: FontWeight.w600,
-              ),
+          ],
+        ),
+        const SizedBox(height: 14),
+        _CollapsibleSettingsCard(
+          toggleKey: const ValueKey('wakeup-debug-toggle'),
+          icon: Icons.bug_report_outlined,
+          title: '调试与运行记录',
+          subtitle: logs.isEmpty ? '试跑预检与手动试唤醒' : '最近 ${logs.length} 条记录 · 试跑预检',
+          expanded: _debugExpanded,
+          onToggle: () => setState(() => _debugExpanded = !_debugExpanded),
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton.icon(
+                    onPressed: _triggering ? null : () => _trigger(dryRun: true, force: false),
+                    icon: _triggering
+                        ? const SizedBox(
+                            width: 15,
+                            height: 15,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.fact_check_outlined, size: 17),
+                    label: const Text('试跑预检'),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: FilledButton.tonalIcon(
+                    style: FilledButton.styleFrom(
+                      backgroundColor: p.surfaceSoft,
+                      foregroundColor: p.textPrimary,
+                    ),
+                    onPressed: _triggering || !data.configured
+                        ? null
+                        : () => _trigger(dryRun: false, force: true),
+                    icon: const Icon(Icons.bolt_rounded, size: 17),
+                    label: const Text('强制试唤醒一次'),
+                  ),
+                ),
+              ],
             ),
-            const SizedBox(height: 8),
+            Divider(height: 24, color: p.hairline),
             if (logs.isEmpty)
               Padding(
-                padding: const EdgeInsets.symmetric(vertical: 6),
+                padding: const EdgeInsets.symmetric(vertical: 4),
                 child: Text(
                   '暂无执行记录',
                   style: textTheme.bodySmall?.copyWith(color: p.textSubtle),
@@ -1815,28 +2048,6 @@ class _WakeupSettingsPageState extends ConsumerState<WakeupSettingsPage> {
                   ),
                 ),
             ],
-            const SizedBox(height: 16),
-            OutlinedButton.icon(
-              onPressed: _triggering ? null : () => _trigger(dryRun: true, force: false),
-              icon: _triggering
-                  ? const SizedBox(
-                      width: 15,
-                      height: 15,
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    )
-                  : const Icon(Icons.fact_check_outlined, size: 17),
-              label: const Text('试跑预检'),
-            ),
-            const SizedBox(height: 10),
-            FilledButton.tonalIcon(
-              style: FilledButton.styleFrom(
-                backgroundColor: p.surfaceSoft,
-                foregroundColor: p.textPrimary,
-              ),
-              onPressed: _triggering || !data.configured ? null : () => _trigger(dryRun: false, force: true),
-              icon: const Icon(Icons.bolt_rounded, size: 17),
-              label: const Text('强制试唤醒一次'),
-            ),
           ],
         ),
       ],
@@ -1846,116 +2057,70 @@ class _WakeupSettingsPageState extends ConsumerState<WakeupSettingsPage> {
   Widget _buildAdvancedCard(BuildContext context, WakeupConfig config) {
     final p = context.talaria;
     final textTheme = Theme.of(context).textTheme;
-    return Container(
-      decoration: BoxDecoration(
-        color: p.elevated,
-        borderRadius: BorderRadius.circular(24),
-        boxShadow: p.cardShadow,
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Material(
-            color: Colors.transparent,
-            child: InkWell(
-              onTap: () => setState(() => _advancedExpanded = !_advancedExpanded),
-              child: Padding(
-                padding: const EdgeInsets.all(16),
-                child: Row(
-                  children: [
-                    Icon(Icons.tune_rounded, size: 20, color: p.textPrimary),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Text(
-                        '高级设置',
-                        style: textTheme.titleSmall?.copyWith(
-                          color: p.textPrimary,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                    ),
-                    Icon(
-                      _advancedExpanded
-                          ? Icons.expand_less_rounded
-                          : Icons.expand_more_rounded,
-                      color: p.textSubtle,
-                    ),
-                  ],
-                ),
-              ),
-            ),
+    return _CollapsibleSettingsCard(
+      icon: Icons.tune_rounded,
+      title: '高级设置',
+      expanded: _advancedExpanded,
+      onToggle: () => setState(() => _advancedExpanded = !_advancedExpanded),
+      children: [
+        _WakeupSliderSetting(
+          label: '冷却时长（小时）',
+          valueText: '${config.cooldownHours.toStringAsFixed(1)} 小时',
+          value: config.cooldownHours.clamp(0.5, 24.0).toDouble(),
+          min: 0.5,
+          max: 24.0,
+          divisions: 47,
+          onChanged: (v) {
+            final rounded = (v * 2).round() / 2;
+            _updateConfig((c) => c.copyWith(cooldownHours: rounded));
+          },
+        ),
+        const SizedBox(height: 12),
+        _WakeupSliderSetting(
+          label: '放行概率（%）',
+          valueText: '${(config.probability * 100).round()}%',
+          value: config.probability.clamp(0.05, 1.0).toDouble(),
+          min: 0.05,
+          max: 1.0,
+          divisions: 19,
+          onChanged: (v) {
+            final rounded = (v * 100).round() / 100;
+            _updateConfig((c) => c.copyWith(probability: rounded));
+          },
+        ),
+        const SizedBox(height: 12),
+        _WakeupSliderSetting(
+          label: '聊天后防打扰（分钟）',
+          valueText: '${config.recentChatGraceMinutes} 分钟',
+          value: config.recentChatGraceMinutes.clamp(0, 240).toDouble(),
+          min: 0,
+          max: 240,
+          divisions: 24,
+          onChanged: (v) {
+            final rounded = (v / 10).round() * 10;
+            _updateConfig((c) => c.copyWith(recentChatGraceMinutes: rounded));
+          },
+        ),
+        const SizedBox(height: 14),
+        Text(
+          '补充指引（可选）',
+          style: textTheme.bodySmall?.copyWith(
+            color: p.textPrimary,
+            fontWeight: FontWeight.w600,
           ),
-          if (_advancedExpanded)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Divider(height: 1, color: p.hairline),
-                  const SizedBox(height: 14),
-                  _WakeupSliderSetting(
-                    label: '冷却时长（小时）',
-                    valueText: '${config.cooldownHours.toStringAsFixed(1)} 小时',
-                    value: config.cooldownHours.clamp(0.5, 24.0).toDouble(),
-                    min: 0.5,
-                    max: 24.0,
-                    divisions: 47,
-                    onChanged: (v) {
-                      final rounded = (v * 2).round() / 2;
-                      _updateConfig((c) => c.copyWith(cooldownHours: rounded));
-                    },
-                  ),
-                  const SizedBox(height: 8),
-                  _WakeupSliderSetting(
-                    label: '放行概率（%）',
-                    valueText: '${(config.probability * 100).round()}%',
-                    value: config.probability.clamp(0.05, 1.0).toDouble(),
-                    min: 0.05,
-                    max: 1.0,
-                    divisions: 19,
-                    onChanged: (v) {
-                      final rounded = (v * 100).round() / 100;
-                      _updateConfig((c) => c.copyWith(probability: rounded));
-                    },
-                  ),
-                  const SizedBox(height: 8),
-                  _WakeupSliderSetting(
-                    label: '聊天后防打扰（分钟）',
-                    valueText: '${config.recentChatGraceMinutes} 分钟',
-                    value: config.recentChatGraceMinutes.clamp(0, 240).toDouble(),
-                    min: 0,
-                    max: 240,
-                    divisions: 24,
-                    onChanged: (v) {
-                      final rounded = (v / 10).round() * 10;
-                      _updateConfig((c) => c.copyWith(recentChatGraceMinutes: rounded));
-                    },
-                  ),
-                  const SizedBox(height: 10),
-                  Text(
-                    '补充指引（可选）',
-                    style: textTheme.bodySmall?.copyWith(
-                      color: p.textPrimary,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                  const SizedBox(height: 6),
-                  TextField(
-                    controller: _customPromptController,
-                    minLines: 2,
-                    maxLines: 4,
-                    onChanged: (value) =>
-                        _updateConfig((c) => c.copyWith(customPrompt: value)),
-                    decoration: const InputDecoration(
-                      hintText: '留空使用默认',
-                    ),
-                  ),
-                ],
-              ),
-            ),
-        ],
-      ),
+        ),
+        const SizedBox(height: 6),
+        TextField(
+          controller: _customPromptController,
+          minLines: 2,
+          maxLines: 4,
+          onChanged: (value) =>
+              _updateConfig((c) => c.copyWith(customPrompt: value)),
+          decoration: const InputDecoration(
+            hintText: '留空使用默认',
+          ),
+        ),
+      ],
     );
   }
 }
@@ -1999,6 +2164,7 @@ class _WakeupTimeChip extends StatelessWidget {
                       style: textTheme.titleMedium?.copyWith(
                         color: p.textPrimary,
                         fontWeight: FontWeight.w700,
+                        fontFeatures: const [FontFeature.tabularFigures()],
                       ),
                     ),
                   ],
@@ -2045,31 +2211,105 @@ class _WakeupStepperRow extends StatelessWidget {
           ),
         ),
         const SizedBox(width: 8),
-        IconButton(
-          tooltip: '减少$label',
-          visualDensity: VisualDensity.compact,
-          onPressed: value > min ? () => onChanged(value - 1) : null,
-          icon: const Icon(Icons.remove_circle_outline_rounded, size: 21),
-        ),
         Container(
-          constraints: const BoxConstraints(minWidth: 30),
-          alignment: Alignment.center,
-          child: Text(
-            '$value',
-            style: textTheme.titleSmall?.copyWith(
-              color: p.textPrimary,
-              fontWeight: FontWeight.w700,
-            ),
+          height: 34,
+          padding: const EdgeInsets.symmetric(horizontal: 3),
+          decoration: BoxDecoration(
+            color: p.surfaceSoft,
+            borderRadius: BorderRadius.circular(999),
+            border: Border.all(color: p.hairline),
           ),
-        ),
-        IconButton(
-          tooltip: '增加$label',
-          visualDensity: VisualDensity.compact,
-          onPressed: value < max ? () => onChanged(value + 1) : null,
-          icon: const Icon(Icons.add_circle_outline_rounded, size: 21),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              _StepperPillButton(
+                tooltip: '减少$label',
+                icon: Icons.remove_rounded,
+                onTap: value > min ? () => onChanged(value - 1) : null,
+              ),
+              Container(
+                constraints: const BoxConstraints(minWidth: 32),
+                alignment: Alignment.center,
+                child: Text(
+                  '$value',
+                  style: textTheme.titleSmall?.copyWith(
+                    color: p.textPrimary,
+                    fontWeight: FontWeight.w700,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                ),
+              ),
+              _StepperPillButton(
+                tooltip: '增加$label',
+                icon: Icons.add_rounded,
+                onTap: value < max ? () => onChanged(value + 1) : null,
+              ),
+            ],
+          ),
         ),
       ],
     );
+  }
+}
+
+class _StepperPillButton extends StatelessWidget {
+  const _StepperPillButton({
+    required this.tooltip,
+    required this.icon,
+    required this.onTap,
+  });
+
+  final String tooltip;
+  final IconData icon;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.talaria;
+    return Tooltip(
+      message: tooltip,
+      child: Semantics(
+        button: true,
+        enabled: onTap != null,
+        label: tooltip,
+        child: Material(
+          color: Colors.transparent,
+          shape: const CircleBorder(),
+          child: InkWell(
+            customBorder: const CircleBorder(),
+            onTap: onTap,
+            child: SizedBox(
+              width: 28,
+              height: 28,
+              child: Icon(
+                icon,
+                size: 16,
+                color: onTap != null
+                    ? p.textPrimary
+                    : p.textSubtle.withValues(alpha: 0.4),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _FlushSliderTrackShape extends RoundedRectSliderTrackShape {
+  const _FlushSliderTrackShape();
+
+  @override
+  Rect getPreferredRect({
+    required RenderBox parentBox,
+    Offset offset = Offset.zero,
+    required SliderThemeData sliderTheme,
+    bool isEnabled = false,
+    bool isDiscrete = false,
+  }) {
+    final trackHeight = sliderTheme.trackHeight ?? 4.0;
+    final trackTop = offset.dy + (parentBox.size.height - trackHeight) / 2;
+    return Rect.fromLTWH(offset.dx, trackTop, parentBox.size.width, trackHeight);
   }
 }
 
@@ -2116,16 +2356,26 @@ class _WakeupSliderSetting extends StatelessWidget {
               style: textTheme.labelSmall?.copyWith(
                 color: p.accent,
                 fontWeight: FontWeight.w700,
+                fontFeatures: const [FontFeature.tabularFigures()],
               ),
             ),
           ],
         ),
-        Slider(
-          value: value,
-          min: min,
-          max: max,
-          divisions: divisions,
-          onChanged: onChanged,
+        const SizedBox(height: 2),
+        SliderTheme(
+          data: SliderTheme.of(context).copyWith(
+            trackHeight: 4,
+            trackShape: const _FlushSliderTrackShape(),
+            thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 8),
+            overlayShape: const RoundSliderOverlayShape(overlayRadius: 15),
+          ),
+          child: Slider(
+            value: value,
+            min: min,
+            max: max,
+            divisions: divisions,
+            onChanged: onChanged,
+          ),
         ),
       ],
     );
@@ -2143,7 +2393,7 @@ class _WakeupStatusPill extends StatelessWidget {
     final p = context.talaria;
     final textTheme = Theme.of(context).textTheme;
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
       decoration: BoxDecoration(
         color: p.surfaceSoft,
         borderRadius: BorderRadius.circular(14),
@@ -2158,6 +2408,7 @@ class _WakeupStatusPill extends StatelessWidget {
             style: textTheme.titleSmall?.copyWith(
               color: p.textPrimary,
               fontWeight: FontWeight.w700,
+              fontFeatures: const [FontFeature.tabularFigures()],
             ),
           ),
         ],
@@ -2277,7 +2528,7 @@ String _formatIsoTime(String? raw) {
   return '${two(local.month)}-${two(local.day)} ${two(local.hour)}:${two(local.minute)}';
 }
 
-/// Subpage 6: About Talaria.
+/// Subpage: About Talaria.
 class AboutSettingsPage extends ConsumerWidget {
   const AboutSettingsPage({super.key});
 
@@ -2295,24 +2546,33 @@ class AboutSettingsPage extends ConsumerWidget {
         padding: EdgeInsets.fromLTRB(16, 4, 16, 36 + bottomInset),
         children: [
           _SettingsSection(
-            title: 'Talaria',
             children: [
               Row(
                 children: [
-                  const TalariaAppBadge(size: 38, elevated: false),
+                  const TalariaAppBadge(size: 40, elevated: false),
                   const SizedBox(width: 12),
                   Expanded(
-                    child: Text(
-                      '自托管个人助手',
-                      style: textTheme.bodyMedium?.copyWith(
-                        color: p.textPrimary,
-                        fontWeight: FontWeight.w600,
-                      ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Talaria',
+                          style: textTheme.titleSmall?.copyWith(
+                            color: p.textPrimary,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          '自托管个人助手',
+                          style: textTheme.bodySmall?.copyWith(color: p.textMuted),
+                        ),
+                      ],
                     ),
                   ),
                 ],
               ),
-              const SizedBox(height: 12),
+              const SizedBox(height: 14),
               Container(
                 padding: const EdgeInsets.all(12),
                 decoration: BoxDecoration(

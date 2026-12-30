@@ -95,7 +95,11 @@ class _ShareIntakeSheetState extends ConsumerState<ShareIntakeSheet> {
   Widget build(BuildContext context) {
     final palette = context.talaria;
     final textTheme = Theme.of(context).textTheme;
-    final configured = ref.watch(configProvider).isConfigured;
+    final config = ref.watch(configProvider);
+    final profile = ref.watch(profileProvider).value;
+    final configured = config.isConfigured;
+    final assistantName = effectiveAssistantName(config, profile);
+    final assistantAvatar = effectiveAssistantAvatar(config, profile);
     final content = widget.content;
 
     return Padding(
@@ -112,11 +116,18 @@ class _ShareIntakeSheetState extends ConsumerState<ShareIntakeSheet> {
           children: [
             Row(
               children: [
-                const TalariaAppBadge(size: 34, elevated: false),
+                AssistantAvatar(
+                  avatarUrl: assistantAvatar,
+                  size: 36,
+                  elevated: false,
+                  circular: true,
+                ),
                 const SizedBox(width: 11),
                 Expanded(
                   child: Text(
-                    '分享给 Hermes',
+                    '分享给 $assistantName',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                     style: textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
                   ),
                 ),

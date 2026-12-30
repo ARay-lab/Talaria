@@ -5,16 +5,16 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/brand.dart';
+import '../../core/links.dart';
 import '../../core/models.dart';
 import '../../core/providers.dart';
 import '../../core/theme.dart';
 import '../../openui/parser.dart';
 import '../../openui/renderer.dart';
-import '../chat/markdown_view.dart';
 import '../chat/message_bubble.dart';
 import 'feed_widgets.dart';
 
-enum _FeedMenuAction { detail, dislike, copy }
+enum _FeedMenuAction { openSource, dislike, copy }
 
 class FeedPage extends ConsumerStatefulWidget {
   const FeedPage({
@@ -94,19 +94,14 @@ class _FeedPageState extends ConsumerState<FeedPage> {
     widget.onOpenChat();
   }
 
-  Future<void> _openDetail(FeedItem item, {int? expectedGeneration}) async {
-    final openedGeneration = expectedGeneration ?? ref.read(feedControllerProvider).generation;
-    if (openedGeneration != ref.read(feedControllerProvider).generation) return;
-    ScaffoldMessenger.maybeOf(context)?.hideCurrentSnackBar();
-    await Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        builder: (_) => FeedDetailPage(
-          item: item,
-          openedGeneration: openedGeneration,
-          onTalk: (current) => _talkAbout(current, expectedFeedGeneration: openedGeneration),
-        ),
-      ),
-    );
+  Future<void> _openSourceUrl(
+    FeedItem item,
+    String url, {
+    int? expectedGeneration,
+  }) async {
+    _markAfterInteraction(item, expectedGeneration: expectedGeneration);
+    if (!mounted) return;
+    await openWebLink(context, url);
   }
 
   @override
@@ -187,7 +182,9 @@ class _FeedPageState extends ConsumerState<FeedPage> {
                           key: ValueKey('feed-$gen-${item.id}'),
                           item: item,
                           generation: gen,
-                          onOpenDetail: () => unawaited(_openDetail(item, expectedGeneration: gen)),
+                          onOpenUrl: (url) => unawaited(
+                            _openSourceUrl(item, url, expectedGeneration: gen),
+                          ),
                           onTalk: () => _talkAbout(item, expectedFeedGeneration: gen),
                         ),
                       );
@@ -232,13 +229,13 @@ class FeedCard extends ConsumerWidget {
     super.key,
     required this.item,
     required this.generation,
-    required this.onOpenDetail,
+    required this.onOpenUrl,
     required this.onTalk,
   });
 
   final FeedItem item;
   final int generation;
-  final VoidCallback onOpenDetail;
+  final ValueChanged<String> onOpenUrl;
   final VoidCallback onTalk;
 
   Future<void> _handleDislike(BuildContext context, FeedController notifier) async {
@@ -251,16 +248,17 @@ class FeedCard extends ConsumerWidget {
       );
   }
 
-  Future<void> _copyBody(BuildContext context) async {
-    final text = item.contentMd.trim().isNotEmpty
+  Future<void> _copyContent(BuildContext context) async {
+    final body = item.contentMd.trim().isNotEmpty
         ? item.contentMd.trim()
         : item.summary.trim();
+    final text = body.isNotEmpty ? body : item.title.trim();
     await Clipboard.setData(ClipboardData(text: text));
     if (!context.mounted) return;
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
       ..showSnackBar(
-        const SnackBar(content: Text('已复制正文')),
+        const SnackBar(content: Text('已复制内容')),
       );
   }
 
@@ -277,519 +275,186 @@ class FeedCard extends ConsumerWidget {
     final textTheme = Theme.of(context).textTheme;
     final notifier = ref.read(feedControllerProvider.notifier);
     final isImportant = item.priority == 'important';
-    final hasBody = feedDisplayBody(item).isNotEmpty;
+    final hasBody = item.summary.trim().isNotEmpty || item.contentMd.trim().isNotEmpty;
     final hasMedia = extractFeedMediaItems(item.media).isNotEmpty;
+    final fileAttachments = extractFeedFileAttachments(item.media);
     final openui = item.openuiDsl?.trim() ?? '';
+    final sources = resolveFeedSources(item);
+    final sourceLabel = sources.isEmpty
+        ? null
+        : (sources.length == 1
+            ? (sources.first.domain.isNotEmpty ? sources.first.domain : '原文')
+            : '${sources.length} 个来源');
+
+    void handleCardTap() {
+      if (sources.length == 1) {
+        onOpenUrl(sources.first.url);
+      } else if (sources.length >= 2) {
+        if (!item.isRead) {
+          unawaited(notifier.markRead(item, expectedGeneration: generation));
+        }
+        unawaited(
+          showFeedSourcesSheet(
+            context,
+            sources: sources,
+            onSelectUrl: onOpenUrl,
+          ),
+        );
+      } else if (!item.isRead) {
+        unawaited(notifier.markRead(item, expectedGeneration: generation));
+      }
+    }
 
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 16, 12, 10),
-      child: Row(
+      padding: const EdgeInsets.fromLTRB(16, 14, 14, 8),
+      child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
         children: [
-          FeedTopicBadge(
-            key: ValueKey('feed-topic-badge-${item.id}'),
-            topic: item.topic,
-            unread: !item.isRead,
-            important: isImportant,
-            itemId: item.id,
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Expanded(
-                      child: GestureDetector(
-                        behavior: HitTestBehavior.opaque,
-                        onTap: onOpenDetail,
-                        child: Text(
-                          item.title,
-                          maxLines: 3,
-                          overflow: TextOverflow.ellipsis,
-                          style: textTheme.titleMedium?.copyWith(
-                            fontSize: 15.5,
-                            fontWeight: FontWeight.w700,
-                            height: 1.35,
-                            color: p.textPrimary,
-                          ),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Padding(
-                      padding: const EdgeInsets.only(top: 2),
-                      child: Text(
-                        formatFeedRelativeTime(item.createdAt),
-                        style: textTheme.labelSmall?.copyWith(
-                          color: p.textSubtle,
-                          fontFeatures: const [FontFeature.tabularFigures()],
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 2),
-                    SizedBox(
-                      width: 36,
-                      height: 34,
-                      child: PopupMenuButton<_FeedMenuAction>(
-                        key: ValueKey('feed-menu-${item.id}'),
-                        tooltip: '更多',
-                        padding: EdgeInsets.zero,
-                        icon: Icon(
-                          Icons.more_horiz_rounded,
-                          size: 18,
-                          color: p.textSubtle,
-                        ),
-                        iconSize: 18,
-                        position: PopupMenuPosition.under,
-                        onSelected: (action) {
-                          switch (action) {
-                            case _FeedMenuAction.detail:
-                              onOpenDetail();
-                            case _FeedMenuAction.dislike:
-                              unawaited(_handleDislike(context, notifier));
-                            case _FeedMenuAction.copy:
-                              unawaited(_copyBody(context));
-                          }
-                        },
-                        itemBuilder: (_) => const [
-                          PopupMenuItem(
-                            value: _FeedMenuAction.detail,
-                            height: 40,
-                            child: Text('查看全文详情'),
-                          ),
-                          PopupMenuItem(
-                            value: _FeedMenuAction.dislike,
-                            height: 40,
-                            child: Text('不感兴趣（减少同类推荐）'),
-                          ),
-                          PopupMenuItem(
-                            value: _FeedMenuAction.copy,
-                            height: 40,
-                            child: Text('复制正文'),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
-                if (hasBody) ...[
-                  const SizedBox(height: 6),
-                  FeedBodySection(item: item, onOpenDetail: onOpenDetail),
-                ],
-                if (hasMedia) ...[
-                  const SizedBox(height: 10),
-                  FeedMediaGallery(
-                    key: ValueKey('feed-media-gallery-${item.id}'),
-                    media: item.media,
-                    itemId: item.id,
-                  ),
-                ],
-                if (openui.isNotEmpty) ...[
-                  const SizedBox(height: 10),
-                  Container(
-                    decoration: BoxDecoration(
-                      color: p.surfaceSoft,
-                      borderRadius: BorderRadius.circular(16),
-                      border: Border.all(color: p.hairline),
-                    ),
-                    clipBehavior: Clip.antiAlias,
-                    child: OpenUIRenderer(
-                      key: ValueKey('openui-list-$generation-${item.id}'),
-                      submitted: ref.watch(
-                        chatControllerProvider.select((s) => s.cards.contains('feed-${item.id}')),
-                      ),
-                      document: parseOpenUI(item.openuiDsl!),
-                      cardId: 'feed-${item.id}',
-                      feedItemId: item.id,
-                      inBubble: true,
-                      onSubmit: (actionId, payload) => notifier.submitOpenUIAction(
-                        item: item,
-                        expectedGeneration: generation,
-                        actionId: actionId,
-                        payload: payload,
-                      ),
-                    ),
-                  ),
-                ],
-                const SizedBox(height: 2),
-                FeedActionBar(
-                  liked: item.isLiked,
-                  onLike: () => unawaited(_handleLike(notifier)),
-                  onTalk: onTalk,
-                  topic: item.topic,
-                ),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class FeedDetailPage extends ConsumerStatefulWidget {
-  const FeedDetailPage({
-    super.key,
-    required this.item,
-    required this.onTalk,
-    this.openedGeneration,
-  });
-
-  final FeedItem item;
-  final ValueChanged<FeedItem> onTalk;
-  final int? openedGeneration;
-
-  @override
-  ConsumerState<FeedDetailPage> createState() => _FeedDetailPageState();
-}
-
-class _FeedDetailPageState extends ConsumerState<FeedDetailPage> {
-  late final int _openedGeneration;
-  bool _closingStale = false;
-
-  void _closeStaleRoute() {
-    if (_closingStale || !mounted) return;
-    _closingStale = true;
-    final route = ModalRoute.of(context);
-    if (route != null && route.isActive) {
-      Navigator.of(context).removeRoute(route);
-    }
-  }
-
-  @override
-  void initState() {
-    super.initState();
-    _openedGeneration = widget.openedGeneration ?? ref.read(feedControllerProvider).generation;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
-      if (ref.read(feedControllerProvider).generation != _openedGeneration) {
-        _closeStaleRoute();
-        return;
-      }
-      final current = ref
-              .read(feedControllerProvider)
-              .items
-              .where((entry) => entry.id == widget.item.id)
-              .firstOrNull ??
-          widget.item;
-      if (!current.isRead) {
-        unawaited(
-          ref
-              .read(feedControllerProvider.notifier)
-              .markRead(current, expectedGeneration: _openedGeneration),
-        );
-      }
-    });
-  }
-
-  Future<void> _handleLike(FeedItem current) async {
-    final notifier = ref.read(feedControllerProvider.notifier);
-    if (!current.isRead) {
-      await notifier.markRead(current, expectedGeneration: _openedGeneration);
-    }
-    await notifier.toggleLike(current, expectedGeneration: _openedGeneration);
-  }
-
-  Future<void> _handleDislike(FeedItem current) async {
-    final ok = await ref
-        .read(feedControllerProvider.notifier)
-        .dislike(current, expectedGeneration: _openedGeneration);
-    if (!ok || !mounted) return;
-    final messenger = ScaffoldMessenger.of(context);
-    Navigator.of(context).pop();
-    messenger
-      ..hideCurrentSnackBar()
-      ..showSnackBar(
-        const SnackBar(content: Text('已标记不感兴趣')),
-      );
-  }
-
-  Future<void> _copyBody(FeedItem current) async {
-    final text = current.contentMd.trim().isNotEmpty
-        ? current.contentMd.trim()
-        : current.summary.trim();
-    await Clipboard.setData(ClipboardData(text: text));
-    if (!mounted) return;
-    ScaffoldMessenger.of(context)
-      ..hideCurrentSnackBar()
-      ..showSnackBar(
-        const SnackBar(content: Text('已复制正文')),
-      );
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    ref.listen<int>(feedControllerProvider.select((s) => s.generation), (_, nextGen) {
-      if (nextGen != _openedGeneration && mounted) {
-        _closeStaleRoute();
-      }
-    });
-    final p = context.talaria;
-    final textTheme = Theme.of(context).textTheme;
-    final state = ref.watch(feedControllerProvider);
-    final staleSession = state.generation != _openedGeneration;
-    if (staleSession) {
-      WidgetsBinding.instance.addPostFrameCallback((_) => _closeStaleRoute());
-      return Scaffold(
-        backgroundColor: p.canvas,
-        appBar: AppBar(
-          backgroundColor: p.canvas,
-          surfaceTintColor: Colors.transparent,
-          title: Text(
-            '动态详情',
-            style: textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
-          ),
-        ),
-        body: Center(
-          child: Text(
-            '连接已切换，正在关闭…',
-            style: textTheme.bodySmall?.copyWith(color: p.textSubtle),
-          ),
-        ),
-      );
-    }
-    final current = state.items.where((e) => e.id == widget.item.id).firstOrNull ?? widget.item;
-    final notifier = ref.read(feedControllerProvider.notifier);
-    final cleanTopic = current.topic?.trim() ?? '';
-    final hasBody = current.contentMd.trim().isNotEmpty;
-    final showSummaryCallout =
-        current.summary.trim().isNotEmpty && current.summary.trim() != current.contentMd.trim();
-    final hasMedia = extractFeedMediaItems(current.media).isNotEmpty;
-    final fileAttachments = extractFeedFileAttachments(current.media);
-    final openui = current.openuiDsl?.trim() ?? '';
-
-    return Scaffold(
-      backgroundColor: p.canvas,
-      appBar: AppBar(
-        backgroundColor: p.canvas,
-        surfaceTintColor: Colors.transparent,
-        title: Text(
-          '动态详情',
-          style: textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
-        ),
-      ),
-      body: Column(
-        children: [
-          if (state.error != null)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                decoration: BoxDecoration(
-                  color: p.dangerSoft,
-                  borderRadius: BorderRadius.circular(14),
-                ),
-                child: Row(
-                  children: [
-                    Icon(Icons.error_outline_rounded, size: 15, color: p.danger),
-                    const SizedBox(width: 6),
-                    Expanded(
-                      child: Text(
-                        state.error!,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: textTheme.labelSmall?.copyWith(color: p.danger),
-                      ),
-                    ),
-                    IconButton(
-                      tooltip: '关闭提示',
-                      visualDensity: VisualDensity.compact,
-                      constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
-                      onPressed: notifier.clearError,
-                      icon: Icon(Icons.close_rounded, size: 16, color: p.danger),
-                    ),
-                  ],
+          // Top meta row: low-saturation topic capsule + unread dot + time + overflow menu
+          Row(
+            children: [
+              FeedTopicBadge(
+                key: ValueKey('feed-topic-badge-${item.id}'),
+                topic: item.topic,
+                unread: !item.isRead,
+                important: isImportant,
+                itemId: item.id,
+              ),
+              const Spacer(),
+              Text(
+                formatFeedRelativeTime(item.createdAt),
+                style: textTheme.labelSmall?.copyWith(
+                  color: p.textSubtle,
+                  fontFeatures: const [FontFeature.tabularFigures()],
                 ),
               ),
-            ),
-          Expanded(
-            child: ListView(
-              padding: const EdgeInsets.fromLTRB(18, 8, 18, 28),
-              children: [
-                Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    FeedTopicBadge(
-                      key: ValueKey('feed-topic-badge-${current.id}'),
-                      topic: current.topic,
-                      important: current.priority == 'important',
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Padding(
-                        padding: const EdgeInsets.only(top: 4),
-                        child: Row(
-                          children: [
-                            Expanded(
-                              child: cleanTopic.isEmpty
-                                  ? const SizedBox.shrink()
-                                  : Text(
-                                      '#$cleanTopic',
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: textTheme.labelMedium?.copyWith(
-                                        color: p.accent,
-                                        fontWeight: FontWeight.w700,
-                                      ),
-                                    ),
-                            ),
-                            const SizedBox(width: 8),
-                            Text(
-                              formatFeedRelativeTime(current.createdAt),
-                              style: textTheme.labelSmall?.copyWith(
-                                color: p.textSubtle,
-                                fontFeatures: const [FontFeature.tabularFigures()],
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 12),
-                SelectableText(
-                  current.title,
-                  style: textTheme.headlineSmall?.copyWith(
-                    fontWeight: FontWeight.w800,
-                    height: 1.3,
+              const SizedBox(width: 2),
+              SizedBox(
+                width: 34,
+                height: 32,
+                child: PopupMenuButton<_FeedMenuAction>(
+                  key: ValueKey('feed-menu-${item.id}'),
+                  tooltip: '更多',
+                  padding: EdgeInsets.zero,
+                  icon: Icon(
+                    Icons.more_horiz_rounded,
+                    size: 18,
+                    color: p.textSubtle,
                   ),
-                ),
-                if (showSummaryCallout) ...[
-                  const SizedBox(height: 14),
-                  Container(
-                    padding: const EdgeInsets.all(14),
-                    decoration: BoxDecoration(
-                      color: p.surfaceSoft,
-                      borderRadius: BorderRadius.circular(18),
-                    ),
-                    child: SelectableText(
-                      current.summary.trim(),
-                      style: textTheme.bodyMedium?.copyWith(
-                        color: p.textMuted,
-                        height: 1.55,
-                      ),
-                    ),
-                  ),
-                ],
-                if (hasBody) ...[
-                  const SizedBox(height: 16),
-                  MarkdownView(
-                    current.contentMd,
-                    baseStyle: textTheme.bodyMedium?.copyWith(
-                      color: p.textPrimary,
-                      height: 1.65,
-                    ),
-                  ),
-                ] else if (!showSummaryCallout && current.summary.trim().isNotEmpty) ...[
-                  const SizedBox(height: 16),
-                  SelectableText(
-                    current.summary.trim(),
-                    style: textTheme.bodyMedium?.copyWith(
-                      color: p.textPrimary,
-                      height: 1.65,
-                    ),
-                  ),
-                ],
-                if (hasMedia) ...[
-                  const SizedBox(height: 16),
-                  FeedMediaGallery(
-                    key: ValueKey('feed-media-gallery-${current.id}'),
-                    media: current.media,
-                    itemId: current.id,
-                  ),
-                ],
-                if (fileAttachments.isNotEmpty) ...[
-                  const SizedBox(height: 16),
-                  AttachmentList(attachments: fileAttachments),
-                ],
-                if (openui.isNotEmpty) ...[
-                  const SizedBox(height: 16),
-                  Container(
-                    decoration: BoxDecoration(
-                      color: p.surfaceSoft,
-                      borderRadius: BorderRadius.circular(16),
-                      border: Border.all(color: p.hairline),
-                    ),
-                    clipBehavior: Clip.antiAlias,
-                    child: OpenUIRenderer(
-                      key: ValueKey('openui-detail-$_openedGeneration-${current.id}'),
-                      submitted: ref.watch(
-                        chatControllerProvider.select((s) => s.cards.contains('feed-${current.id}')),
-                      ),
-                      document: parseOpenUI(current.openuiDsl!),
-                      cardId: 'feed-${current.id}',
-                      feedItemId: current.id,
-                      inBubble: true,
-                      onSubmit: (actionId, payload) => notifier.submitOpenUIAction(
-                        item: current,
-                        expectedGeneration: _openedGeneration,
-                        actionId: actionId,
-                        payload: payload,
-                      ),
-                    ),
-                  ),
-                ],
-              ],
-            ),
-          ),
-          Container(
-            color: p.canvas,
-            child: SafeArea(
-              top: false,
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(12, 4, 8, 4),
-                child: FeedActionBar(
-                  liked: current.isLiked,
-                  onLike: () => unawaited(_handleLike(current)),
-                  onTalk: () {
-                    Navigator.of(context).pop();
-                    widget.onTalk(current);
+                  iconSize: 18,
+                  position: PopupMenuPosition.under,
+                  onSelected: (action) {
+                    switch (action) {
+                      case _FeedMenuAction.openSource:
+                        handleCardTap();
+                      case _FeedMenuAction.dislike:
+                        unawaited(_handleDislike(context, notifier));
+                      case _FeedMenuAction.copy:
+                        unawaited(_copyContent(context));
+                    }
                   },
-                  trailing: SizedBox(
-                    width: 40,
-                    height: 44,
-                    child: PopupMenuButton<_FeedMenuAction>(
-                      tooltip: '更多',
-                      padding: EdgeInsets.zero,
-                      icon: Icon(
-                        Icons.more_horiz_rounded,
-                        size: 20,
-                        color: p.textSubtle,
+                  itemBuilder: (_) => [
+                    if (sources.isNotEmpty)
+                      PopupMenuItem(
+                        value: _FeedMenuAction.openSource,
+                        height: 40,
+                        child: Text(
+                          sources.length == 1 ? '打开原文' : '查看来源 (${sources.length})',
+                        ),
                       ),
-                      iconSize: 20,
-                      position: PopupMenuPosition.under,
-                      onSelected: (action) {
-                        switch (action) {
-                          case _FeedMenuAction.dislike:
-                            unawaited(_handleDislike(current));
-                          case _FeedMenuAction.copy:
-                            unawaited(_copyBody(current));
-                          case _FeedMenuAction.detail:
-                            break;
-                        }
-                      },
-                      itemBuilder: (_) => const [
-                        PopupMenuItem(
-                          value: _FeedMenuAction.dislike,
-                          height: 40,
-                          child: Text('不感兴趣（减少同类推荐）'),
-                        ),
-                        PopupMenuItem(
-                          value: _FeedMenuAction.copy,
-                          height: 40,
-                          child: Text('复制正文'),
-                        ),
-                      ],
+                    const PopupMenuItem(
+                      value: _FeedMenuAction.dislike,
+                      height: 40,
+                      child: Text('不感兴趣（减少同类推荐）'),
                     ),
-                  ),
+                    const PopupMenuItem(
+                      value: _FeedMenuAction.copy,
+                      height: 40,
+                      child: Text('复制内容'),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          // Title (full width, routes by source count: 0=mark read, 1=open URL, >=2=source sheet)
+          GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: handleCardTap,
+            child: Text(
+              item.title,
+              maxLines: 3,
+              overflow: TextOverflow.ellipsis,
+              style: textTheme.titleMedium?.copyWith(
+                fontSize: 16,
+                fontWeight: FontWeight.w700,
+                height: 1.36,
+                color: p.textPrimary,
+              ),
+            ),
+          ),
+          if (hasBody) ...[
+            const SizedBox(height: 6),
+            FeedBodySection(
+              item: item,
+              onTapBody: handleCardTap,
+              onExpand: () {
+                if (!item.isRead) {
+                  unawaited(notifier.markRead(item, expectedGeneration: generation));
+                }
+              },
+              onLinkTap: onOpenUrl,
+            ),
+          ],
+          if (hasMedia) ...[
+            const SizedBox(height: 10),
+            FeedMediaGallery(
+              key: ValueKey('feed-media-gallery-${item.id}'),
+              media: item.media,
+              itemId: item.id,
+            ),
+          ],
+          if (fileAttachments.isNotEmpty) ...[
+            const SizedBox(height: 6),
+            AttachmentList(attachments: fileAttachments),
+          ],
+          if (openui.isNotEmpty) ...[
+            const SizedBox(height: 10),
+            Container(
+              decoration: BoxDecoration(
+                color: p.surfaceSoft,
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(color: p.hairline),
+              ),
+              clipBehavior: Clip.antiAlias,
+              child: OpenUIRenderer(
+                key: ValueKey('openui-list-$generation-${item.id}'),
+                submitted: ref.watch(
+                  chatControllerProvider.select((s) => s.cards.contains('feed-${item.id}')),
+                ),
+                document: parseOpenUI(item.openuiDsl!),
+                cardId: 'feed-${item.id}',
+                feedItemId: item.id,
+                inBubble: true,
+                onSubmit: (actionId, payload) => notifier.submitOpenUIAction(
+                  item: item,
+                  expectedGeneration: generation,
+                  actionId: actionId,
+                  payload: payload,
                 ),
               ),
             ),
+          ],
+          const SizedBox(height: 4),
+          FeedActionBar(
+            itemId: item.id,
+            liked: item.isLiked,
+            onLike: () => unawaited(_handleLike(notifier)),
+            onTalk: onTalk,
+            sourceLabel: sourceLabel,
+            onOpenSource: sources.isNotEmpty ? handleCardTap : null,
           ),
         ],
       ),

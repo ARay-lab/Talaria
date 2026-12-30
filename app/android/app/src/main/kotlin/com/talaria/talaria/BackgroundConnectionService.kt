@@ -171,8 +171,8 @@ class BackgroundConnectionService : Service() {
     }
 
     private fun connectionStatusText(): String = when {
-        connected -> "后台静默运行中"
-        reconnectPending -> "正在重新连接…"
+        connected -> "保持消息实时接收"
+        reconnectPending -> "正在恢复连接…"
         else -> "正在连接…"
     }
 

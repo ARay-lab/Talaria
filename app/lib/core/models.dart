@@ -222,6 +222,7 @@ class FeedItem {
     this.contentMd = '',
     this.openuiDsl,
     this.media = const [],
+    this.sourceUrls = const [],
     this.sourceTag = 'agent',
     this.priority = 'normal',
     this.topic,
@@ -240,6 +241,7 @@ class FeedItem {
   final String contentMd;
   final String? openuiDsl;
   final List<Map<String, dynamic>> media;
+  final List<String> sourceUrls;
   final String sourceTag;
   final String priority;
   final String? topic;
@@ -268,6 +270,7 @@ class FeedItem {
       contentMd: '${json['content_md'] ?? ''}',
       openuiDsl: json['openui_dsl']?.toString(),
       media: _asMapList(json['media']),
+      sourceUrls: _asStringList(json['source_urls']),
       sourceTag: '${json['source_tag'] ?? 'agent'}',
       priority: '${json['priority'] ?? 'normal'}',
       topic: _parseOptionalString(json['topic']),
@@ -288,6 +291,7 @@ class FeedItem {
     'content_md': contentMd,
     'openui_dsl': openuiDsl,
     'media': media,
+    'source_urls': sourceUrls,
     'source_tag': sourceTag,
     'priority': priority,
     'topic': topic,
@@ -301,6 +305,7 @@ class FeedItem {
   };
 
   FeedItem copyWith({
+    List<String>? sourceUrls,
     bool? isRead,
     bool? isStarred,
     String? feedback,
@@ -316,6 +321,7 @@ class FeedItem {
       contentMd: contentMd,
       openuiDsl: openuiDsl,
       media: media,
+      sourceUrls: sourceUrls ?? this.sourceUrls,
       sourceTag: sourceTag,
       priority: priority,
       topic: topic,
@@ -906,9 +912,10 @@ class GoalItem {
     this.updatedAt = '',
     this.subgoals = const [],
     this.latestLog,
+    List<GoalLog>? recentLogs,
     this.logCount = 0,
     this.lastActivityAt,
-  });
+  }) : _recentLogs = recentLogs ?? const [];
 
   final int id;
   final int? parentId;
@@ -922,15 +929,23 @@ class GoalItem {
   final String updatedAt;
   final List<GoalItem> subgoals;
   final GoalLog? latestLog;
+  final List<GoalLog> _recentLogs;
   final int logCount;
   final String? lastActivityAt;
 
+  List<GoalLog> get recentLogs {
+    if (_recentLogs.isNotEmpty) return _recentLogs;
+    if (latestLog != null) return [latestLog!];
+    return const [];
+  }
+
   bool get isActive => status == 'active';
-  bool get isCompleted => status == 'completed';
+  bool get isCompleted => status == 'completed' || status == 'archived';
   bool get isSubgoal => parentId != null;
   List<GoalItem> get activeSubgoals =>
       subgoals.where((s) => s.isActive).toList(growable: false);
   int get completedSubgoalCount => subgoals.where((s) => s.isCompleted).length;
+  bool get isArchived => isCompleted;
   String? get sortedActivityAt =>
       (lastActivityAt != null && lastActivityAt!.isNotEmpty)
           ? lastActivityAt
@@ -939,9 +954,12 @@ class GoalItem {
   factory GoalItem.fromJson(Map<String, dynamic> json) {
     final rawProgress = json['progress'];
     final rawLatest = json['latest_log'];
-    final latest = rawLatest == null
-        ? null
-        : _asMap(rawLatest);
+    final latestMap = rawLatest == null ? null : _asMap(rawLatest);
+    final parsedLatest =
+        latestMap != null && latestMap.isNotEmpty ? GoalLog.fromJson(latestMap) : null;
+    final parsedRecent = _asMapList(json['recent_logs'])
+        .map(GoalLog.fromJson)
+        .toList(growable: false);
     return GoalItem(
       id: _asInt(json['id']),
       parentId: json['parent_id'] == null ? null : _asInt(json['parent_id']),
@@ -958,9 +976,8 @@ class GoalItem {
       subgoals: _asMapList(json['subgoals'])
           .map((e) => GoalItem.fromJson(e))
           .toList(growable: false),
-      latestLog: latest != null && latest.isNotEmpty
-          ? GoalLog.fromJson(latest)
-          : null,
+      latestLog: parsedLatest ?? parsedRecent.firstOrNull,
+      recentLogs: parsedRecent,
       logCount: _asInt(json['log_count']),
       lastActivityAt: _parseOptionalString(json['last_activity_at']),
     );
@@ -979,6 +996,7 @@ class GoalItem {
         'updated_at': updatedAt,
         'subgoals': subgoals.map((s) => s.toJson()).toList(),
         'latest_log': latestLog?.toJson(),
+        'recent_logs': recentLogs.map((l) => l.toJson()).toList(),
         'log_count': logCount,
         'last_activity_at': lastActivityAt,
       };
@@ -995,6 +1013,8 @@ class GoalItem {
     List<GoalItem>? subgoals,
     GoalLog? latestLog,
     bool clearLatestLog = false,
+    List<GoalLog>? recentLogs,
+    bool clearRecentLogs = false,
     int? logCount,
     String? lastActivityAt,
   }) {
@@ -1011,6 +1031,7 @@ class GoalItem {
       updatedAt: updatedAt ?? this.updatedAt,
       subgoals: subgoals ?? this.subgoals,
       latestLog: clearLatestLog ? null : (latestLog ?? this.latestLog),
+      recentLogs: clearRecentLogs ? const [] : (recentLogs ?? _recentLogs),
       logCount: logCount ?? this.logCount,
       lastActivityAt: lastActivityAt ?? this.lastActivityAt,
     );
@@ -1018,9 +1039,14 @@ class GoalItem {
 }
 
 class GoalsList {
-  const GoalsList({this.items = const [], this.activeCount = 0});
+  const GoalsList({
+    this.items = const [],
+    this.activeCount = 0,
+    this.archivedCount = 0,
+  });
   final List<GoalItem> items;
   final int activeCount;
+  final int archivedCount;
 
   factory GoalsList.fromJson(Map<String, dynamic> json) {
     return GoalsList(
@@ -1028,12 +1054,14 @@ class GoalsList {
           .map((e) => GoalItem.fromJson(e))
           .toList(growable: false),
       activeCount: _asInt(json['active_count']),
+      archivedCount: _asInt(json['archived_count']),
     );
   }
 
   Map<String, dynamic> toJson() => {
         'items': items.map((e) => e.toJson()).toList(),
         'active_count': activeCount,
+        'archived_count': archivedCount,
       };
 }
 

@@ -324,8 +324,9 @@ void main() {
     await tester.tap(find.text('随机唤醒'));
     await tester.pumpAndSettle();
     expect(find.text('启用随机唤醒'), findsOneWidget);
-    expect(find.text('保存设置'), findsOneWidget);
-    expect(find.text('今日状态与最近记录'), findsOneWidget);
+    expect(find.byKey(const ValueKey('wakeup-save-bar')), findsNothing);
+    expect(find.text('今日状态'), findsOneWidget);
+    expect(find.text('调试与运行记录'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
@@ -384,6 +385,8 @@ void main() {
   testWidgets('missing wakeup profile allows preflight but disables force', (tester) async {
     final api = await openWakeupSettings(tester, configured: false);
     expect(find.text('服务端未配置唤醒'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('wakeup-debug-toggle')));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('强制试唤醒一次'));
     await tester.pumpAndSettle();
     expect(api.triggers, isEmpty);
@@ -399,6 +402,9 @@ void main() {
     await api.patchWakeupSettings({'enabled': false, 'quiet_start': '22:15'});
     await tester.tap(find.byTooltip('增加每日消息条数上限'));
     await tester.pump();
+    expect(find.byKey(const ValueKey('wakeup-save-bar')), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('wakeup-debug-toggle')));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('试跑预检'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('保存设置'));
@@ -418,27 +424,26 @@ void main() {
     expect(find.text('08:30'), findsOneWidget);
     expect(find.text('每日唤醒上限'), findsOneWidget);
     expect(find.text('每日消息条数上限'), findsOneWidget);
+    expect(find.byKey(const ValueKey('wakeup-save-bar')), findsNothing);
     final switchFinder = find.byType(Switch);
     expect(tester.widget<Switch>(switchFinder).value, isTrue);
     await tester.tap(switchFinder);
     await tester.pump();
     expect(tester.widget<Switch>(switchFinder).value, isFalse);
+    expect(find.byKey(const ValueKey('wakeup-save-bar')), findsOneWidget);
 
     await tester.tap(find.byTooltip('增加每日唤醒上限'));
     await tester.pump();
     await tester.tap(find.byTooltip('增加每日消息条数上限'));
     await tester.pump();
 
-    // Status & logs
-    expect(find.text('今日状态与最近记录'), findsOneWidget);
+    // Status summary visible; debug/logs folded initially.
+    expect(find.text('今日状态'), findsOneWidget);
     expect(find.text('今日已唤醒'), findsOneWidget);
     expect(find.text('3 次'), findsOneWidget);
     expect(find.text('今日已发送'), findsOneWidget);
     expect(find.text('3 条'), findsOneWidget);
-    expect(find.text('已发送'), findsOneWidget);
-    expect(find.text('静默时段'), findsOneWidget);
-    expect(find.text('当前处于静默时段 23:00–08:30'), findsOneWidget);
-    expect(find.text('消息 #77'), findsOneWidget);
+    expect(find.text('试跑预检'), findsNothing);
 
     // Advanced settings are collapsed initially.
     expect(find.text('冷却时长（小时）'), findsNothing);
@@ -460,6 +465,15 @@ void main() {
     expect(saved['max_messages_per_day'], 5);
     expect(saved['custom_prompt'], '每天提醒喝水');
     expect(find.text('随机唤醒设置已保存'), findsOneWidget);
+    expect(find.byKey(const ValueKey('wakeup-save-bar')), findsNothing);
+
+    // Expand debug & logs section
+    await tester.tap(find.byKey(const ValueKey('wakeup-debug-toggle')));
+    await tester.pumpAndSettle();
+    expect(find.text('已发送'), findsOneWidget);
+    expect(find.text('静默时段'), findsOneWidget);
+    expect(find.text('当前处于静默时段 23:00–08:30'), findsOneWidget);
+    expect(find.text('消息 #77'), findsOneWidget);
 
     // Trigger buttons
     await tester.tap(find.text('试跑预检'));

@@ -393,10 +393,17 @@ class _InteractionReceiptCardState extends State<InteractionReceiptCard> {
         color: p.elevated,
         borderRadius: widget.borderRadius,
         border: Border.all(
-          color: widget.highlighted ? p.accent : p.accent.withValues(alpha: 0.24),
-          width: widget.highlighted ? 1.6 : 1.0,
+          color: p.accent.withValues(alpha: 0.24),
+          width: 1.0,
         ),
         boxShadow: p.cardShadow,
+      ),
+      foregroundDecoration: BoxDecoration(
+        borderRadius: widget.borderRadius,
+        border: Border.all(
+          color: widget.highlighted ? p.accent : p.accent.withValues(alpha: 0),
+          width: 1.6,
+        ),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,

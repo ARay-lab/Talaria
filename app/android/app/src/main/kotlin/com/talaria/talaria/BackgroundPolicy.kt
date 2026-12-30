@@ -42,13 +42,12 @@ object BackgroundPolicy {
     /**
      * Maps a server notification level + event type to an Android channel.
      * Returns null when the event should not surface a notification.
+     * Feed events are strictly silent and never surface OS notifications.
      */
     fun channelFor(type: String, level: String): String? {
+        if (type.startsWith("feed.")) return null
         val lvl = level.trim().lowercase()
         if (lvl.isEmpty() || lvl == "silent") return null
-        if (type.startsWith("feed.")) {
-            return if (lvl == "urgent" || lvl == "important") CHANNEL_URGENT else CHANNEL_FEED
-        }
         return when (lvl) {
             "urgent" -> CHANNEL_URGENT
             "important" -> CHANNEL_PROACTIVE
@@ -116,6 +115,35 @@ object BackgroundPolicy {
     }
 
     /**
+     * Resolves an assistant avatar URL (absolute http/https or server-relative path)
+     * against [baseUrl]. Rejects empty strings and non-http schemes (e.g. file://).
+     */
+    fun resolveAvatarUrl(baseUrl: String, avatarUrl: String): String? {
+        val raw = avatarUrl.trim()
+        if (raw.isEmpty()) return null
+        if (raw.startsWith("https://") || raw.startsWith("http://")) {
+            return raw
+        }
+        if (raw.startsWith("/")) {
+            val base = baseUrl.trim().trimEnd('/')
+            if (base.startsWith("https://") || base.startsWith("http://")) {
+                return "$base$raw"
+            }
+        }
+        return null
+    }
+
+    /**
+     * Returns true only when [resolvedAvatarUrl] shares the same origin as [baseUrl],
+     * ensuring Bearer tokens are never sent to third-party image hosts.
+     */
+    fun shouldAttachBearerToken(baseUrl: String, resolvedAvatarUrl: String): Boolean {
+        val base = baseUrl.trim().trimEnd('/')
+        if (base.isEmpty()) return false
+        return resolvedAvatarUrl == base || resolvedAvatarUrl.startsWith("$base/")
+    }
+
+    /**
      * Parses a server WSS envelope `{event_id, type, notify, payload}`.
      * Heartbeats/pongs, malformed frames and unknown frames yield null so the
      * service can skip them without crashing or moving the cursor.
@@ -148,6 +176,7 @@ object ServicePrefs {
     private const val KEY_BASE_URL = "base_url"
     private const val KEY_TOKEN = "token"
     private const val KEY_ASSISTANT = "assistant_name"
+    private const val KEY_ASSISTANT_AVATAR = "assistant_avatar_url"
     private const val KEY_ENABLED = "enabled"
     private const val KEY_LAST_EVENT = "last_event_id"
     @Volatile private var visible = false
@@ -163,6 +192,7 @@ object ServicePrefs {
     fun baseUrl(context: Context): String = prefs(context).getString(KEY_BASE_URL, "")?.trim().orEmpty()
     fun token(context: Context): String = prefs(context).getString(KEY_TOKEN, "")?.trim().orEmpty()
     fun assistantName(context: Context): String = prefs(context).getString(KEY_ASSISTANT, "Hermes")?.ifBlank { "Hermes" } ?: "Hermes"
+    fun assistantAvatarUrl(context: Context): String = prefs(context).getString(KEY_ASSISTANT_AVATAR, "")?.trim().orEmpty()
     fun isConfigured(context: Context): Boolean = baseUrl(context).isNotEmpty() && token(context).isNotEmpty()
     fun isEnabled(context: Context): Boolean = prefs(context).getBoolean(KEY_ENABLED, true)
     fun lastEventId(context: Context): Long = prefs(context).getLong(KEY_LAST_EVENT, 0L)
@@ -177,7 +207,13 @@ object ServicePrefs {
 
     fun isAppForeground(): Boolean = visible
 
-    fun saveConfig(context: Context, baseUrl: String, token: String, assistantName: String?) {
+    fun saveConfig(
+        context: Context,
+        baseUrl: String,
+        token: String,
+        assistantName: String?,
+        assistantAvatarUrl: String? = null,
+    ) {
         val editor = prefs(context).edit()
             .putString(KEY_BASE_URL, baseUrl.trim())
             .putString(KEY_TOKEN, token.trim())
@@ -185,6 +221,7 @@ object ServicePrefs {
             editor.remove("bootstrap_server").remove("bootstrap_cursor")
         }
         if (!assistantName.isNullOrBlank()) editor.putString(KEY_ASSISTANT, assistantName.trim())
+        if (assistantAvatarUrl != null) editor.putString(KEY_ASSISTANT_AVATAR, assistantAvatarUrl.trim())
         editor.apply()
     }
 

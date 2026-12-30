@@ -265,6 +265,9 @@ void main() {
           ),
         ),
       );
+      // Expand advanced section to access manual avatar URL field.
+      await tester.tap(find.byKey(const ValueKey('avatar-advanced-toggle')));
+      await tester.pump();
       final fields = find.byType(TextField);
       await tester.enterText(editName ? fields.first : fields.last,
           editName ? '新名字' : 'https://example.com/new.png');
@@ -356,6 +359,8 @@ void main() {
     );
     await tester.pumpAndSettle();
 
+    await tester.tap(find.byKey(const ValueKey('avatar-advanced-toggle')));
+    await tester.pumpAndSettle();
     final fields = tester.widgetList<TextField>(find.byType(TextField)).toList();
     expect(fields.first.controller!.text, '服务端助手');
     expect(fields.last.controller!.text, '/api/v1/attachments/old.png');

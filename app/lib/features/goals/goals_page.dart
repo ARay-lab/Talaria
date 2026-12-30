@@ -48,17 +48,49 @@ void startGoalChatCreation(WidgetRef ref, VoidCallback? onOpenChat) {
   onOpenChat?.call();
 }
 
-Future<GoalItem?> showGoalCreateSheet(
+void quoteGoalToChat(WidgetRef ref, GoalItem item, VoidCallback? onOpenChat) {
+  final latest = item.recentLogs.firstOrNull ?? item.latestLog;
+  final content = item.description.trim().isNotEmpty
+      ? item.description.trim()
+      : (latest?.contentMd.trim() ?? '');
+  ref.read(pendingQuoteProvider.notifier).set(
+        PendingQuote(
+          title: item.title,
+          content: content,
+          goalId: item.id,
+          chatGeneration: ref.read(chatControllerProvider).generation,
+        ),
+      );
+  onOpenChat?.call();
+}
+
+Future<bool> confirmDeleteGoalDialog(
   BuildContext context, {
-  VoidCallback? onOpenChat,
-}) {
-  return showModalBottomSheet<GoalItem>(
+  required String title,
+}) async {
+  final result = await showDialog<bool>(
     context: context,
-    isScrollControlled: true,
-    useSafeArea: true,
-    backgroundColor: context.talaria.elevated,
-    builder: (_) => GoalCreateSheet(onOpenChat: onOpenChat),
+    builder: (ctx) {
+      final p = ctx.talaria;
+      return AlertDialog(
+        backgroundColor: p.elevated,
+        title: Text('删除「$title」？'),
+        content: const Text('目标下的所有时间线动态都会一并删除，无法恢复。'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('取消'),
+          ),
+          TextButton(
+            style: TextButton.styleFrom(foregroundColor: p.danger),
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('删除'),
+          ),
+        ],
+      );
+    },
   );
+  return result == true;
 }
 
 class GoalsPage extends ConsumerStatefulWidget {
@@ -89,10 +121,44 @@ class _GoalsPageState extends ConsumerState<GoalsPage> {
     );
   }
 
-  void _createManually() {
-    unawaited(
-      showGoalCreateSheet(context, onOpenChat: widget.onOpenChat),
-    );
+  void _showSnack(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  Future<void> _toggleMute(GoalItem item) async {
+    try {
+      await ref.read(goalsControllerProvider.notifier).updateGoal(item.id, {
+        'allow_proactive': !item.allowProactive,
+      });
+      _showSnack(item.allowProactive ? '已开启静音跟进' : '已关闭静音跟进');
+    } catch (e) {
+      _showSnack('更新失败：$e');
+    }
+  }
+
+  Future<void> _archiveGoal(GoalItem item) async {
+    try {
+      await ref.read(goalsControllerProvider.notifier).updateGoal(item.id, {
+        'status': 'archived',
+      });
+      _showSnack('已归档目标');
+    } catch (e) {
+      _showSnack('归档失败：$e');
+    }
+  }
+
+  Future<void> _deleteGoal(GoalItem item) async {
+    final confirmed = await confirmDeleteGoalDialog(context, title: item.title);
+    if (!confirmed || !mounted) return;
+    try {
+      await ref.read(goalsControllerProvider.notifier).deleteGoal(item.id);
+      _showSnack('已删除目标');
+    } catch (e) {
+      _showSnack('删除失败：$e');
+    }
   }
 
   @override
@@ -104,129 +170,293 @@ class _GoalsPageState extends ConsumerState<GoalsPage> {
     final bottomInset = MediaQuery.viewPaddingOf(context).bottom;
     final topPad = widget.topContentPadding;
 
-    return Column(
+    return Stack(
       children: [
-        Padding(
-          padding: EdgeInsets.fromLTRB(16, topPad, 16, 8),
-          child: Center(
-            child: SegmentedPill<String>(
-              options: const [('active', '进行中'), ('completed', '已完成')],
-              value: state.filter,
-              compact: true,
-              onChanged: (value) {
-                unawaited(
-                  ref.read(goalsControllerProvider.notifier).setFilter(value),
-                );
-              },
-            ),
+        Positioned.fill(
+          child: RefreshIndicator(
+            edgeOffset: topPad,
+            onRefresh: () => ref.read(goalsControllerProvider.notifier).refresh(),
+            child: items.isEmpty
+                ? ListView(
+                    physics: const AlwaysScrollableScrollPhysics(),
+                    padding: EdgeInsets.fromLTRB(
+                      28,
+                      topPad + 72,
+                      28,
+                      24 + bottomInset,
+                    ),
+                    children: [
+                      if (state.loading)
+                        const Center(
+                          child: TalariaWingMark(size: 36, animated: true),
+                        )
+                      else
+                        _GoalsEmptyState(
+                          onChatCreate: () => startGoalChatCreation(
+                            ref,
+                            widget.onOpenChat,
+                          ),
+                        ),
+                    ],
+                  )
+                : ListView.builder(
+                    physics: const AlwaysScrollableScrollPhysics(),
+                    padding: EdgeInsets.fromLTRB(
+                      16,
+                      topPad + (state.error != null ? 54 : 8),
+                      16,
+                      24 + bottomInset,
+                    ),
+                    itemCount: items.length,
+                    itemBuilder: (context, index) {
+                      final item = items[index];
+                      return _GoalCard(
+                        key: ValueKey('goal-card-${item.id}'),
+                        item: item,
+                        onTap: () => quoteGoalToChat(ref, item, widget.onOpenChat),
+                        onViewDetail: () => unawaited(_openDetail(item)),
+                        onToggleMute: () => unawaited(_toggleMute(item)),
+                        onArchiveOrRestore: () => unawaited(_archiveGoal(item)),
+                        onDelete: () => unawaited(_deleteGoal(item)),
+                      );
+                    },
+                  ),
           ),
         ),
-        Expanded(
-          child: Stack(
-            children: [
-              Positioned.fill(
-                child: RefreshIndicator(
-                  edgeOffset: topPad,
-                  onRefresh: () =>
-                      ref.read(goalsControllerProvider.notifier).refresh(),
-                  child: items.isEmpty
-                      ? ListView(
-                          physics: const AlwaysScrollableScrollPhysics(),
-                          padding: EdgeInsets.fromLTRB(
-                            28,
-                            40,
-                            28,
-                            24 + bottomInset,
-                          ),
-                          children: [
-                            if (state.loading)
-                              const Center(
-                                child: TalariaWingMark(size: 36, animated: true),
-                              )
-                            else
-                              _GoalsEmptyState(
-                                completed: state.filter == 'completed',
-                                onCreate: _createManually,
-                                onChatCreate: () => startGoalChatCreation(
-                                  ref,
-                                  widget.onOpenChat,
-                                ),
-                              ),
-                          ],
-                        )
-                      : ListView.builder(
-                          physics: const AlwaysScrollableScrollPhysics(),
-                          padding: EdgeInsets.fromLTRB(
-                            16,
-                            6,
-                            16,
-                            24 + bottomInset,
-                          ),
-                          itemCount: items.length,
-                          itemBuilder: (context, index) {
-                            final item = items[index];
-                            return _GoalCard(
-                              key: ValueKey('goal-card-${item.id}'),
-                              item: item,
-                              onTap: () => unawaited(_openDetail(item)),
-                            );
-                          },
-                        ),
-                ),
+        if (state.error != null)
+          Positioned(
+            top: topPad + 4,
+            left: 16,
+            right: 16,
+            child: Container(
+              padding: const EdgeInsets.symmetric(
+                horizontal: 12,
+                vertical: 8,
               ),
-              if (state.error != null)
-                Positioned(
-                  top: 4,
-                  left: 16,
-                  right: 16,
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 8,
-                    ),
-                    decoration: BoxDecoration(
-                      color: p.dangerSoft,
-                      borderRadius: BorderRadius.circular(14),
-                    ),
-                    child: Row(
-                      children: [
-                        Icon(
-                          Icons.error_outline_rounded,
-                          size: 15,
-                          color: p.danger,
-                        ),
-                        const SizedBox(width: 6),
-                        Expanded(
-                          child: Text(
-                            state.error!,
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                            style: textTheme.labelSmall?.copyWith(
-                              color: p.danger,
-                            ),
-                          ),
-                        ),
-                      ],
+              decoration: BoxDecoration(
+                color: p.dangerSoft,
+                borderRadius: BorderRadius.circular(14),
+              ),
+              child: Row(
+                children: [
+                  Icon(
+                    Icons.error_outline_rounded,
+                    size: 15,
+                    color: p.danger,
+                  ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      state.error!,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: textTheme.labelSmall?.copyWith(
+                        color: p.danger,
+                      ),
                     ),
                   ),
-                ),
-            ],
+                ],
+              ),
+            ),
           ),
-        ),
       ],
     );
   }
 }
 
-class _GoalsEmptyState extends StatelessWidget {
-  const _GoalsEmptyState({
-    required this.completed,
-    required this.onCreate,
-    required this.onChatCreate,
-  });
+class ArchivedGoalsPage extends ConsumerStatefulWidget {
+  const ArchivedGoalsPage({super.key, required this.onOpenChat});
 
-  final bool completed;
-  final VoidCallback onCreate;
+  final VoidCallback onOpenChat;
+
+  @override
+  ConsumerState<ArchivedGoalsPage> createState() => _ArchivedGoalsPageState();
+}
+
+class _ArchivedGoalsPageState extends ConsumerState<ArchivedGoalsPage> {
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      unawaited(ref.read(goalsControllerProvider.notifier).loadArchived());
+    });
+  }
+
+  void _showSnack(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  Future<void> _openDetail(GoalItem item) async {
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => GoalDetailPage(
+          goalId: item.id,
+          initial: item,
+          onOpenChat: widget.onOpenChat,
+        ),
+      ),
+    );
+  }
+
+  Future<void> _restoreGoal(GoalItem item) async {
+    try {
+      await ref.read(goalsControllerProvider.notifier).updateGoal(item.id, {
+        'status': 'active',
+      });
+      _showSnack('已恢复进行中');
+    } catch (e) {
+      _showSnack('恢复失败：$e');
+    }
+  }
+
+  Future<void> _deleteGoal(GoalItem item) async {
+    final confirmed = await confirmDeleteGoalDialog(context, title: item.title);
+    if (!confirmed || !mounted) return;
+    try {
+      await ref.read(goalsControllerProvider.notifier).deleteGoal(item.id);
+      _showSnack('已删除目标');
+    } catch (e) {
+      _showSnack('删除失败：$e');
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final state = ref.watch(goalsControllerProvider);
+    final p = context.talaria;
+    final textTheme = Theme.of(context).textTheme;
+    final items = state.archivedItems;
+    final bottomInset = MediaQuery.viewPaddingOf(context).bottom;
+
+    return Scaffold(
+      backgroundColor: p.canvas,
+      body: Column(
+        children: [
+          SafeArea(
+            bottom: false,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 10),
+              child: Row(
+                children: [
+                  FloatingCircleButton(
+                    tooltip: '返回',
+                    onPressed: () => Navigator.of(context).maybePop(),
+                    icon: const Icon(Icons.arrow_back_ios_new_rounded, size: 18),
+                  ),
+                  Expanded(
+                    child: Center(
+                      child: Text(
+                        '已归档目标',
+                        style: textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 48),
+                ],
+              ),
+            ),
+          ),
+          if (state.archivedError != null)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      '归档加载失败：${state.archivedError}',
+                      maxLines: 3,
+                      overflow: TextOverflow.ellipsis,
+                      style: textTheme.bodySmall?.copyWith(color: p.danger),
+                    ),
+                  ),
+                  TextButton(
+                    onPressed: () => ref.read(goalsControllerProvider.notifier).loadArchived(),
+                    child: const Text('重试'),
+                  ),
+                ],
+              ),
+            ),
+          Expanded(
+            child: RefreshIndicator(
+              onRefresh: () =>
+                  ref.read(goalsControllerProvider.notifier).loadArchived(),
+              child: items.isEmpty
+                  ? ListView(
+                      physics: const AlwaysScrollableScrollPhysics(),
+                      padding: EdgeInsets.fromLTRB(28, 72, 28, 24 + bottomInset),
+                      children: [
+                        if (state.archivedLoading)
+                          const Center(
+                            child: TalariaWingMark(size: 36, animated: true),
+                          )
+                        else if (state.archivedError == null) ...[
+                          Center(
+                            child: Container(
+                              width: 56,
+                              height: 56,
+                              decoration: BoxDecoration(
+                                color: p.surfaceSoft,
+                                shape: BoxShape.circle,
+                              ),
+                              child: Icon(
+                                Icons.archive_outlined,
+                                size: 26,
+                                color: p.textSubtle,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(height: 16),
+                          Text(
+                            '还没有归档的目标',
+                            textAlign: TextAlign.center,
+                            style: textTheme.titleMedium?.copyWith(
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          const SizedBox(height: 6),
+                          Text(
+                            '告一段落或长期封存的目标会安静地留在这里。',
+                            textAlign: TextAlign.center,
+                            style: textTheme.bodySmall?.copyWith(
+                              color: p.textMuted,
+                              height: 1.55,
+                            ),
+                          ),
+                        ],
+                      ],
+                    )
+                  : ListView.builder(
+                      physics: const AlwaysScrollableScrollPhysics(),
+                      padding: EdgeInsets.fromLTRB(16, 4, 16, 24 + bottomInset),
+                      itemCount: items.length,
+                      itemBuilder: (context, index) {
+                        final item = items[index];
+                        return _GoalCard(
+                          key: ValueKey('archived-goal-card-${item.id}'),
+                          item: item,
+                          archived: true,
+                          onTap: () => unawaited(_openDetail(item)),
+                          onViewDetail: () => unawaited(_openDetail(item)),
+                          onArchiveOrRestore: () => unawaited(_restoreGoal(item)),
+                          onDelete: () => unawaited(_deleteGoal(item)),
+                        );
+                      },
+                    ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _GoalsEmptyState extends StatelessWidget {
+  const _GoalsEmptyState({required this.onChatCreate});
+
   final VoidCallback onChatCreate;
 
   @override
@@ -243,242 +473,207 @@ class _GoalsEmptyState extends StatelessWidget {
             shape: BoxShape.circle,
           ),
           child: Icon(
-            completed ? Icons.check_circle_outline_rounded : Icons.flag_outlined,
+            Icons.flag_outlined,
             size: 27,
             color: p.textSubtle,
           ),
         ),
         const SizedBox(height: 16),
         Text(
-          completed ? '还没有完成的目标' : '还没有进行中的目标',
+          '还没有进行中的目标',
           textAlign: TextAlign.center,
           style: textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
         ),
         const SizedBox(height: 6),
         Text(
-          completed
-              ? '完成的目标会安静地留在这里，随时回看走过的路。'
-              : '按主题长期维护的上下文，不用急着拆成待办。从一个想法开始就好。',
+          '不用填表单，和助手自然聊起一个长期想坚持的方向就好。',
           textAlign: TextAlign.center,
           style: textTheme.bodySmall?.copyWith(
             color: p.textMuted,
             height: 1.6,
           ),
         ),
-        if (!completed) ...[
-          const SizedBox(height: 22),
-          FilledButton.tonalIcon(
-            onPressed: onCreate,
-            icon: const Icon(Icons.add_rounded, size: 18),
-            label: const Text('手动创建'),
-          ),
-          const SizedBox(height: 10),
-          TextButton.icon(
-            onPressed: onChatCreate,
-            icon: const Icon(Icons.auto_awesome_rounded, size: 17),
-            label: const Text('和助手聊着建'),
-          ),
-        ],
+        const SizedBox(height: 22),
+        FilledButton.icon(
+          key: const ValueKey('goals-empty-chat-button'),
+          onPressed: onChatCreate,
+          icon: const Icon(Icons.auto_awesome_rounded, size: 17),
+          label: const Text('和助手聊着建立新目标'),
+        ),
       ],
     );
   }
 }
 
 class _GoalCard extends StatelessWidget {
-  const _GoalCard({super.key, required this.item, required this.onTap});
+  const _GoalCard({
+    super.key,
+    required this.item,
+    required this.onTap,
+    required this.onViewDetail,
+    required this.onArchiveOrRestore,
+    required this.onDelete,
+    this.onToggleMute,
+    this.archived = false,
+  });
 
   final GoalItem item;
   final VoidCallback onTap;
+  final VoidCallback onViewDetail;
+  final VoidCallback? onToggleMute;
+  final VoidCallback onArchiveOrRestore;
+  final VoidCallback onDelete;
+  final bool archived;
 
   @override
   Widget build(BuildContext context) {
     final p = context.talaria;
     final textTheme = Theme.of(context).textTheme;
-    final preview = goalMarkdownPreview(item.description, maxLength: 90);
-    final latest = item.latestLog;
-    final previewStep = item.subgoals.isNotEmpty
-        ? item.subgoals
-            .map((sub) => '${sub.isCompleted ? '✓ ' : ''}${sub.title}')
-            .join(' · ')
-        : '';
-    final activityTime = latest?.createdAt ?? item.sortedActivityAt;
+    final timelineLogs = item.recentLogs.take(2).toList(growable: false);
 
     return Container(
       margin: const EdgeInsets.only(bottom: 12),
       decoration: BoxDecoration(
         color: p.elevated,
-        borderRadius: BorderRadius.circular(24),
+        borderRadius: BorderRadius.circular(22),
+        border: Border.all(color: p.hairline),
         boxShadow: p.cardShadow,
       ),
       child: Material(
         color: Colors.transparent,
-        borderRadius: BorderRadius.circular(24),
+        borderRadius: BorderRadius.circular(22),
         child: InkWell(
-          borderRadius: BorderRadius.circular(24),
+          borderRadius: BorderRadius.circular(22),
           onTap: onTap,
           child: Padding(
-            padding: const EdgeInsets.fromLTRB(18, 16, 16, 14),
+            padding: const EdgeInsets.fromLTRB(16, 14, 8, 14),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisSize: MainAxisSize.min,
               children: [
                 Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+                  crossAxisAlignment: CrossAxisAlignment.center,
                   children: [
-                    Padding(
-                      padding: const EdgeInsets.only(top: 2),
-                      child: StatusDot(
-                        color: item.isCompleted ? p.success : p.accent,
-                        size: 7,
-                        useBrandGradient: item.isActive,
-                      ),
+                    StatusDot(
+                      color: archived ? p.textSubtle : p.accent,
+                      size: 7,
+                      useBrandGradient: !archived && item.isActive,
                     ),
-                    const SizedBox(width: 8),
+                    const SizedBox(width: 9),
                     Expanded(
-                      child: Text(
-                        item.title,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: textTheme.titleMedium?.copyWith(
-                          fontWeight: FontWeight.w700,
-                          height: 1.3,
-                        ),
+                      child: Row(
+                        children: [
+                          Flexible(
+                            child: Text(
+                              item.title,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: textTheme.titleMedium?.copyWith(
+                                fontSize: 15.5,
+                                fontWeight: FontWeight.w700,
+                                height: 1.3,
+                                color: archived ? p.textMuted : p.textPrimary,
+                              ),
+                            ),
+                          ),
+                          if (!archived && !item.allowProactive) ...[
+                            const SizedBox(width: 6),
+                            Tooltip(
+                              message: '静音跟进',
+                              child: Icon(
+                                Icons.notifications_off_outlined,
+                                size: 14.5,
+                                color: p.textSubtle,
+                              ),
+                            ),
+                          ],
+                        ],
                       ),
                     ),
-                    const SizedBox(width: 8),
-                    Text(
-                      formatGoalRelativeTime(activityTime),
-                      style: textTheme.labelSmall?.copyWith(
-                        color: p.textSubtle,
-                        fontFeatures: const [FontFeature.tabularFigures()],
+                    SizedBox(
+                      width: 36,
+                      height: 32,
+                      child: PopupMenuButton<String>(
+                        key: ValueKey('goal-card-menu-${item.id}'),
+                        tooltip: '目标操作',
+                        padding: EdgeInsets.zero,
+                        icon: Icon(
+                          Icons.more_horiz_rounded,
+                          size: 19,
+                          color: p.textSubtle,
+                        ),
+                        position: PopupMenuPosition.under,
+                        onSelected: (value) {
+                          switch (value) {
+                            case 'detail':
+                              onViewDetail();
+                            case 'mute':
+                              onToggleMute?.call();
+                            case 'archive':
+                              onArchiveOrRestore();
+                            case 'delete':
+                              onDelete();
+                          }
+                        },
+                        itemBuilder: (_) => [
+                          const PopupMenuItem(
+                            value: 'detail',
+                            height: 40,
+                            child: Text('查看详情'),
+                          ),
+                          if (!archived && onToggleMute != null)
+                            PopupMenuItem(
+                              value: 'mute',
+                              height: 40,
+                              child: Text(
+                                item.allowProactive ? '开启静音跟进' : '关闭静音跟进',
+                              ),
+                            ),
+                          PopupMenuItem(
+                            value: 'archive',
+                            height: 40,
+                            child: Text(archived ? '恢复进行中' : '归档目标'),
+                          ),
+                          const PopupMenuDivider(),
+                          PopupMenuItem(
+                            value: 'delete',
+                            height: 40,
+                            child: Text(
+                              '删除',
+                              style: TextStyle(color: p.danger),
+                            ),
+                          ),
+                        ],
                       ),
                     ),
                   ],
                 ),
-                if (!item.allowProactive || item.isCompleted) ...[
-                  const SizedBox(height: 8),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 6,
-                    children: [
-                      if (!item.allowProactive)
-                        _SmallBadge(
-                          icon: Icons.notifications_off_outlined,
-                          label: '静音跟进',
-                          color: p.textSubtle,
-                          background: p.surfaceSoft,
-                        ),
-                      if (item.isCompleted)
-                        _SmallBadge(
-                          icon: Icons.check_circle_outline_rounded,
-                          label: '已完成',
-                          color: p.success,
-                          background: p.successSoft,
-                        ),
-                    ],
-                  ),
-                ],
-                if (preview.isNotEmpty) ...[
-                  const SizedBox(height: 8),
-                  Text(
-                    preview,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: textTheme.bodySmall?.copyWith(
-                      color: p.textMuted,
-                      height: 1.5,
-                    ),
-                  ),
-                ],
-                if (item.subgoals.isNotEmpty) ...[
-                  const SizedBox(height: 10),
-                  Container(
-                    width: double.infinity,
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 9,
-                    ),
-                    decoration: BoxDecoration(
-                      color: p.surfaceSoft,
-                      borderRadius: BorderRadius.circular(14),
-                    ),
-                    child: Row(
+                const SizedBox(height: 10),
+                if (timelineLogs.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.only(right: 8),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
                       children: [
-                        Icon(
-                          Icons.stairs_outlined,
-                          size: 15,
-                          color: p.textSubtle,
-                        ),
-                        const SizedBox(width: 7),
-                        Expanded(
-                          child: Text(
-                            previewStep,
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                            style: textTheme.labelSmall?.copyWith(
-                              color: p.textMuted,
-                              height: 1.4,
-                            ),
+                        for (var i = 0; i < timelineLogs.length; i++)
+                          _MiniTimelineRow(
+                            log: timelineLogs[i],
+                            isFirst: i == 0,
+                            isLast: i == timelineLogs.length - 1,
                           ),
-                        ),
-                        const SizedBox(width: 8),
-                        Text(
-                          '${item.completedSubgoalCount}/${item.subgoals.length}',
-                          style: textTheme.labelSmall?.copyWith(
-                            color: p.textSubtle,
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
                       ],
                     ),
-                  ),
-                ],
-                const SizedBox(height: 12),
-                Divider(color: p.hairline, height: 1),
-                const SizedBox(height: 10),
-                if (latest != null)
-                  Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Icon(
-                        latest.isAgent
-                            ? Icons.auto_awesome_rounded
-                            : Icons.edit_note_rounded,
-                        size: 15,
-                        color: latest.isAgent ? p.accent : p.textSubtle,
-                      ),
-                      const SizedBox(width: 7),
-                      Expanded(
-                        child: Text(
-                          '${latest.authorLabel}：${goalMarkdownPreview(latest.contentMd, maxLength: 80)}',
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                          style: textTheme.bodySmall?.copyWith(
-                            color: p.textMuted,
-                            height: 1.45,
-                          ),
-                        ),
-                      ),
-                    ],
                   )
                 else
-                  Row(
-                    children: [
-                      Icon(
-                        Icons.notes_rounded,
-                        size: 15,
+                  Padding(
+                    padding: const EdgeInsets.only(left: 16, right: 8),
+                    child: Text(
+                      archived ? '暂无动态记录' : '点击即可与助手聊聊进展',
+                      style: textTheme.bodySmall?.copyWith(
                         color: p.textSubtle,
+                        fontSize: 13,
                       ),
-                      const SizedBox(width: 7),
-                      Expanded(
-                        child: Text(
-                          '还没有动态，点进去记一笔',
-                          style: textTheme.bodySmall?.copyWith(
-                            color: p.textSubtle,
-                          ),
-                        ),
-                      ),
-                    ],
+                    ),
                   ),
               ],
             ),
@@ -489,242 +684,92 @@ class _GoalCard extends StatelessWidget {
   }
 }
 
-class _SmallBadge extends StatelessWidget {
-  const _SmallBadge({
-    required this.icon,
-    required this.label,
-    required this.color,
-    required this.background,
+class _MiniTimelineRow extends StatelessWidget {
+  const _MiniTimelineRow({
+    required this.log,
+    required this.isFirst,
+    required this.isLast,
   });
 
-  final IconData icon;
-  final String label;
-  final Color color;
-  final Color background;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3.5),
-      decoration: BoxDecoration(
-        color: background,
-        borderRadius: BorderRadius.circular(999),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(icon, size: 12, color: color),
-          const SizedBox(width: 4),
-          Text(
-            label,
-            style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                  color: color,
-                  fontWeight: FontWeight.w600,
-                  fontSize: 10.5,
-                ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class GoalCreateSheet extends ConsumerStatefulWidget {
-  const GoalCreateSheet({super.key, this.onOpenChat});
-
-  final VoidCallback? onOpenChat;
-
-  @override
-  ConsumerState<GoalCreateSheet> createState() => _GoalCreateSheetState();
-}
-
-class _GoalCreateSheetState extends ConsumerState<GoalCreateSheet> {
-  final _title = TextEditingController();
-  final _description = TextEditingController();
-  bool _allowProactive = true;
-  bool _saving = false;
-  String? _error;
-
-  @override
-  void dispose() {
-    _title.dispose();
-    _description.dispose();
-    super.dispose();
-  }
-
-  void _chatCreate() {
-    final onOpenChat = widget.onOpenChat;
-    Navigator.of(context).pop();
-    ref.read(draftProvider.notifier).set('我想聊聊一个新目标：');
-    onOpenChat?.call();
-  }
-
-  Future<void> _submit() async {
-    if (_saving) return;
-    final title = _title.text.trim();
-    if (title.isEmpty) {
-      setState(() => _error = '先写下目标标题，或者和助手聊聊');
-      return;
-    }
-    setState(() {
-      _saving = true;
-      _error = null;
-    });
-    try {
-      final goal = await ref
-          .read(goalsControllerProvider.notifier)
-          .createGoal(
-            title: title,
-            description: _description.text.trim(),
-            allowProactive: _allowProactive,
-          );
-      if (!mounted) return;
-      Navigator.of(context).pop(goal);
-    } catch (e) {
-      if (mounted) {
-        setState(() {
-          _saving = false;
-          _error = '创建失败：$e';
-        });
-      }
-    }
-  }
+  final GoalLog log;
+  final bool isFirst;
+  final bool isLast;
 
   @override
   Widget build(BuildContext context) {
     final p = context.talaria;
     final textTheme = Theme.of(context).textTheme;
-    return Padding(
-      padding: EdgeInsets.fromLTRB(
-        20,
-        6,
-        20,
-        MediaQuery.viewInsetsOf(context).bottom + 20,
-      ),
-      child: SingleChildScrollView(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Row(
+    final dotColor = log.isAgent ? p.accent : p.textSubtle;
+    final time = formatGoalRelativeTime(log.createdAt);
+
+    return IntrinsicHeight(
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          SizedBox(
+            width: 16,
+            child: Stack(
+              alignment: Alignment.topCenter,
               children: [
-                Expanded(
-                  child: Text(
-                    '新建目标',
-                    style: textTheme.titleMedium?.copyWith(
-                      fontWeight: FontWeight.w700,
+                if (!(isFirst && isLast))
+                  Positioned(
+                    top: isFirst ? 9 : 0,
+                    bottom: isLast ? null : 0,
+                    height: isLast ? 9 : null,
+                    child: Container(width: 1.4, color: p.hairline),
+                  ),
+                Positioned(
+                  top: 6,
+                  child: Container(
+                    width: 6,
+                    height: 6,
+                    decoration: BoxDecoration(
+                      color: dotColor,
+                      shape: BoxShape.circle,
                     ),
                   ),
                 ),
-                IconButton(
-                  tooltip: '取消',
-                  onPressed: _saving ? null : () => Navigator.of(context).pop(),
-                  icon: Icon(Icons.close_rounded, color: p.textSubtle, size: 20),
-                ),
               ],
             ),
-            const SizedBox(height: 6),
-            Material(
-              color: Colors.transparent,
-              borderRadius: BorderRadius.circular(18),
-              child: InkWell(
-                borderRadius: BorderRadius.circular(18),
-                onTap: _saving ? null : _chatCreate,
-                child: Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 14,
-                    vertical: 12,
+          ),
+          const SizedBox(width: 6),
+          Expanded(
+            child: Padding(
+              padding: EdgeInsets.only(bottom: isLast ? 0 : 8),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(
+                    child: Text(
+                      goalMarkdownPreview(log.contentMd, maxLength: 90),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: textTheme.bodySmall?.copyWith(
+                        color: p.textMuted,
+                        fontSize: 13.5,
+                        height: 1.42,
+                      ),
+                    ),
                   ),
-                  decoration: BoxDecoration(
-                    color: p.accentSoft,
-                    borderRadius: BorderRadius.circular(18),
-                  ),
-                  child: Row(
-                    children: [
-                      Icon(Icons.auto_awesome_rounded, size: 18, color: p.accent),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Text(
-                              '和助手聊着建',
-                              style: textTheme.labelLarge?.copyWith(
-                                color: p.accent,
-                                fontWeight: FontWeight.w700,
-                              ),
-                            ),
-                            const SizedBox(height: 2),
-                            Text(
-                              '说不清也没关系，聊着聊着就成形了',
-                              style: textTheme.labelSmall?.copyWith(
-                                color: p.textMuted,
-                              ),
-                            ),
-                          ],
+                  if (time.isNotEmpty) ...[
+                    const SizedBox(width: 8),
+                    Padding(
+                      padding: const EdgeInsets.only(top: 2),
+                      child: Text(
+                        time,
+                        style: textTheme.labelSmall?.copyWith(
+                          color: p.textSubtle,
+                          fontSize: 11,
+                          fontFeatures: const [FontFeature.tabularFigures()],
                         ),
                       ),
-                      Icon(Icons.chevron_right_rounded, size: 18, color: p.accent),
-                    ],
-                  ),
-                ),
+                    ),
+                  ],
+                ],
               ),
             ),
-            const SizedBox(height: 16),
-            TextField(
-              key: const ValueKey('goal-title-field'),
-              controller: _title,
-              autofocus: true,
-              textInputAction: TextInputAction.next,
-              decoration: const InputDecoration(
-                labelText: '目标标题',
-                hintText: '比如：长期保持精力稳定',
-              ),
-            ),
-            const SizedBox(height: 12),
-            TextField(
-              key: const ValueKey('goal-description-field'),
-              controller: _description,
-              minLines: 3,
-              maxLines: 6,
-              decoration: const InputDecoration(
-                labelText: '想法 / 初心与当前路径',
-                hintText: '为什么想做、现在打算怎么走，都可以慢慢写…',
-                alignLabelWithHint: true,
-              ),
-            ),
-            const SizedBox(height: 8),
-            SwitchListTile(
-              contentPadding: EdgeInsets.zero,
-              title: const Text('允许助手主动跟进'),
-              subtitle: const Text('仅在随机唤醒窗口里，合适时温和问候，不强制打卡'),
-              value: _allowProactive,
-              onChanged: _saving
-                  ? null
-                  : (value) => setState(() => _allowProactive = value),
-            ),
-            if (_error != null) ...[
-              const SizedBox(height: 6),
-              Text(
-                _error!,
-                style: textTheme.labelSmall?.copyWith(color: p.danger),
-              ),
-            ],
-            const SizedBox(height: 14),
-            FilledButton(
-              key: const ValueKey('goal-create-submit'),
-              onPressed: _saving ? null : _submit,
-              child: _saving
-                  ? const SizedBox(
-                      width: 18,
-                      height: 18,
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    )
-                  : const Text('创建'),
-            ),
-          ],
-        ),
+          ),
+        ],
       ),
     );
   }

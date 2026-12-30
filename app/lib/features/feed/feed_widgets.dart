@@ -9,6 +9,7 @@ import '../../core/links.dart';
 import '../../core/models.dart';
 import '../../core/theme.dart';
 import '../chat/image_preview.dart';
+import '../chat/markdown_view.dart';
 
 String formatFeedRelativeTime(String createdAt, {DateTime? now}) {
   final parsed = DateTime.tryParse(createdAt);
@@ -26,9 +27,26 @@ String formatFeedRelativeTime(String createdAt, {DateTime? now}) {
   return '${two(local.month)}-${two(local.day)}';
 }
 
-IconData feedTopicIcon(String? topic) {
+enum _TopicCategory {
+  health,
+  ai,
+  tech,
+  homelab,
+  finance,
+  life,
+  reading,
+  news,
+  sport,
+  food,
+  travel,
+  work,
+  learn,
+  other,
+}
+
+_TopicCategory _classifyFeedTopic(String? topic) {
   final value = topic?.trim().toLowerCase() ?? '';
-  if (value.isEmpty) return Icons.auto_stories_outlined;
+  if (value.isEmpty) return _TopicCategory.other;
   final latinTokens = RegExp(r'[a-z0-9]+')
       .allMatches(value)
       .map((m) => m.group(0)!)
@@ -41,47 +59,102 @@ IconData feedTopicIcon(String? topic) {
         return value.contains(key);
       });
   if (hasAny(const ['health', '健康', '养生', '医疗', '睡眠', 'wellness', 'sleep'])) {
-    return Icons.spa_outlined;
+    return _TopicCategory.health;
   }
   if (hasAny(const ['ai', '人工智能', '大模型', 'llm', '智能'])) {
-    return Icons.auto_awesome_outlined;
+    return _TopicCategory.ai;
   }
   if (hasAny(const ['tech', '技术', '科技', '编程', 'code', '开发', '工程'])) {
-    return Icons.memory_rounded;
+    return _TopicCategory.tech;
   }
   if (hasAny(const ['homelab', 'server', '服务器', '运维', 'infra', 'docker', 'nas', '网络'])) {
-    return Icons.dns_outlined;
+    return _TopicCategory.homelab;
   }
   if (hasAny(const ['finance', '金融', '财经', '理财', '投资', '股票', 'money'])) {
-    return Icons.account_balance_wallet_outlined;
+    return _TopicCategory.finance;
   }
   if (hasAny(const ['life', '生活', '日常', '家庭', 'home'])) {
-    return Icons.wb_sunny_outlined;
+    return _TopicCategory.life;
   }
   if (hasAny(const ['reading', '阅读', '读书', 'book'])) {
-    return Icons.menu_book_outlined;
+    return _TopicCategory.reading;
   }
   if (hasAny(const ['news', '资讯', '新闻', '时事'])) {
-    return Icons.newspaper_outlined;
+    return _TopicCategory.news;
   }
   if (hasAny(const ['sport', '运动', '健身', '跑步', '锻炼'])) {
-    return Icons.directions_run_outlined;
+    return _TopicCategory.sport;
   }
   if (hasAny(const ['food', '美食', '饮食', '食谱', 'recipe'])) {
-    return Icons.restaurant_outlined;
+    return _TopicCategory.food;
   }
   if (hasAny(const ['travel', '旅行', '旅游'])) {
-    return Icons.flight_takeoff_rounded;
+    return _TopicCategory.travel;
   }
   if (hasAny(const ['work', '工作', '职场', 'career'])) {
-    return Icons.work_outline_rounded;
+    return _TopicCategory.work;
   }
   if (hasAny(const ['learn', '学习', '课程', 'study'])) {
-    return Icons.school_outlined;
+    return _TopicCategory.learn;
   }
-  return Icons.auto_stories_outlined;
+  return _TopicCategory.other;
 }
 
+IconData feedTopicIcon(String? topic) {
+  return switch (_classifyFeedTopic(topic)) {
+    _TopicCategory.health => Icons.spa_outlined,
+    _TopicCategory.ai => Icons.auto_awesome_outlined,
+    _TopicCategory.tech => Icons.memory_rounded,
+    _TopicCategory.homelab => Icons.dns_outlined,
+    _TopicCategory.finance => Icons.account_balance_wallet_outlined,
+    _TopicCategory.life => Icons.wb_sunny_outlined,
+    _TopicCategory.reading => Icons.menu_book_outlined,
+    _TopicCategory.news => Icons.newspaper_outlined,
+    _TopicCategory.sport => Icons.directions_run_outlined,
+    _TopicCategory.food => Icons.restaurant_outlined,
+    _TopicCategory.travel => Icons.flight_takeoff_rounded,
+    _TopicCategory.work => Icons.work_outline_rounded,
+    _TopicCategory.learn => Icons.school_outlined,
+    _TopicCategory.other => Icons.auto_stories_outlined,
+  };
+}
+
+/// Low-saturation topic color pair (foreground, soft background) tuned for
+/// light and dark surfaces without shouting over the content.
+(Color fg, Color bg) feedTopicColors(
+  String? topic,
+  TalariaPalette p,
+  Brightness brightness,
+) {
+  final dark = brightness == Brightness.dark;
+  return switch (_classifyFeedTopic(topic)) {
+    _TopicCategory.health || _TopicCategory.sport => dark
+        ? (const Color(0xFF6EE7B7), const Color(0x1E34D399))
+        : (const Color(0xFF1F6E50), const Color(0x161F6E50)),
+    _TopicCategory.ai => dark
+        ? (const Color(0xFFB4A3FF), const Color(0x228466FF))
+        : (const Color(0xFF5340B8), const Color(0x145340B8)),
+    _TopicCategory.tech || _TopicCategory.homelab => dark
+        ? (const Color(0xFF7CC4FA), const Color(0x1E38BDF8))
+        : (const Color(0xFF235D9F), const Color(0x14235D9F)),
+    _TopicCategory.finance => dark
+        ? (const Color(0xFFF3C97A), const Color(0x1EEAB308))
+        : (const Color(0xFF8A5A12), const Color(0x168A5A12)),
+    _TopicCategory.life || _TopicCategory.food || _TopicCategory.travel => dark
+        ? (const Color(0xFFF4A896), const Color(0x1EF97316))
+        : (const Color(0xFF964B38), const Color(0x15964B38)),
+    _TopicCategory.reading || _TopicCategory.learn => dark
+        ? (const Color(0xFF67D5C7), const Color(0x1E14B8A6))
+        : (const Color(0xFF1D6B68), const Color(0x151D6B68)),
+    _TopicCategory.news || _TopicCategory.work => dark
+        ? (const Color(0xFFB6C2DA), const Color(0x1E94A3B8))
+        : (const Color(0xFF475569), const Color(0x14475569)),
+    _TopicCategory.other => (p.textMuted, p.surfaceSoft),
+  };
+}
+
+/// Low-saturation topic capsule (icon + topic label) with an adjacent unread
+/// indicator dot when unread.
 class FeedTopicBadge extends StatelessWidget {
   const FeedTopicBadge({
     super.key,
@@ -99,46 +172,312 @@ class FeedTopicBadge extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = context.talaria;
-    return SizedBox(
-      width: 34,
-      height: 34,
-      child: Stack(
-        clipBehavior: Clip.none,
-        children: [
-          Container(
-            width: 34,
-            height: 34,
-            decoration: BoxDecoration(
-              color: p.surfaceSoft,
-              borderRadius: BorderRadius.circular(12),
-            ),
-            alignment: Alignment.center,
-            child: Icon(
-              feedTopicIcon(topic),
-              size: 17,
-              color: p.accent.withValues(alpha: 0.88),
-            ),
+    final brightness = Theme.of(context).brightness;
+    final (fg, bg) = feedTopicColors(topic, p, brightness);
+    final label = topic?.trim().isNotEmpty == true ? topic!.trim() : '动态';
+
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+          decoration: BoxDecoration(
+            color: bg,
+            borderRadius: BorderRadius.circular(999),
           ),
-          if (unread)
-            Positioned(
-              top: -2,
-              right: -2,
-              child: Container(
-                key: itemId == null ? null : ValueKey('feed-unread-dot-$itemId'),
-                width: 8,
-                height: 8,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  color: important ? p.warning : null,
-                  gradient: important ? null : TalariaBrandColors.wingGradient,
-                  border: Border.all(color: p.canvas, width: 1.2),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(feedTopicIcon(topic), size: 13.5, color: fg),
+              const SizedBox(width: 5),
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 140),
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                        color: fg,
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w600,
+                        height: 1.15,
+                      ),
                 ),
               ),
+            ],
+          ),
+        ),
+        if (unread) ...[
+          const SizedBox(width: 7),
+          Container(
+            key: itemId == null ? null : ValueKey('feed-unread-dot-$itemId'),
+            width: 7.5,
+            height: 7.5,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: important ? p.warning : null,
+              gradient: important ? null : TalariaBrandColors.wingGradient,
             ),
+          ),
         ],
+      ],
+    );
+  }
+}
+
+class FeedSourceLink {
+  const FeedSourceLink({
+    required this.url,
+    required this.title,
+    required this.domain,
+    required this.displayUrl,
+  });
+
+  final String url;
+  final String title;
+  final String domain;
+  final String displayUrl;
+}
+
+final _bareHttpUrlPattern = RegExp(r'''https?://[^\s<>"'`)\]]+''');
+final _markdownImagePattern = RegExp(r'!\[[^\]]*\]\([^)]*\)');
+
+String _trimTrailingUrlPunctuation(String raw) {
+  var value = raw.trim();
+  const trailing = '.,;:!?。，；：！？、》」』】）';
+  while (value.isNotEmpty) {
+    final last = value[value.length - 1];
+    if (trailing.contains(last)) {
+      value = value.substring(0, value.length - 1);
+      continue;
+    }
+    if (last == ')' &&
+        '('.allMatches(value).length < ')'.allMatches(value).length) {
+      value = value.substring(0, value.length - 1);
+      continue;
+    }
+    break;
+  }
+  return value;
+}
+
+String _normalizeFeedSourceKey(String raw) {
+  final trimmed = raw.trim();
+  final uri = Uri.tryParse(trimmed);
+  if (uri == null) return trimmed;
+  final scheme = uri.scheme.toLowerCase();
+  final host = uri.host.toLowerCase();
+  var path = uri.path;
+  if (path == '/' || (path.length > 1 && path.endsWith('/'))) {
+    path = path.substring(0, path.length - 1);
+  }
+  return uri.replace(scheme: scheme, host: host, path: path).toString();
+}
+
+String _formatFeedSourceDisplayUrl(String rawUrl) {
+  final trimmed = rawUrl.trim();
+  final uri = Uri.tryParse(trimmed);
+  if (uri == null || uri.host.isEmpty) return trimmed;
+  final host = uri.host.toLowerCase().startsWith('www.')
+      ? uri.host.substring(4)
+      : uri.host;
+  var path = uri.path;
+  if (path == '/' || (path.length > 1 && path.endsWith('/'))) {
+    path = path.substring(0, path.length - 1);
+  }
+  return path.isEmpty ? host : '$host$path';
+}
+
+/// Collects deduplicated, safe external http/https sources for a feed item by
+/// merging [FeedItem.sourceUrls] with inline Markdown links and bare URLs in
+/// [FeedItem.contentMd] and [FeedItem.summary]. Prefers inline Markdown link
+/// titles when available, falling back to concise `domain/path`.
+List<FeedSourceLink> resolveFeedSources(FeedItem item) {
+  final inlineTitles = <String, String>{};
+  final bodyCandidates = <(String url, String? title)>[];
+
+  void scanMarkdown(String raw) {
+    if (raw.trim().isEmpty) return;
+    final withoutImages = raw.replaceAll(_markdownImagePattern, ' ');
+    for (final token in _parseFeedInlineTokens(withoutImages)) {
+      final href = token.href?.trim();
+      if (href == null || !isSafeHttpUrl(href)) continue;
+      final key = _normalizeFeedSourceKey(href);
+      final label = token.text.trim();
+      final usableLabel = label.isNotEmpty && _normalizeFeedSourceKey(label) != key
+          ? label
+          : null;
+      if (usableLabel != null) {
+        inlineTitles.putIfAbsent(key, () => usableLabel);
+      }
+      bodyCandidates.add((href, usableLabel));
+    }
+    for (final match in _bareHttpUrlPattern.allMatches(withoutImages)) {
+      final candidate = _trimTrailingUrlPunctuation(match.group(0) ?? '');
+      if (isSafeHttpUrl(candidate)) {
+        bodyCandidates.add((candidate, null));
+      }
+    }
+  }
+
+  scanMarkdown(item.contentMd);
+  scanMarkdown(item.summary);
+
+  final results = <FeedSourceLink>[];
+  final seen = <String>{};
+
+  void addSource(String rawUrl, {String? preferredTitle}) {
+    final cleaned = rawUrl.trim();
+    if (!isSafeHttpUrl(cleaned)) return;
+    final key = _normalizeFeedSourceKey(cleaned);
+    if (!seen.add(key)) return;
+    final domain = feedUrlDomain(cleaned) ?? '';
+    final displayUrl = _formatFeedSourceDisplayUrl(cleaned);
+    final label = preferredTitle?.trim();
+    final title = (label != null && label.isNotEmpty)
+        ? label
+        : (inlineTitles[key] ?? (displayUrl.isNotEmpty ? displayUrl : cleaned));
+    results.add(
+      FeedSourceLink(
+        url: cleaned,
+        title: title,
+        domain: domain,
+        displayUrl: displayUrl,
       ),
     );
   }
+
+  for (final raw in item.sourceUrls) {
+    addSource(raw);
+  }
+  for (final (url, title) in bodyCandidates) {
+    addSource(url, preferredTitle: title);
+  }
+  return results;
+}
+
+/// Resolves the primary external URL for a feed post:
+/// 1. First safe http/https URL in [FeedItem.sourceUrls]
+/// 2. Fallback: first safe http/https URL inside [FeedItem.contentMd] or [FeedItem.summary]
+String? resolveFeedPrimaryUrl(FeedItem item) {
+  final sources = resolveFeedSources(item);
+  return sources.isEmpty ? null : sources.first.url;
+}
+
+/// Shows a minimal bottom sheet listing multiple external sources for a feed post.
+Future<void> showFeedSourcesSheet(
+  BuildContext context, {
+  required List<FeedSourceLink> sources,
+  required ValueChanged<String> onSelectUrl,
+}) {
+  if (sources.isEmpty) return Future<void>.value();
+  return showModalBottomSheet<void>(
+    context: context,
+    useSafeArea: true,
+    isScrollControlled: true,
+    builder: (sheetContext) {
+      final p = sheetContext.talaria;
+      final textTheme = Theme.of(sheetContext).textTheme;
+      final maxHeight = MediaQuery.sizeOf(sheetContext).height * 0.62;
+      return ConstrainedBox(
+        key: const ValueKey('feed-sources-sheet'),
+        constraints: BoxConstraints(maxHeight: maxHeight),
+        child: SafeArea(
+          top: false,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 14, 20, 10),
+                child: Text(
+                  '相关来源 (${sources.length})',
+                  style: textTheme.titleSmall?.copyWith(
+                    fontWeight: FontWeight.w700,
+                    color: p.textPrimary,
+                  ),
+                ),
+              ),
+              Divider(height: 1, color: p.hairline),
+              Flexible(
+                child: ListView.separated(
+                  shrinkWrap: true,
+                  padding: const EdgeInsets.symmetric(vertical: 6),
+                  itemCount: sources.length,
+                  separatorBuilder: (_, _) => Divider(
+                    height: 1,
+                    indent: 20,
+                    endIndent: 20,
+                    color: p.hairline,
+                  ),
+                  itemBuilder: (context, index) {
+                    final source = sources[index];
+                    return InkWell(
+                      key: ValueKey('feed-source-item-$index'),
+                      onTap: () {
+                        Navigator.of(sheetContext).pop();
+                        onSelectUrl(source.url);
+                      },
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Text(
+                                    source.title,
+                                    maxLines: 2,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: textTheme.bodyMedium?.copyWith(
+                                      color: p.textPrimary,
+                                      fontWeight: FontWeight.w600,
+                                      height: 1.35,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 3),
+                                  Text(
+                                    source.url,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: textTheme.labelSmall?.copyWith(
+                                      color: p.textSubtle,
+                                      fontSize: 12,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            const SizedBox(width: 12),
+                            Icon(
+                              Icons.north_east_rounded,
+                              size: 16,
+                              color: p.textSubtle,
+                            ),
+                          ],
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    },
+  );
+}
+
+/// Extracts a concise display domain like `arxiv.org` from a URL.
+String? feedUrlDomain(String? rawUrl) {
+  if (rawUrl == null || rawUrl.trim().isEmpty) return null;
+  final uri = Uri.tryParse(rawUrl.trim());
+  if (uri == null || uri.host.isEmpty) return null;
+  final host = uri.host.toLowerCase();
+  return host.startsWith('www.') ? host.substring(4) : host;
 }
 
 String _prepareFeedMarkdown(String raw) {
@@ -162,30 +501,6 @@ String feedDisplayBody(FeedItem item) {
   final summary = item.summary.trim();
   if (summary.isNotEmpty) return _prepareFeedMarkdown(summary);
   return _prepareFeedMarkdown(item.contentMd);
-}
-
-String _plainFeedText(String markdown) {
-  return markdown
-      .replaceAllMapped(
-        RegExp(r'!\[([^\]]*)\]\([^)]*\)'),
-        (m) => m.group(1) ?? '',
-      )
-      .replaceAllMapped(
-        RegExp(r'\[([^\]]+)\]\([^)]*\)'),
-        (m) => m.group(1) ?? '',
-      )
-      .replaceAll(RegExp(r'[*_`~#>]+'), ' ')
-      .replaceAll(RegExp(r'\s+'), ' ')
-      .trim();
-}
-
-bool feedHasLongerContent(FeedItem item) {
-  final summary = _plainFeedText(_prepareFeedMarkdown(item.summary));
-  final content = _plainFeedText(_prepareFeedMarkdown(item.contentMd));
-  if (summary.isEmpty || content.isEmpty || content == summary) return false;
-  if (content.length < summary.length) return false;
-  final diff = content.length - summary.length;
-  return diff >= 12 || (diff >= 6 && content.length >= summary.length * 1.5);
 }
 
 bool isSafeFeedLinkUrl(String raw) => isSafeHttpUrl(raw);
@@ -256,7 +571,6 @@ List<_FeedInlineToken> _parseFeedInlineTokens(
     }
     final linkLabel = match.group(1);
     if (linkLabel != null) {
-      // The first ')' may close a parenthesis inside the destination.
       final start = match.start + linkLabel.length + 3;
       var depth = 1;
       String? titleQuote;
@@ -271,7 +585,6 @@ List<_FeedInlineToken> _parseFeedInlineTokens(
             (char == '"' || char == "'") &&
             end > start &&
             source[end - 1].trim().isEmpty) {
-          // Parentheses in a quoted Markdown title are literal text.
           titleQuote = char;
         } else if (char == '(') {
           depth++;
@@ -405,27 +718,35 @@ class FeedInlineText extends StatefulWidget {
     super.key,
     required this.style,
     this.maxLines,
+    this.fullMarkdown,
+    this.onExpand,
     this.overflow = TextOverflow.clip,
     this.onBodyTap,
+    this.onLinkTap,
   });
 
   final String data;
   final TextStyle style;
   final int? maxLines;
+  final String? fullMarkdown;
+  final VoidCallback? onExpand;
   final TextOverflow overflow;
   final VoidCallback? onBodyTap;
+  final void Function(String href)? onLinkTap;
 
   @override
   State<FeedInlineText> createState() => _FeedInlineTextState();
 }
 
 class _FeedInlineTextState extends State<FeedInlineText> {
+  bool _expanded = false;
   final _recognizers = <TapGestureRecognizer>[];
   List<InlineSpan>? _spans;
   String? _data;
   TextStyle? _style;
   ThemeData? _theme;
   VoidCallback? _onBodyTap;
+  void Function(String href)? _onLinkTap;
 
   void _disposeRecognizers() {
     for (final recognizer in _recognizers) {
@@ -437,9 +758,13 @@ class _FeedInlineTextState extends State<FeedInlineText> {
   @override
   void didUpdateWidget(FeedInlineText oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.fullMarkdown != widget.fullMarkdown || oldWidget.data != widget.data) {
+      _expanded = false;
+    }
     if (oldWidget.data != widget.data ||
         oldWidget.style != widget.style ||
-        oldWidget.onBodyTap != widget.onBodyTap) {
+        oldWidget.onBodyTap != widget.onBodyTap ||
+        oldWidget.onLinkTap != widget.onLinkTap) {
       _disposeRecognizers();
       _spans = null;
     }
@@ -458,7 +783,8 @@ class _FeedInlineTextState extends State<FeedInlineText> {
         _data != widget.data ||
         _style != widget.style ||
         _theme != theme ||
-        _onBodyTap != widget.onBodyTap) {
+        _onBodyTap != widget.onBodyTap ||
+        _onLinkTap != widget.onLinkTap) {
       _disposeRecognizers();
       _spans = buildFeedInlineSpans(
         context,
@@ -466,116 +792,92 @@ class _FeedInlineTextState extends State<FeedInlineText> {
         widget.style,
         recognizers: _recognizers,
         onBodyTap: widget.onBodyTap,
+        onLinkTap: widget.onLinkTap,
       );
       _data = widget.data;
       _style = widget.style;
       _theme = theme;
       _onBodyTap = widget.onBodyTap;
+      _onLinkTap = widget.onLinkTap;
     }
-    return Text.rich(
-      TextSpan(children: _spans),
+    final span = TextSpan(style: widget.style, children: _spans);
+    final preview = Text.rich(
+      span,
       style: widget.style,
       maxLines: widget.maxLines,
       overflow: widget.overflow,
       textAlign: TextAlign.start,
     );
+    final full = widget.fullMarkdown;
+    if (full == null) return preview;
+    return LayoutBuilder(builder: (context, constraints) {
+      if (!_expanded && full == widget.data) {
+        final painter = TextPainter(
+          text: span,
+          textDirection: Directionality.of(context),
+          textScaler: MediaQuery.textScalerOf(context),
+          maxLines: widget.maxLines,
+          ellipsis: '…',
+        )..layout(maxWidth: constraints.maxWidth);
+        final clipped = painter.didExceedMaxLines;
+        painter.dispose();
+        if (!clipped) return preview;
+      }
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (_expanded)
+            MarkdownView(full, baseStyle: widget.style, selectable: true)
+          else if (widget.data.isNotEmpty)
+            preview,
+          TextButton(
+            onPressed: () {
+              setState(() => _expanded = !_expanded);
+              if (_expanded) widget.onExpand?.call();
+            },
+            child: Text(_expanded ? '收起全文' : '展开全文'),
+          ),
+        ],
+      );
+    });
   }
-}
-
-bool _measureFeedBodyExceedsFiveLines(
-  BuildContext context,
-  String data,
-  TextStyle style,
-  double maxWidth,
-) {
-  final recognizers = <TapGestureRecognizer>[];
-  final span = TextSpan(
-    style: style,
-    children: buildFeedInlineSpans(
-      context,
-      data,
-      style,
-      recognizers: recognizers,
-    ),
-  );
-  final painter = TextPainter(
-    text: span,
-    textDirection: Directionality.of(context),
-    textScaler: MediaQuery.textScalerOf(context),
-    maxLines: 5,
-  );
-  painter.layout(maxWidth: maxWidth);
-  final exceeded = painter.didExceedMaxLines;
-  painter.dispose();
-  for (final recognizer in recognizers) {
-    recognizer.dispose();
-  }
-  return exceeded;
 }
 
 class FeedBodySection extends StatelessWidget {
   const FeedBodySection({
     super.key,
     required this.item,
-    required this.onOpenDetail,
+    this.onTapBody,
+    this.onExpand,
+    this.onLinkTap,
   });
 
   final FeedItem item;
-  final VoidCallback onOpenDetail;
+  final VoidCallback? onTapBody;
+  final VoidCallback? onExpand;
+  final void Function(String href)? onLinkTap;
 
   @override
   Widget build(BuildContext context) {
     final body = feedDisplayBody(item);
-    if (body.isEmpty) return const SizedBox.shrink();
+    final full = item.contentMd.trim().isEmpty ? item.summary.trim() : item.contentMd.trim();
+    if (full.isEmpty) return const SizedBox.shrink();
     final p = context.talaria;
     final style = (Theme.of(context).textTheme.bodyMedium ?? const TextStyle()).copyWith(
       fontSize: 14.5,
-      height: 1.56,
+      height: 1.58,
       color: p.textMuted,
     );
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final exceeded = _measureFeedBodyExceedsFiveLines(
-          context,
-          body,
-          style,
-          constraints.maxWidth,
-        );
-        final showFull = exceeded || feedHasLongerContent(item);
-        return Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            FeedInlineText(
-              body,
-              key: ValueKey('feed-body-${item.id}'),
-              style: style,
-              maxLines: 5,
-              overflow: TextOverflow.ellipsis,
-              onBodyTap: onOpenDetail,
-            ),
-            if (showFull)
-              Semantics(
-                button: true,
-                child: GestureDetector(
-                  key: ValueKey('feed-full-link-${item.id}'),
-                  behavior: HitTestBehavior.opaque,
-                  onTap: onOpenDetail,
-                  child: Padding(
-                    padding: const EdgeInsets.only(top: 6, bottom: 2),
-                    child: Text(
-                      '全文 ›',
-                      style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                            color: p.accent,
-                            fontWeight: FontWeight.w600,
-                          ),
-                    ),
-                  ),
-                ),
-              ),
-          ],
-        );
-      },
+    return FeedInlineText(
+      body,
+      key: ValueKey('feed-body-${item.id}'),
+      style: style,
+      fullMarkdown: full,
+      onExpand: onExpand,
+      maxLines: 6,
+      overflow: TextOverflow.ellipsis,
+      onBodyTap: onTapBody,
+      onLinkTap: onLinkTap,
     );
   }
 }
@@ -603,7 +905,6 @@ final _attachmentIdPattern = RegExp(r'^[a-zA-Z0-9_-]+$');
 String? _extractAttachmentId(Map<String, dynamic> raw) {
   final url = raw['url']?.toString().trim() ?? '';
   if (url.isEmpty) {
-    // Older cached attachments may only have an ID.
     final direct = raw['id']?.toString().trim() ?? '';
     return _attachmentIdPattern.hasMatch(direct) ? direct : null;
   }
@@ -619,7 +920,6 @@ bool _isFeedImage(Map<String, dynamic> raw) {
   final mime = '${raw['mime_type'] ?? ''}'.trim().toLowerCase();
   if (mime.isNotEmpty) return mime.startsWith('image/');
   final kind = '${raw['kind'] ?? ''}'.trim().toLowerCase();
-  // Untyped media have historically been shown in the gallery.
   return kind.isEmpty || const {'image', 'photo', 'picture'}.contains(kind);
 }
 
@@ -684,40 +984,36 @@ class FeedMediaGallery extends ConsumerWidget {
     final items = extractFeedMediaItems(media);
     if (items.isEmpty) return const SizedBox.shrink();
     if (items.length == 1) {
-      return LayoutBuilder(
-        builder: (context, constraints) {
-          final height = (constraints.maxWidth * 9 / 16).clamp(140.0, 200.0);
-          return SizedBox(
-            width: double.infinity,
-            height: height,
-            child: _FeedMediaTile(
-              itemId: itemId,
-              index: 0,
-              item: items[0],
-              allItems: items,
-            ),
-          );
-        },
+      return AspectRatio(
+        aspectRatio: 16 / 9,
+        child: _FeedMediaTile(
+          itemId: itemId,
+          index: 0,
+          item: items[0],
+          allItems: items,
+          borderRadius: 14,
+        ),
       );
     }
-    return SizedBox(
-      height: 138,
-      child: ListView.separated(
-        key: ValueKey('feed-media-strip-$itemId'),
-        scrollDirection: Axis.horizontal,
-        padding: EdgeInsets.zero,
-        itemCount: items.length,
-        separatorBuilder: (_, _) => const SizedBox(width: 8),
-        itemBuilder: (context, index) => SizedBox(
-          width: 138,
-          height: 138,
-          child: _FeedMediaTile(
-            itemId: itemId,
-            index: index,
-            item: items[index],
-            allItems: items,
-          ),
-        ),
+    final columns = items.length == 2 ? 2 : 3;
+    return GridView.builder(
+      key: ValueKey('feed-media-grid-$itemId'),
+      shrinkWrap: true,
+      physics: const NeverScrollableScrollPhysics(),
+      padding: EdgeInsets.zero,
+      itemCount: items.length,
+      gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+        crossAxisCount: columns,
+        mainAxisSpacing: 6,
+        crossAxisSpacing: 6,
+        childAspectRatio: 1.0,
+      ),
+      itemBuilder: (context, index) => _FeedMediaTile(
+        itemId: itemId,
+        index: index,
+        item: items[index],
+        allItems: items,
+        borderRadius: 11,
       ),
     );
   }
@@ -729,12 +1025,14 @@ class _FeedMediaTile extends ConsumerWidget {
     required this.index,
     required this.item,
     required this.allItems,
+    required this.borderRadius,
   });
 
   final int itemId;
   final int index;
   final FeedMediaItem item;
   final List<FeedMediaItem> allItems;
+  final double borderRadius;
 
   Widget _placeholder(BuildContext context, {required bool loading}) {
     final p = context.talaria;
@@ -744,14 +1042,14 @@ class _FeedMediaTile extends ConsumerWidget {
       alignment: Alignment.center,
       child: loading
           ? SizedBox(
-              width: 22,
-              height: 22,
+              width: 20,
+              height: 20,
               child: CircularProgressIndicator(strokeWidth: 2, color: p.textSubtle),
             )
           : Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                Icon(Icons.image_not_supported_outlined, size: 24, color: p.textSubtle),
+                Icon(Icons.image_not_supported_outlined, size: 22, color: p.textSubtle),
                 const SizedBox(height: 4),
                 Text(
                   '图片无法加载',
@@ -762,13 +1060,18 @@ class _FeedMediaTile extends ConsumerWidget {
     );
   }
 
-  Widget _frame(Widget child, {VoidCallback? onTap}) {
+  Widget _frame(BuildContext context, Widget child, {VoidCallback? onTap}) {
+    final p = context.talaria;
     return GestureDetector(
       key: ValueKey('feed-media-tile-$itemId-$index'),
       behavior: HitTestBehavior.opaque,
       onTap: onTap,
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(14),
+      child: Container(
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(borderRadius),
+          border: Border.all(color: p.hairline),
+        ),
+        clipBehavior: Clip.antiAlias,
         child: SizedBox.expand(child: child),
       ),
     );
@@ -801,13 +1104,14 @@ class _FeedMediaTile extends ConsumerWidget {
     if (item.attachmentId != null) {
       final source = attachmentBytesProvider(item.attachmentId!);
       return ref.watch(source).when(
-            loading: () => _frame(_placeholder(context, loading: true)),
-            error: (_, _) => _frame(_placeholder(context, loading: false)),
+            loading: () => _frame(context, _placeholder(context, loading: true)),
+            error: (_, _) => _frame(context, _placeholder(context, loading: false)),
             data: (bytes) => _frame(
+              context,
               Image.memory(
                 bytes,
                 fit: BoxFit.cover,
-                cacheWidth: allItems.length == 1 ? 720 : 276,
+                cacheWidth: allItems.length == 1 ? 720 : 320,
                 semanticLabel: item.label,
                 errorBuilder: (_, _, _) => _placeholder(context, loading: false),
               ),
@@ -817,10 +1121,11 @@ class _FeedMediaTile extends ConsumerWidget {
     }
     final url = item.externalUrl!;
     return _frame(
+      context,
       Image.network(
         url,
         fit: BoxFit.cover,
-        cacheWidth: allItems.length == 1 ? 720 : 276,
+        cacheWidth: allItems.length == 1 ? 720 : 320,
         semanticLabel: item.label,
         loadingBuilder: (context, child, progress) =>
             progress == null ? child : _placeholder(context, loading: true),
@@ -834,9 +1139,6 @@ class _FeedMediaTile extends ConsumerWidget {
 const double feedDwellMinVisibleFraction = 0.6;
 const Duration feedDwellDuration = Duration(milliseconds: 1500);
 
-/// Tracks how long an unread feed card stays sufficiently visible in the
-/// scroll viewport. Calls [onDwell] once after [feedDwellDuration] of
-/// continuous visibility; scrolling away before then cancels the timer.
 class FeedDwellTracker extends StatefulWidget {
   const FeedDwellTracker({
     super.key,
@@ -868,7 +1170,6 @@ class _FeedDwellTrackerState extends State<FeedDwellTracker>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    // Paused apps may not render another frame before the timer expires.
     _timer?.cancel();
     _timer = null;
     if (state == AppLifecycleState.resumed) {
@@ -981,21 +1282,24 @@ class FeedActionBar extends StatelessWidget {
     required this.liked,
     required this.onLike,
     required this.onTalk,
-    this.topic,
-    this.trailing,
+    this.itemId,
+    this.sourceLabel,
+    this.onOpenSource,
   });
 
   final bool liked;
   final VoidCallback onLike;
   final VoidCallback onTalk;
-  final String? topic;
-  final Widget? trailing;
+  final int? itemId;
+  final String? sourceLabel;
+  final VoidCallback? onOpenSource;
 
   @override
   Widget build(BuildContext context) {
     final p = context.talaria;
     final textTheme = Theme.of(context).textTheme;
-    final cleanTopic = topic?.trim() ?? '';
+    final label = sourceLabel?.trim() ?? '';
+
     return Row(
       children: [
         Tooltip(
@@ -1006,42 +1310,44 @@ class FeedActionBar extends StatelessWidget {
               borderRadius: BorderRadius.circular(999),
               onTap: onLike,
               child: SizedBox(
-                width: 44,
-                height: 44,
+                width: 40,
+                height: 40,
                 child: Center(
                   child: Icon(
                     liked ? Icons.favorite_rounded : Icons.favorite_border_rounded,
-                    size: 19,
-                    color: p.danger,
+                    size: 18,
+                    color: liked ? p.danger : p.textSubtle,
                   ),
                 ),
               ),
             ),
           ),
         ),
+        const SizedBox(width: 2),
         Semantics(
           button: true,
           child: InkWell(
             borderRadius: BorderRadius.circular(999),
             onTap: onTalk,
             child: SizedBox(
-              height: 44,
+              height: 40,
               child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 6),
+                padding: const EdgeInsets.symmetric(horizontal: 8),
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     Icon(
                       Icons.chat_bubble_outline_rounded,
-                      size: 16,
-                      color: p.textMuted,
+                      size: 15.5,
+                      color: p.textSubtle,
                     ),
-                    const SizedBox(width: 6),
+                    const SizedBox(width: 5),
                     Text(
-                      '讨论',
+                      '聊聊',
                       style: textTheme.labelMedium?.copyWith(
                         color: p.textMuted,
-                        fontWeight: FontWeight.w600,
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w500,
                       ),
                     ),
                   ],
@@ -1051,18 +1357,28 @@ class FeedActionBar extends StatelessWidget {
           ),
         ),
         const Spacer(),
-        if (cleanTopic.isNotEmpty)
-          Padding(
-            padding: const EdgeInsets.only(right: 8),
-            child: Text(
-              '#$cleanTopic',
-              style: textTheme.labelSmall?.copyWith(
-                fontSize: 11,
-                color: p.textSubtle,
+        if (label.isNotEmpty)
+          Semantics(
+            button: onOpenSource != null,
+            child: InkWell(
+              key: itemId == null ? null : ValueKey('feed-source-domain-$itemId'),
+              borderRadius: BorderRadius.circular(999),
+              onTap: onOpenSource,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
+                child: Text(
+                  '$label ↗',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: textTheme.labelSmall?.copyWith(
+                    fontSize: 11.5,
+                    color: p.textSubtle,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
               ),
             ),
           ),
-        if (trailing != null) trailing!,
       ],
     );
   }

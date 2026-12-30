@@ -3,6 +3,7 @@ import 'dart:ui' show FlutterView;
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -28,7 +29,8 @@ class Composer extends ConsumerStatefulWidget {
 
 class _ComposerState extends ConsumerState<Composer> with WidgetsBindingObserver {
   final TextEditingController _controller = TextEditingController();
-  final GlobalKey _inputFieldKey = GlobalKey();
+  final GlobalKey _compactInputKey = GlobalKey();
+  final GlobalKey _expandedInputKey = GlobalKey();
   final FocusNode _focusNode = FocusNode();
   final List<AttachmentInfo> _attachments = [];
   bool _uploading = false;
@@ -37,6 +39,7 @@ class _ComposerState extends ConsumerState<Composer> with WidgetsBindingObserver
   String? _requestId;
   double _lastKeyboardInset = 0.0;
   bool _keyboardInsetInitialized = false;
+  DateTime? _suppressMetricsUnfocusUntil;
   FlutterView? _view;
 
   @override
@@ -65,10 +68,57 @@ class _ComposerState extends ConsumerState<Composer> with WidgetsBindingObserver
     super.didChangeMetrics();
     if (!mounted) return;
     final inset = _view?.viewInsets.bottom ?? 0.0;
-    if (_lastKeyboardInset > 0 && inset == 0 && _focusNode.hasFocus) {
+    final suppressUnfocus = _suppressMetricsUnfocusUntil != null &&
+        DateTime.now().isBefore(_suppressMetricsUnfocusUntil!);
+    if (!suppressUnfocus &&
+        _lastKeyboardInset > 0 &&
+        inset == 0 &&
+        _focusNode.hasFocus) {
       _focusNode.unfocus();
     }
     _lastKeyboardInset = inset;
+  }
+
+  EditableTextState? _findEditableTextState(BuildContext? root) {
+    if (root == null) return null;
+    EditableTextState? found;
+    void visit(Element element) {
+      if (found != null) return;
+      if (element is StatefulElement && element.state is EditableTextState) {
+        found = element.state as EditableTextState;
+        return;
+      }
+      element.visitChildren(visit);
+    }
+
+    root.visitChildElements(visit);
+    return found;
+  }
+
+  void _toggleExpanded() {
+    final hadFocus = _focusNode.hasFocus;
+    final savedSelection = _controller.selection;
+    _suppressMetricsUnfocusUntil =
+        DateTime.now().add(const Duration(milliseconds: 500));
+    setState(() => _expanded = !_expanded);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final len = _controller.text.length;
+      if (savedSelection.isValid &&
+          savedSelection.start <= len &&
+          savedSelection.end <= len) {
+        _controller.selection = savedSelection;
+      }
+      if (hadFocus) {
+        final activeKey = _expanded ? _expandedInputKey : _compactInputKey;
+        final editable = _findEditableTextState(activeKey.currentContext);
+        if (editable != null) {
+          editable.requestKeyboard();
+        } else {
+          _focusNode.requestFocus();
+        }
+      }
+    });
   }
 
   @override
@@ -232,6 +282,7 @@ class _ComposerState extends ConsumerState<Composer> with WidgetsBindingObserver
       }
     });
 
+    final queueControls = ref.watch(apiProvider)?.queueControls == true;
     final queuedTurnIds = chat.queuedTurnIds;
     if (queuedTurnIds.isEmpty && _queueExpanded) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -294,7 +345,7 @@ class _ComposerState extends ConsumerState<Composer> with WidgetsBindingObserver
     );
 
     Widget buildInputField(EdgeInsets contentPadding, {required bool expanded}) => TextField(
-          key: _inputFieldKey,
+          key: expanded ? _expandedInputKey : _compactInputKey,
           cursorWidth: _cursorWidth,
           controller: _controller,
           focusNode: _focusNode,
@@ -355,15 +406,40 @@ class _ComposerState extends ConsumerState<Composer> with WidgetsBindingObserver
                               Icon(Icons.schedule_rounded, size: 15, color: p.accent),
                               const SizedBox(width: 7),
                               Expanded(
-                                child: Text(
-                                  '已排队 ${queuedTurnIds.length} 条 · ${_previewForQueued(chat.queuedMessages[queuedTurnIds.last], queuedTurnIds.last)}',
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: textTheme.labelMedium?.copyWith(
-                                    color: p.textPrimary,
-                                    fontWeight: FontWeight.w600,
-                                  ),
-                                ),
+                                child: queueControls && _queueExpanded && queuedTurnIds.length >= 2
+                                    ? Row(
+                                        children: [
+                                          Text(
+                                            '已排队 ${queuedTurnIds.length} 条',
+                                            style: textTheme.labelMedium?.copyWith(
+                                              color: p.textPrimary,
+                                              fontWeight: FontWeight.w600,
+                                            ),
+                                          ),
+                                          const SizedBox(width: 8),
+                                          Flexible(
+                                            child: Text(
+                                              '长按拖动排序',
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: textTheme.labelSmall?.copyWith(
+                                                color: p.textSubtle,
+                                                fontSize: 11,
+                                                fontWeight: FontWeight.w400,
+                                              ),
+                                            ),
+                                          ),
+                                        ],
+                                      )
+                                    : Text(
+                                        '已排队 ${queuedTurnIds.length} 条 · ${_previewForQueued(chat.queuedMessages[queuedTurnIds.first], queuedTurnIds.first)}',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: textTheme.labelMedium?.copyWith(
+                                          color: p.textPrimary,
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                      ),
                               ),
                               Icon(
                                 _queueExpanded
@@ -372,14 +448,35 @@ class _ComposerState extends ConsumerState<Composer> with WidgetsBindingObserver
                                 size: 18,
                                 color: p.textSubtle,
                               ),
-                              const SizedBox(width: 2),
+                              if (queueControls && !_queueExpanded && queuedTurnIds.length == 1) ...[
+                                const SizedBox(width: 2),
+                                IconButton(
+                                  key: ValueKey('queue-collapsed-send-now-${queuedTurnIds.first}'),
+                                  tooltip: '立即发送',
+                                  visualDensity: VisualDensity.compact,
+                                  constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
+                                  padding: EdgeInsets.zero,
+                                  onPressed: () => unawaited(
+                                    ref
+                                        .read(chatControllerProvider.notifier)
+                                        .sendQueuedTurnNow(queuedTurnIds.first),
+                                  ),
+                                  icon: Icon(
+                                    Icons.keyboard_return_rounded,
+                                    size: 17,
+                                    color: p.accent,
+                                  ),
+                                ),
+                              ] else
+                                const SizedBox(width: 2),
                               TextButton(
                                 style: TextButton.styleFrom(
                                   visualDensity: VisualDensity.compact,
                                   foregroundColor: p.danger,
                                 ),
-                                onPressed: () =>
-                                    ref.read(chatControllerProvider.notifier).stop(queuedTurnIds.last),
+                                onPressed: () => ref
+                                    .read(chatControllerProvider.notifier)
+                                    .stop(queuedTurnIds.first),
                                 child: const Text('取消'),
                               ),
                             ],
@@ -390,22 +487,46 @@ class _ComposerState extends ConsumerState<Composer> with WidgetsBindingObserver
                         Divider(height: 1, color: p.hairline),
                         ConstrainedBox(
                           constraints: const BoxConstraints(maxHeight: 190),
-                          child: ListView.separated(
+                          child: ReorderableListView.builder(
                             shrinkWrap: true,
+                            primary: false,
+                            buildDefaultDragHandles: queueControls,
                             padding: const EdgeInsets.symmetric(vertical: 4),
                             itemCount: queuedTurnIds.length,
-                            separatorBuilder: (_, _) => Divider(
-                              height: 1,
-                              indent: 14,
-                              endIndent: 14,
-                              color: p.hairline,
+                            onReorderStart: (_) => unawaited(HapticFeedback.lightImpact()),
+                            proxyDecorator: (child, index, animation) => Material(
+                              elevation: 4,
+                              color: p.elevated,
+                              borderRadius: BorderRadius.circular(12),
+                              clipBehavior: Clip.antiAlias,
+                              child: child,
                             ),
+                            onReorderItem: (oldIndex, newIndex) {
+                              if (oldIndex == newIndex) return;
+                              final next = [...queuedTurnIds];
+                              final moved = next.removeAt(oldIndex);
+                              next.insert(newIndex, moved);
+                              unawaited(
+                                ref
+                                    .read(chatControllerProvider.notifier)
+                                    .reorderQueuedTurns(next),
+                              );
+                            },
                             itemBuilder: (context, idx) {
                               final turnId = queuedTurnIds[idx];
                               final queuedMsg = chat.queuedMessages[turnId];
                               final preview = _previewForQueued(queuedMsg, turnId);
                               final attachCount = queuedMsg?.attachments.length ?? 0;
-                              return Padding(
+                              final isLast = idx == queuedTurnIds.length - 1;
+                              return Container(
+                                key: ValueKey('queued-turn-$turnId'),
+                                decoration: isLast
+                                    ? null
+                                    : BoxDecoration(
+                                        border: Border(
+                                          bottom: BorderSide(color: p.hairline),
+                                        ),
+                                      ),
                                 padding: const EdgeInsets.fromLTRB(14, 6, 6, 6),
                                 child: Row(
                                   children: [
@@ -452,7 +573,23 @@ class _ComposerState extends ConsumerState<Composer> with WidgetsBindingObserver
                                         ],
                                       ),
                                     ),
+                                    if (queueControls) IconButton(
+                                      key: ValueKey('queue-send-now-$turnId'),
+                                      tooltip: '立即发送',
+                                      visualDensity: VisualDensity.compact,
+                                      onPressed: () => unawaited(
+                                        ref
+                                            .read(chatControllerProvider.notifier)
+                                            .sendQueuedTurnNow(turnId),
+                                      ),
+                                      icon: Icon(
+                                        Icons.keyboard_return_rounded,
+                                        size: 17,
+                                        color: p.accent,
+                                      ),
+                                    ),
                                     IconButton(
+                                      key: ValueKey('queue-cancel-$turnId'),
                                       tooltip: '取消此条排队消息',
                                       visualDensity: VisualDensity.compact,
                                       onPressed: () =>
@@ -629,7 +766,7 @@ class _ComposerState extends ConsumerState<Composer> with WidgetsBindingObserver
             final useTwoRow = showExpandButton && !inlineActions;
             final expandButton = _ExpandComposerButton(
               expanded: _expanded,
-              onPressed: () => setState(() => _expanded = !_expanded),
+              onPressed: _toggleExpanded,
             );
             final reservedExpandHeight = useTwoRow ? expandBarHeight : 0.0;
             final extrasHeight = extras.isEmpty

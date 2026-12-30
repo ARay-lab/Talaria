@@ -163,6 +163,8 @@ class TalariaApi {
   int? cursor;
   bool atomicInterrupt = false;
   bool turns = false;
+  bool queueControls = false;
+  bool? _legacyGoals;
   List<Map<String, dynamic>> pending = [];
   Set<String> submitted = {};
   Set<int> cancelledQueuedTurns = {};
@@ -183,6 +185,30 @@ class TalariaApi {
 
   Future<Map<String, dynamic>> startTurn(Map<String, dynamic> body) => _request('/api/v1/turns', body: body);
   Future<Map<String, dynamic>> turn(int id) => _request('/api/v1/turns/$id');
+  Future<Map<String, dynamic>> reorderTurns(List<int> turnIds) async {
+    final response = await _client
+        .post(
+          config.endpoint('/api/v1/turns/reorder'),
+          headers: {..._auth, 'Content-Type': 'application/json'},
+          body: jsonEncode({'turn_ids': turnIds}),
+        )
+        .timeout(const Duration(seconds: 20));
+    final data = await _decode(response);
+    return data is Map ? data.cast<String, dynamic>() : <String, dynamic>{};
+  }
+
+  Future<Map<String, dynamic>> sendQueuedTurnNow(int turnId) async {
+    final response = await _client
+        .post(
+          config.endpoint('/api/v1/turns/$turnId/send-now'),
+          headers: {..._auth, 'Content-Type': 'application/json'},
+          body: jsonEncode(const <String, dynamic>{}),
+        )
+        .timeout(const Duration(seconds: 20));
+    final data = await _decode(response);
+    return data is Map ? data.cast<String, dynamic>() : <String, dynamic>{};
+  }
+
   Future<Message> getMessage(int id) async =>
       Message.fromJson(await _request('/api/v1/messages/$id'));
 
@@ -210,6 +236,7 @@ class TalariaApi {
       cursor = data['latest_event_id'] as int?;
       atomicInterrupt = data['atomic_interrupt'] == true;
       turns = data['turn_protocol'] == 1;
+      queueControls = data['queue_controls'] == true;
       pending = (data['pending'] as List? ?? []).cast<Map<String, dynamic>>();
       submitted = (data['submitted_cards'] as List? ?? []).cast<String>().toSet();
       cancelledQueuedTurns = (data['cancelled_queued_turns'] as List? ?? [])
@@ -384,12 +411,33 @@ class TalariaApi {
   }
 
   Future<GoalsList> getGoals({String status = 'active'}) async {
+    // Both server versions accept completed as an alias for archived.
+    // Legacy lists have no archived_count, so derive it from the full list.
+    final query = switch (status) {
+      'archived' when _legacyGoals != false => 'completed',
+      'active' when _legacyGoals == true => 'all',
+      _ => status,
+    };
     final response = await _client
-        .get(config.endpoint('/api/v1/goals', {'status': status}), headers: _auth)
+        .get(config.endpoint('/api/v1/goals', {'status': query}), headers: _auth)
         .timeout(const Duration(seconds: 15));
     final data = await _decode(response);
-    if (data is! Map) return const GoalsList();
-    return GoalsList.fromJson(data.cast<String, dynamic>());
+    if (data is! Map || data['items'] is! List) {
+      throw TalariaApiException('目标列表格式异常');
+    }
+    _legacyGoals = !data.containsKey('archived_count');
+    if (status == 'active' && query == 'active' && _legacyGoals == true) {
+      return getGoals(status: 'active');
+    }
+    final result = GoalsList.fromJson(data.cast<String, dynamic>());
+    if (query != 'all' && _legacyGoals == false) return result;
+    return GoalsList(
+      items: status == 'active'
+          ? result.items.where((goal) => goal.isActive).toList()
+          : result.items,
+      activeCount: result.activeCount,
+      archivedCount: result.items.where((goal) => goal.isArchived).length,
+    );
   }
 
   Future<GoalItem> createGoal({
@@ -430,7 +478,11 @@ class TalariaApi {
         .patch(
           config.endpoint('/api/v1/goals/$goalId'),
           headers: {..._auth, 'Content-Type': 'application/json'},
-          body: jsonEncode(changes),
+          body: jsonEncode({
+            ...changes,
+            if (changes['status'] == 'archived' && _legacyGoals != false)
+              'status': 'completed',
+          }),
         )
         .timeout(const Duration(seconds: 15));
     final data = await _decode(response);
