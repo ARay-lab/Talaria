@@ -31,6 +31,11 @@ def settings(tmp_path: Path) -> Settings:
 async def app(settings: Settings):
     application = create_app(settings)
     async with application.router.lifespan_context(application):
+        # Example URLs in unrelated tests must not trigger live media downloads.
+        # Media tests install their own response streams or DNS-aware transport.
+        application.state.services.http_transport = httpx.MockTransport(
+            lambda request: httpx.Response(404)
+        )
         yield application
 
 

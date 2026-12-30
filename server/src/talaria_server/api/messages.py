@@ -1,11 +1,11 @@
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request
 from fastapi.responses import StreamingResponse
 
-from talaria_server.schemas import CommandExec, MessageCreate
+from talaria_server.schemas import CommandExec, MessageCreate, TurnReorder
 from talaria_server.services import sse_event
-from talaria_server.turns import AttachmentNotFound
+from talaria_server.turns import AttachmentNotFound, Conflict, TurnNotFound
 
 from .deps import require_auth
 
@@ -21,17 +21,14 @@ async def list_messages(
     repo = request.app.state.repo
     cursor = await repo.latest_event_id()
     messages = await repo.list_messages(after_id=after_id, limit=limit)
+    pending = await request.app.state.services.chat.pending_turns()
     return {
         "messages": messages,
         "latest_event_id": cursor,
         "turn_protocol": 1,
         "atomic_interrupt": True,
-        "pending": [
-            dict(r)
-            for r in await repo.db.fetchall(
-                "SELECT turn_id,status,request_id FROM turns WHERE result_id IS NULL ORDER BY turn_id"
-            )
-        ],
+        "queue_controls": True,
+        "pending": pending,
         "submitted_cards": [
             r[0] for r in await repo.db.fetchall("SELECT card_id FROM turns WHERE card_id IS NOT NULL")
         ],
@@ -74,6 +71,23 @@ async def submit_message(payload: MessageCreate, request: Request):
 @router.post("/api/v1/turns", status_code=202, dependencies=[Depends(require_auth)])
 async def start_turn(payload: MessageCreate, request: Request):
     return await submit_message(payload, request)
+
+
+@router.post("/api/v1/turns/reorder", dependencies=[Depends(require_auth)])
+async def reorder_turns(payload: TurnReorder, request: Request):
+    services = request.app.state.services
+    return await services.chat.reorder_turns(payload.turn_ids)
+
+
+@router.post("/api/v1/turns/{turn_id:int}/send-now", dependencies=[Depends(require_auth)])
+async def send_turn_now(request: Request, turn_id: int = Path(ge=1, le=9223372036854775807)):
+    services = request.app.state.services
+    try:
+        return await services.chat.send_now(turn_id)
+    except TurnNotFound as exc:
+        raise HTTPException(404, "回合不存在") from exc
+    except Conflict as exc:
+        raise HTTPException(409, str(exc)) from exc
 
 
 @router.get("/api/v1/turns/{turn_id}", dependencies=[Depends(require_auth)])

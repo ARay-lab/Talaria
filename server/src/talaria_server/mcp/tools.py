@@ -4,7 +4,7 @@ from typing import Any
 
 from talaria_server.goal_context import days_since_activity, parse_iso
 from talaria_server.db import utc_now
-from talaria_server.schemas import normalize_feed_media
+from talaria_server.schemas import normalize_feed_media, normalize_source_urls
 from talaria_server.services import FeedAttachmentNotFound, Services
 
 
@@ -52,6 +52,7 @@ async def publish_feed_tool(
     priority: str = "normal",
     topic: str | None = None,
     notify_level: str = "silent",
+    source_urls: list[str] | None = None,
 ) -> dict[str, Any]:
     if not isinstance(title, str) or not title.strip():
         raise ValueError("title must not be blank")
@@ -64,6 +65,7 @@ async def publish_feed_tool(
             raise ValueError("attachment_ids must be a list of attachment ID strings")
     if media is not None:
         media = normalize_feed_media(media)
+    cleaned_source_urls = normalize_source_urls(source_urls)
     level = _validate_notify_level(notify_level)
     try:
         item, event = await services.publish_feed(
@@ -77,6 +79,7 @@ async def publish_feed_tool(
             priority=priority,
             topic=topic.strip() if isinstance(topic, str) and topic.strip() else None,
             notify_level=level,
+            source_urls=cleaned_source_urls,
         )
     except FeedAttachmentNotFound as exc:
         raise ValueError(f"Unknown attachment: {exc}") from exc
@@ -143,18 +146,25 @@ async def list_goals_tool(
     include_subgoals: bool = True,
     recent_logs_per_goal: int = 3,
 ) -> dict[str, Any]:
-    if status not in {"active", "completed", "all"}:
-        raise ValueError("status must be 'active', 'completed', or 'all'")
+    normalized_status = Services._normalize_goal_status(status)
+    if normalized_status not in {"active", "archived", "all"}:
+        raise ValueError("status must be 'active', 'archived', or 'all'")
     if not isinstance(include_subgoals, bool):
         raise ValueError("include_subgoals must be a boolean")
     if isinstance(recent_logs_per_goal, bool) or not isinstance(recent_logs_per_goal, int):
         raise ValueError("recent_logs_per_goal must be an integer")
     items = await services.goal_overview(
-        status=status,
+        status=normalized_status,
         include_subgoals=include_subgoals,
         recent_logs_per_goal=max(0, min(recent_logs_per_goal, 20)),
     )
-    return {"items": items, "count": len(items), "status": status}
+    counts = await services.goal_counts()
+    return {
+        "items": items,
+        "count": len(items),
+        "status": normalized_status,
+        **counts,
+    }
 
 
 async def get_goal_tool(

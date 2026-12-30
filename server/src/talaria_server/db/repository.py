@@ -360,8 +360,16 @@ class Repository:
         data.pop("feedback_client_seqs_json", None)
         data["feedback_rev"] = int(data.get("feedback_rev") or 0)
         data["topic"] = normalize_topic(data.get("topic"))
-        data["media"] = _loads(data.pop("media_json", "[]"), [])
-        data["source_urls"] = _loads(data.pop("source_urls_json", "[]"), [])
+        media = _loads(data.pop("media_json", "[]"), [])
+        data["media"] = media if isinstance(media, list) else []
+        source_urls = _loads(data.pop("source_urls_json", "[]"), [])
+        if not isinstance(source_urls, list):
+            source_urls = []
+        data["source_urls"] = [
+            str(url).strip()
+            for url in source_urls
+            if isinstance(url, str) and url.strip()
+        ]
         data["origin"] = data.get("origin") or "external"
         data.setdefault("dedup_hash", None)
         data.setdefault("read_at", None)
@@ -811,6 +819,7 @@ class Repository:
         *,
         limit: int = 30,
         before_id: int | None = None,
+        before_created_at: str | None = None,
     ) -> list[dict[str, Any]]:
         if not goal_ids:
             return []
@@ -818,17 +827,42 @@ class Repository:
         params: list[Any] = [*goal_ids]
         before_sql = ""
         if before_id is not None:
-            before_sql = " AND gl.id < ?"
-            params.append(before_id)
+            if before_created_at is not None:
+                before_sql = " AND (gl.created_at, gl.id) < (?, ?)"
+                params.extend([before_created_at, before_id])
+            else:
+                # Older clients send only an ID. If its row was deleted,
+                # fall back to the legacy ID boundary instead of an empty page.
+                before_sql = (
+                    " AND COALESCE((gl.created_at, gl.id) < "
+                    "(SELECT created_at, id FROM goal_logs WHERE id = ?), gl.id < ?)"
+                )
+                params.extend([before_id, before_id])
         params.append(max(1, min(int(limit), 200)))
         rows = await self.db.fetchall(
             "SELECT gl.*, g.title AS _goal_title FROM goal_logs gl "
             f"JOIN goals g ON g.id = gl.goal_id "
             f"WHERE gl.goal_id IN ({placeholders}){before_sql} "
-            "ORDER BY gl.id DESC LIMIT ?",
+            "ORDER BY gl.created_at DESC, gl.id DESC LIMIT ?",
             tuple(params),
         )
         return [self._decode_goal_log(row) for row in rows]
+
+    async def recent_goal_logs(self) -> dict[int, list[dict[str, Any]]]:
+        rows = await self.db.fetchall(
+            "WITH ranked AS ("
+            " SELECT gl.*, COALESCE(g.parent_id, g.id) AS root_id, "
+            " ROW_NUMBER() OVER (PARTITION BY COALESCE(g.parent_id, g.id) "
+            " ORDER BY gl.created_at DESC, gl.id DESC) AS position "
+            " FROM goal_logs gl JOIN goals g ON g.id = gl.goal_id"
+            ") SELECT * FROM ranked WHERE position <= 2 ORDER BY root_id, position"
+        )
+        result: dict[int, list[dict[str, Any]]] = {}
+        for row in rows:
+            log = dict(row)
+            log.pop("position")
+            result.setdefault(log.pop("root_id"), []).append(log)
+        return result
 
     async def count_goal_logs(self, goal_ids: list[int]) -> int:
         if not goal_ids:
@@ -842,8 +876,10 @@ class Repository:
 
     async def goal_log_stats(self) -> dict[int, dict[str, Any]]:
         rows = await self.db.fetchall(
-            "SELECT goal_id, COUNT(*) AS log_count, MAX(id) AS latest_log_id, "
-            "MAX(created_at) AS last_log_at FROM goal_logs GROUP BY goal_id"
+            "SELECT goal_id, COUNT(*) AS log_count, "
+            "(SELECT id FROM goal_logs newer WHERE newer.goal_id = logs.goal_id "
+            " ORDER BY created_at DESC, id DESC LIMIT 1) AS latest_log_id, "
+            "MAX(created_at) AS last_log_at FROM goal_logs logs GROUP BY goal_id"
         )
         return {
             int(row["goal_id"]): {

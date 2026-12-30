@@ -413,10 +413,13 @@ class TalariaApi {
     int goalId, {
     int limit = 30,
     int? beforeId,
+    String? beforeCreatedAt,
   }) async {
     final query = {
       'limit': '$limit',
       if (beforeId != null) 'before_id': '$beforeId',
+      if (beforeId != null && beforeCreatedAt != null && beforeCreatedAt.isNotEmpty)
+        'before_created_at': beforeCreatedAt,
     };
     final response = await _client
         .get(config.endpoint('/api/v1/goals/$goalId', query), headers: _auth)

@@ -20,7 +20,12 @@ reminders, and completed long-running task reports. Do **not** use this for
 autonomous check-in windows — use `talaria_send_wakeup_message` instead.
 
 Arguments:
-- `text` (string, required): Markdown message.
+- `text` (string, required): Markdown message. You may embed images/attachments with
+  `MEDIA:<local_path>` or `MEDIA:<https://...>` markers (standalone or inline); Talaria
+  extracts them into native attachments, strips the markers from the stored message,
+  and uses `[图片]`/`[附件]` for empty notification bodies. Local files must live under
+  Talaria's attachments directories or explicit `TALARIA_MEDIA_ROOTS`; remote URLs
+  are size/SSRF-checked and downloaded locally.
 - `notify_level` (string, default `normal`): `silent`, `normal`, `important`, or `urgent`.
 - `openui_dsl` (string, optional): an OpenUI Lang card rendered natively by Talaria.
 
@@ -30,7 +35,8 @@ Use **only** during autonomous check-in windows (prompt starts with
 `[自主查看窗口 · ...]`), via the same main `talaria` MCP server (`/mcp`).
 
 Arguments:
-- `text` (string, required): Markdown message.
+- `text` (string, required): Markdown message. Supports the same `MEDIA:<path_or_url>`
+  inline image/attachment markers as `talaria_send_message`.
 - `wakeup_id` (string, required): the exact `wakeup_id` provided in the wakeup prompt.
 - `notify_level` (string, default `normal`): `silent`, `normal`, `important`, or `urgent`.
 - `openui_dsl` (string, optional): an OpenUI Lang card rendered natively by Talaria.
@@ -45,21 +51,22 @@ threshold breaches, or time-sensitive reminders here — use
 
 Arguments:
 - `title` (string, required)
-- `summary` (string, default `""`): concise 2–4 line summary shown on the Feed list card.
-- `content_md` (string, default `""`): full Markdown article shown on the Feed detail page.
+- `summary` (string, default `""`): the short post body itself — 2–4 concise natural sentences that clearly make the point on the Feed card.
+- `content_md` (string, default `""`): optional short Markdown supplement; do **not** write a long article or require opening a secondary page. Keep it brief and self-contained.
+- `source_urls` (array of strings, optional): real, clickable original source links (`http://` or `https://`). Strongly prefer supplying these for every external news/information item so the client can open the original directly from the card.
 - `openui_dsl` (string, optional): lightweight structured card.
 - `attachment_ids` (array of strings, optional): uploaded Talaria attachment IDs to include as Feed images; the server verifies each attachment exists and merges normalized `id/url/filename/mime_type/size/kind` items into `media`.
-- `media` (array of objects, optional): extra image items such as `{"kind": "image", "url": "https://…", "alt": "…"}` or site-relative `/api/v1/attachments/…` entries. URLs must use `http://`, `https://`, or `/api/v1/attachments/…`; `javascript:`, `file:`, `data:` and other schemes are rejected.
+- `media` (array of objects, optional): extra image items such as `{"kind": "image", "url": "https://…", "alt": "…"}` or site-relative `/api/v1/attachments/…` entries. Fill this when search results already include a high-quality image URL; when omitted/empty the server automatically tries to extract and mirror a cover image from `source_urls` into a local attachment. URLs must use `http://`, `https://`, or `/api/v1/attachments/…`; `javascript:`, `file:`, `data:` and other schemes are rejected.
 - `source_tag` (string, default `agent`): e.g. `cron`, `briefing`, `digest`, `memory`.
 - `priority` (string, default `normal`): `low`, `normal`, `important`.
 - `topic` (string, optional): stable topic/category label for the item, e.g. `health`, `ai`, `finance`. Use consistent topic names so per-topic feedback stats stay meaningful; the client uses topic to pick a soft theme badge and per-topic feedback filtering.
 - `notify_level` (string, default `silent`): accepted for backwards compatibility, but Feed is **always silent** — Talaria server force-overrides it to `None` and never emits a push notification, even if `urgent` is passed.
 
 Feed writing guidelines:
-- Keep short updates as short posts: the list card reads the summary/body inline and only shows a "全文 ›" link when the body is truncated or `content_md` is clearly longer than `summary`.
-- Put key sentences and references in the body with inline Markdown links such as `[关键词](https://example.com/article)` so the client renders them as accent-colored tappable links. Only use `http://`/`https://` URLs.
+- Write each Feed item as a short post: 2–4 concise natural sentences in `summary` that stand on their own; never bury the key point in a long `content_md` that requires opening a secondary page.
+- For every external information/news item, fill `source_urls` with real, clickable `http://`/`https://` original links so the card can jump straight to the source. For a single-topic item, prioritize the one core original article in `sources`; for a multi-source roundup, list all reference originals in order of importance and keep inline Markdown links such as `[关键词](https://example.com/article)` in the body so the client can jump directly for one source or show a source list for multiple. Only use `http://`/`https://` URLs and never fabricate links.
 - Always fill a stable `topic` (e.g. `health`, `ai`, `tech`, `life`, `finance`, `homelab`, `reading`, `news`, `sport`) so theme badges and feedback calibrations stay consistent.
-- Attach images when they add value: pass uploaded `attachment_ids` for hosted images, or safe https image URLs via `media`; keep media lightweight and never use them for urgent alerts.
+- Attach images when they add value: if search results already provide a high-quality image URL, include it via `media` (or pass uploaded `attachment_ids` for hosted images); otherwise leave `media` empty and Talaria server will try to extract a suitable cover image from `source_urls` and mirror it locally. Keep media lightweight and never use it for urgent alerts.
 
 ### `talaria_list_feed_feedback`
 
@@ -120,8 +127,11 @@ List the user's long-term goals as a context library (not a todo app). Returns
 each goal's title, description, `allow_proactive`, current small steps
 (`subgoals`), recent timeline logs (`recent_logs`), and `days_since_activity`.
 
+Long-term goals have only two statuses: `active` and `archived`. Legacy `completed`
+input is accepted for compatibility and treated as `archived`.
+
 Arguments:
-- `status` (string, default `active`): `active`, `completed`, or `all`.
+- `status` (string, default `active`): `active`, `archived`, or `all`.
 - `include_subgoals` (boolean, default `true`): include small steps under each top-level goal.
 - `recent_logs_per_goal` (integer, default `3`): how many recent timeline entries per goal (0–20).
 
@@ -136,7 +146,7 @@ Arguments:
 ### `talaria_upsert_goal`
 
 Create a goal or small step, split/replace small steps, update the current path
-(`description`), toggle proactive follow-up, or mark a goal `completed` / restore
+(`description`), toggle proactive follow-up, or mark a goal `archived` / restore
 it to `active`. Goals support at most two levels: top-level goals have no
 `parent_id`; small steps pass `parent_id` pointing to a top-level goal.
 
@@ -145,7 +155,7 @@ Arguments:
 - `parent_id` (integer, optional): parent top-level goal when creating a small step.
 - `title` (string, optional): required when creating.
 - `description` (string, optional): the goal's "why and current strategy" in Markdown.
-- `status` (string, optional): `active` or `completed`.
+- `status` (string, optional): `active` or `archived` (legacy `completed` maps to `archived`).
 - `allow_proactive` (boolean, optional): whether wakeup windows may gently follow up.
 
 ### `talaria_append_goal_log`
@@ -161,9 +171,12 @@ Arguments:
 
 ### Goal collaboration norms
 
-- Goals are a long-term context library shared by the user and Hermes, not a
-  todo/check-in tracker. Keep only `active` and `completed`; never invent overdue
-  or failed states or push progress bars.
+- Long-term goals are a context library created and maintained by the user and
+  Hermes together in conversation, not a todo/check-in tracker. Goals have only
+  two statuses: `active` and `archived`; never invent overdue or failed states,
+  use `completed`, or push progress bars.
+- Create, update, archive, or restore goals naturally when the user discusses
+  them; do not ask the user to maintain a separate goal form.
 - During ordinary conversation, when the user mentions real progress, a setback,
   or a new small step related to an active goal, quietly archive it with
   `talaria_append_goal_log` (author is automatically `agent`) instead of asking
@@ -230,7 +243,7 @@ Conventions for actions:
 
 - **User asks in chat to generate Feed items**: call `talaria_trigger_feed_refresh(count=1..5, focus_hint="...")` and reply briefly that it is being generated in the background. Do not block the conversation writing items inline, and do **not** create a Hermes cron just for repeating daily Feed generation — Talaria Server already schedules autonomous dynamic generation with budget/backlog/cooldown guards.
 - **User asks to adjust Feed taste**: read `talaria_get_feed_preferences` if needed and apply only the incremental change with `talaria_update_feed_preferences` (add/remove boost or muted topics, style notes). Normal likes/dislikes also guide future generation; no manual form is needed.
-- **Scheduled brief / personalized digest**: call `talaria_list_feed_feedback` / `talaria_get_feed_preferences` first to check taste profile and `by_topic` stats, then publish one quiet Feed item via `talaria_publish_feed` with a clear `topic`, `source_tag: "cron"` (or `"briefing"`), a crisp `summary`, full `content_md`, and optionally a lightweight OpenUI metric card. Remember Feed is always silent.
+- **Scheduled brief / personalized digest**: call `talaria_list_feed_feedback` / `talaria_get_feed_preferences` first to check taste profile and `by_topic` stats, then publish one quiet short-post Feed item via `talaria_publish_feed` with a clear `topic`, `source_tag: "cron"` (or `"briefing"`), a 2–4 sentence `summary`, real `source_urls`, optional `media` when a good image URL is already available, and optionally a lightweight OpenUI metric card. Remember Feed is always silent.
 - **Urgent alert / monitor threshold breach / due reminder**: always use `talaria_send_message` with `notify_level: "important"` or `"urgent"` so the user is notified immediately in the main chat timeline (do **not** send urgent alerts to Feed).
 - **Direct check-in / completed long task**: `talaria_send_message` with a concise Markdown summary.
 - **User asks to adjust Feed topics or taste**: update the structured taste profile with `talaria_update_feed_preferences` (and Hindsight memory when appropriate); do not fake a Feed card for ordinary conversational replies.
@@ -246,10 +259,13 @@ required — do not configure another Hermes cron to duplicate daily dynamics.
 - The generation prompt carries the local weekday/time, taste profile and
   recent feedback stats, up to 25 recent Feed items from the last 7 days
   (including archived/disliked) with topic-frequency distribution, and only
-  `allow_proactive=1` active goals as optional inspiration. Broaden topics,
-  avoid echo chambers and consecutive same-topic clustering; active goals are
-  only one optional dimension and sensitive goal details must never be put into
-  external search queries.
+  `allow_proactive=1` active goals as optional inspiration. Generated items are
+  short posts (2–4 concise natural sentences), include real clickable `sources`
+  for external information, and may supply `media` when search results already
+  contain a high-quality image URL; the server mirrors selected images locally.
+  Broaden topics, avoid echo chambers and consecutive same-topic clustering;
+  active goals are only one optional dimension and sensitive goal details must
+  never be put into external search queries.
 - During that background turn, **only reply with the requested JSON**
   (`{"items": [...]}` or `{"items": []}`). Never call
   `talaria_send_message`, `talaria_send_wakeup_message`,

@@ -134,6 +134,29 @@ def normalize_feed_media(media: list[dict[str, Any]] | None) -> list[dict[str, A
     return normalized
 
 
+def normalize_source_urls(value: Any) -> list[str]:
+    """Validate and deduplicate clickable source URLs while preserving order."""
+    if value is None:
+        return []
+    if isinstance(value, str):
+        value = [value]
+    if not isinstance(value, list):
+        raise ValueError("source_urls must be a list of http(s) URLs")
+    result: list[str] = []
+    for index, raw in enumerate(value):
+        if not isinstance(raw, str):
+            raise ValueError(f"source_urls[{index}] must be a string")
+        cleaned = raw.strip()
+        if not cleaned:
+            continue
+        parsed = urlsplit(cleaned)
+        if parsed.scheme.lower() not in {"http", "https"} or not parsed.netloc or not parsed.hostname:
+            raise ValueError("source_urls entries must use http:// or https://")
+        if cleaned not in result:
+            result.append(cleaned)
+    return result
+
+
 class RequestIdentity(BaseModel):
     client_request_id: str | None = Field(default=None, min_length=1, max_length=128)
 
@@ -150,6 +173,26 @@ class MessageCreate(RequestIdentity):
         if not self.text.strip() and not self.attachment_ids:
             raise ValueError("text or attachments required")
         return self
+
+
+class TurnReorder(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    turn_ids: list[int] = Field(default_factory=list, max_length=500)
+
+    @field_validator("turn_ids", mode="before")
+    @classmethod
+    def valid_turn_ids(cls, value: Any) -> list[int]:
+        if value is None:
+            return []
+        if not isinstance(value, (list, tuple)):
+            raise ValueError("turn_ids must be a list of positive integers")
+        result: list[int] = []
+        for raw in value:
+            if isinstance(raw, bool) or not isinstance(raw, int) or raw <= 0:
+                raise ValueError("turn_ids must be a list of positive integers")
+            if raw not in result:
+                result.append(raw)
+        return result
 
 
 class CommandExec(BaseModel):
@@ -200,6 +243,7 @@ class FeedCreate(BaseModel):
     priority: Literal["low", "normal", "important"] = "normal"
     topic: str | None = None
     notify_level: Literal["silent", "normal", "important", "urgent"] = "silent"
+    source_urls: list[str] | None = None
 
     @field_validator("title")
     @classmethod
@@ -217,6 +261,11 @@ class FeedCreate(BaseModel):
     @classmethod
     def normalize_topic_field(cls, value: str | None) -> str | None:
         return normalize_topic(value)
+
+    @field_validator("source_urls")
+    @classmethod
+    def safe_source_urls(cls, value: list[str] | None) -> list[str] | None:
+        return normalize_source_urls(value)
 
 
 class FeedPatch(BaseModel):
@@ -266,13 +315,27 @@ class FeedAutonomyPatch(BaseModel):
     enabled: bool
 
 
+def _normalize_goal_status(value: Any) -> Any:
+    if isinstance(value, str):
+        cleaned = value.strip().lower()
+        if cleaned == "completed":
+            return "archived"
+        return cleaned
+    return value
+
+
 class GoalCreate(BaseModel):
     title: str
     description: str = ""
     parent_id: int | None = Field(default=None, ge=1)
     allow_proactive: bool = True
     progress: float | None = None
-    status: Literal["active", "completed"] = "active"
+    status: Literal["active", "archived"] = "active"
+
+    @field_validator("status", mode="before")
+    @classmethod
+    def compat_goal_status(cls, value: Any) -> Any:
+        return _normalize_goal_status(value)
 
     @field_validator("title")
     @classmethod
@@ -286,9 +349,14 @@ class GoalCreate(BaseModel):
 class GoalPatch(BaseModel):
     title: str | None = None
     description: str | None = None
-    status: Literal["active", "completed"] | None = None
+    status: Literal["active", "archived"] | None = None
     allow_proactive: bool | None = None
     progress: float | None = None
+
+    @field_validator("status", mode="before")
+    @classmethod
+    def compat_goal_status(cls, value: Any) -> Any:
+        return _normalize_goal_status(value)
 
     @field_validator("title")
     @classmethod

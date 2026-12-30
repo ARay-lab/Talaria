@@ -30,7 +30,8 @@ CREATE TABLE IF NOT EXISTS turns (
     response_id TEXT,
     result_id INTEGER REFERENCES messages(id),
     interaction_id INTEGER REFERENCES interactions(id),
-    card_id TEXT UNIQUE
+    card_id TEXT UNIQUE,
+    queue_order INTEGER
 );
 CREATE INDEX IF NOT EXISTS idx_turns_status ON turns(status);
 CREATE TABLE IF NOT EXISTS segment_keys (
@@ -105,7 +106,7 @@ CREATE TABLE IF NOT EXISTS goals (
     category TEXT NOT NULL DEFAULT 'custom',
     title TEXT NOT NULL,
     description TEXT NOT NULL DEFAULT '',
-    status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','completed')),
+    status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','archived')),
     progress REAL,
     allow_proactive INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL,

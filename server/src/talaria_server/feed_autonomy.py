@@ -173,6 +173,8 @@ def normalize_source_url(raw: Any) -> str | None:
         return None
     if (scheme == "http" and port == 80) or (scheme == "https" and port == 443):
         port = None
+    if ":" in host:
+        host = f"[{host}]"
     netloc = host if port is None else f"{host}:{port}"
     path = parts.path or ""
     path = path.rstrip("/")
@@ -579,17 +581,27 @@ class FeedAutonomyService:
             [
                 "",
                 "【Muse 短帖写作规范】",
-                "- 短帖读起来像一条克制、有信息密度的分享：标题清楚，summary 用 2-4 句自然语言直给重点，"
-                "content_md 可补充背景、要点和可点击参考。",
-                "- 正文使用行内 Markdown 蓝链，例如 [关键词](https://example.com/article)；只使用 http/https 链接。",
+                "- 每条动态都是一条可以直接读完的短帖：用 2-4 句精炼、自然的语言把重点说明白，"
+                "不要写冗长文章，也不要要求用户点进二级页才能读懂全文。",
+                "- summary 用 2-4 句自然语言直给核心信息；content_md 保持简短，可补充一句背景或可点击参考，"
+                "不要重复堆砌长篇正文。",
+                "- 每条外部资讯动态都必须在 sources 中提供真实、可点击的 http/https 原文链接，"
+                "供客户端点击卡片直接跳转原文；正文中的链接也使用行内 Markdown 蓝链，"
+                "例如 [关键词](https://example.com/article)，只使用 http/https 链接，禁止编造链接。",
+                "- 单主题资讯分享优先聚焦 1 个最核心的主原文放入 sources；如果是综合多篇资料的短帖，"
+                "按重要度把所有参考原文都列入 sources，并在正文里保留行内 Markdown 蓝链，"
+                "方便客户端对单源直跳、多源展示来源清单。",
                 "- topic 必须使用稳定英文主题标签（如 ai、tech、health、life、finance、homelab、reading、news、sport），"
                 "不要输出 muted_topics 中的主题。",
-                "- media 可选，图片链接必须是 http/https 或 /api/v1/attachments/...；sources 列出本次参考的来源 URL。",
+                "- 如果检索结果自带高质量配图 URL，请顺手填入 media（例如 "
+                '{"kind": "image", "url": "https://..."}）；没有合适配图时可留空，服务端会尝试从来源页自动抓取配图并转存本地附件。'
+                "图片链接必须是 http/https 或 /api/v1/attachments/...。",
                 "",
                 f"【输出要求】最多生成 {max_items} 条；宁缺毋滥，没有足够好的内容就返回 {{\"items\": []}}。",
                 "只返回如下 JSON，不要输出额外解释或 Markdown 代码块以外的文字：",
-                '{"items": [{"title": "...", "topic": "ai", "summary": "...", '
-                '"content_md": "...", "media": [], "sources": ["https://..."]}]}',
+                '{"items": [{"title": "...", "topic": "ai", "summary": "2-4 句短帖正文", '
+                '"content_md": "简短补充", "media": [{"kind": "image", "url": "https://..."}], '
+                '"sources": ["https://..."]}]}',
                 "",
                 "【严格限制】",
                 "禁止调用任何发送消息或写入工具（后台回合严禁调用 talaria_send_message、"
@@ -840,19 +852,119 @@ class FeedAutonomyService:
             sources_raw = [sources_raw]
         if not isinstance(sources_raw, list):
             return None
-        sources: list[str] = []
+        # Keep the first original link for navigation and media discovery.
+        # Normalization can change routing, relative paths and signed queries.
+        sources: dict[str, str] = {}
         for raw_url in sources_raw:
             normalized = normalize_source_url(raw_url)
-            if normalized and normalized not in sources:
-                sources.append(normalized)
+            if normalized and "@" not in urlsplit(raw_url.strip()).netloc:
+                sources.setdefault(normalized, raw_url.strip())
         return {
             "title": title.strip(),
             "summary": summary.strip(),
             "content_md": content_md.strip(),
             "topic": topic,
             "media": media or [],
-            "sources": sources,
+            "sources": list(sources.values()),
+            "source_keys": list(sources),
         }
+
+    async def _select_candidates(
+        self,
+        run_id: str,
+        candidate_count: int,
+        parsed_candidates: dict[int, dict[str, Any]],
+        origin: str,
+        max_items: int,
+        local: datetime,
+    ) -> tuple[dict[int, dict[str, Any]], int, dict[str, int]]:
+        existing_items = await self._all_feed_items()
+        preferences = await self.get_preferences()
+        muted = set(preferences.get("muted_topics") or [])
+        hashes: set[str] = set()
+        urls: set[str] = set()
+        for item in existing_items:
+            fingerprint = item.get("dedup_hash") or content_fingerprint(
+                item.get("title") or "",
+                item.get("summary") or "",
+                item.get("content_md") or "",
+            )
+            hashes.add(str(fingerprint))
+            for raw_url in item.get("source_urls") or []:
+                normalized = normalize_source_url(raw_url)
+                if normalized:
+                    urls.add(normalized)
+            urls.update(_extract_urls(item.get("content_md")))
+        auto_today = len(self._items_on_local_day(existing_items, local, {"autonomy"}))
+        total_today = len(self._items_on_local_day(existing_items, local, None))
+        # Re-count items from today's autonomous runs as well, so simulated or
+        # partially-recorded generated items still consume the daily budget.
+        runs_today = await self.repo.list_autonomous_runs(500)
+        auto_run_published = 0
+        total_run_published = 0
+        for past_run in runs_today:
+            if past_run.get("run_id") == run_id:
+                continue
+            if past_run.get("status") == "skipped":
+                continue
+            if past_run.get("job_type") not in {"autonomous", "chat_trigger"}:
+                continue
+            started = _parse_iso(past_run.get("started_at"))
+            if (
+                started is None
+                or started.astimezone(local.tzinfo).date() != local.date()
+            ):
+                continue
+            if past_run.get("job_type") == "autonomous":
+                auto_run_published += int(past_run.get("published_count") or 0)
+            total_run_published += int(past_run.get("published_count") or 0)
+        if origin == "autonomy":
+            allowed = min(
+                max_items,
+                max(0, POLICY_DEFAULTS["max_auto_items_per_day"] - max(auto_today, auto_run_published)),
+                max(0, POLICY_DEFAULTS["max_total_items_per_day"] - max(total_today, total_run_published)),
+            )
+        else:
+            allowed = min(
+                max_items,
+                max(0, POLICY_DEFAULTS["max_total_items_per_day"] - max(total_today, total_run_published)),
+            )
+        filtered = {
+            "muted": 0,
+            "duplicate_url": 0,
+            "duplicate_content": 0,
+            "invalid": 0,
+            "over_limit": 0,
+        }
+        selected = {}
+        for index in range(candidate_count):
+            if len(selected) >= allowed:
+                filtered["over_limit"] += 1
+                continue
+            candidate = parsed_candidates.get(index)
+            if candidate is None:
+                filtered["invalid"] += 1
+                continue
+            topic = candidate["topic"]
+            if topic and topic in muted:
+                filtered["muted"] += 1
+                continue
+            candidate_urls = list(
+                dict.fromkeys([*candidate["source_keys"], *_extract_urls(candidate["content_md"])])
+            )
+            if any(url in urls for url in candidate_urls):
+                filtered["duplicate_url"] += 1
+                continue
+            fingerprint = content_fingerprint(
+                candidate["title"], candidate["summary"], candidate["content_md"]
+            )
+            if fingerprint in hashes:
+                filtered["duplicate_content"] += 1
+                continue
+            selected[index] = candidate
+            hashes.add(fingerprint)
+            urls.update(candidate_urls)
+        return selected, allowed, filtered
 
     async def _finalize_run(
         self,
@@ -867,78 +979,104 @@ class FeedAutonomyService:
         events: list[Any] = []
         now = self._now()
         local = await self._local_now(now)
-        async with self.repo.db.transaction():
-            run = await self.repo.get_autonomous_run(run_id)
-            if run is None or run.get("status") != "running":
-                return run or {"run_id": run_id, "status": "unknown", "outcome": "unknown"}
-            existing_items = await self._all_feed_items()
-            preferences = await self.get_preferences()
-            muted = set(preferences.get("muted_topics") or [])
-            hashes: set[str] = set()
-            urls: set[str] = set()
-            for item in existing_items:
-                fingerprint = item.get("dedup_hash") or content_fingerprint(
-                    item.get("title") or "",
-                    item.get("summary") or "",
-                    item.get("content_md") or "",
+        run_snapshot = await self.repo.get_autonomous_run(run_id)
+        if run_snapshot is None or run_snapshot.get("status") != "running":
+            return run_snapshot or {"run_id": run_id, "status": "unknown", "outcome": "unknown"}
+        parsed_candidates: dict[int, dict[str, Any]] = {}
+        for index, raw in enumerate(candidates):
+            candidate = self._parse_candidate(raw)
+            if candidate is not None:
+                parsed_candidates[index] = candidate
+        async with self.services.media_batch():
+            selected, _, _ = await self._select_candidates(
+                run_id, len(candidates), parsed_candidates, origin, max_items, local
+            )
+            if selected:
+                # Image localization/discovery performs network IO and must happen
+                # before opening the SQLite write transaction.
+                semaphore = asyncio.Semaphore(8)
+
+                async def _prepare_candidate(candidate: dict[str, Any]) -> None:
+                    async with semaphore:
+                        try:
+                            candidate["media"] = await self.services.prepare_feed_media(
+                                media=candidate["media"],
+                                content_md=candidate["content_md"],
+                                source_urls=candidate["sources"],
+                            )
+                        except Exception:  # noqa: BLE001 - never block feed persistence
+                            logger.exception("failed to prepare candidate media")
+                            candidate["media"] = []
+
+                await asyncio.gather(*(_prepare_candidate(item) for item in selected.values()))
+            async with self.repo.db.transaction():
+                run = await self.repo.get_autonomous_run(run_id)
+                if run is None or run.get("status") != "running":
+                    return run or {"run_id": run_id, "status": "unknown", "outcome": "unknown"}
+                now = self._now()
+                local = await self._local_now(now)
+                selected, allowed, filtered = await self._select_candidates(
+                    run_id, len(candidates), parsed_candidates, origin, max_items, local
                 )
-                hashes.add(str(fingerprint))
-                for raw_url in item.get("source_urls") or []:
-                    normalized = normalize_source_url(raw_url)
-                    if normalized:
-                        urls.add(normalized)
-                urls.update(_extract_urls(item.get("content_md")))
-            auto_today = len(self._items_on_local_day(existing_items, local, {"autonomy"}))
-            total_today = len(self._items_on_local_day(existing_items, local, None))
-            # Re-count items from today's autonomous runs as well, so simulated or
-            # partially-recorded generated items still consume the daily budget.
-            runs_today = await self.repo.list_autonomous_runs(500)
-            auto_run_published = 0
-            total_run_published = 0
-            for past_run in runs_today:
-                if past_run.get("run_id") == run_id:
-                    continue
-                if past_run.get("status") == "skipped":
-                    continue
-                if past_run.get("job_type") not in {"autonomous", "chat_trigger"}:
-                    continue
-                started = _parse_iso(past_run.get("started_at"))
-                if (
-                    started is None
-                    or started.astimezone(local.tzinfo).date() != local.date()
-                ):
-                    continue
-                if past_run.get("job_type") == "autonomous":
-                    auto_run_published += int(past_run.get("published_count") or 0)
-                total_run_published += int(past_run.get("published_count") or 0)
-            if origin == "autonomy":
-                allowed = min(
-                    max_items,
-                    max(0, POLICY_DEFAULTS["max_auto_items_per_day"] - max(auto_today, auto_run_published)),
-                    max(0, POLICY_DEFAULTS["max_total_items_per_day"] - max(total_today, total_run_published)),
-                )
-            else:
-                allowed = min(
-                    max_items,
-                    max(0, POLICY_DEFAULTS["max_total_items_per_day"] - max(total_today, total_run_published)),
-                )
-            filtered = {
-                "muted": 0,
-                "duplicate_url": 0,
-                "duplicate_content": 0,
-                "invalid": 0,
-                "over_limit": 0,
-            }
-            published = 0
-            committed_indices: list[int] = []
-            detail = dict(run.get("details") or {})
-            if allowed <= 0:
+                published = 0
+                committed_indices: list[int] = []
+                detail = dict(run.get("details") or {})
+                if allowed <= 0:
+                    detail.update(
+                        {
+                            "conversation": conversation,
+                            "candidate_count": len(candidates),
+                            "allowed": 0,
+                            "filtered": filtered,
+                        }
+                    )
+                    updated = await self.repo.update_autonomous_run(
+                        run_id,
+                        {
+                            "status": "completed",
+                            "finished_at": _iso(now),
+                            "published_count": 0,
+                            "outcome": "skipped_daily_limit",
+                            "details": detail,
+                        },
+                    )
+                    return updated or run
+                for index, candidate in selected.items():
+                    fingerprint = content_fingerprint(
+                        candidate["title"], candidate["summary"], candidate["content_md"]
+                    )
+                    await self.services.persist_media(candidate["media"])
+                    source_tag = "autonomy" if origin == "autonomy" else "chat_trigger"
+                    item = await self.repo.create_feed_item(
+                        title=candidate["title"],
+                        summary=candidate["summary"],
+                        content_md=candidate["content_md"],
+                        media=candidate["media"],
+                        source_tag=source_tag,
+                        priority="normal",
+                        topic=candidate["topic"],
+                        origin=origin,
+                        dedup_hash=fingerprint,
+                        source_urls=candidate["sources"],
+                        created_at=_iso(now),
+                    )
+                    event = await self.repo.append_event(
+                        "feed.created",
+                        {"feed_item": item, "feed_item_id": item["id"]},
+                        notify=None,
+                    )
+                    events.append(event)
+                    published += 1
+                    committed_indices.append(index)
+                outcome = "published" if published > 0 else "empty"
                 detail.update(
                     {
                         "conversation": conversation,
                         "candidate_count": len(candidates),
-                        "allowed": 0,
+                        "allowed": allowed,
                         "filtered": filtered,
+                        "committed_indices": committed_indices,
+                        "error_free": error_free,
                     }
                 )
                 updated = await self.repo.update_autonomous_run(
@@ -946,83 +1084,12 @@ class FeedAutonomyService:
                     {
                         "status": "completed",
                         "finished_at": _iso(now),
-                        "published_count": 0,
-                        "outcome": "skipped_daily_limit",
+                        "published_count": published,
+                        "outcome": outcome,
+                        "error_code": None,
                         "details": detail,
                     },
                 )
-                return updated or run
-            for index, raw in enumerate(candidates):
-                if published >= allowed:
-                    filtered["over_limit"] += 1
-                    continue
-                candidate = self._parse_candidate(raw)
-                if candidate is None:
-                    filtered["invalid"] += 1
-                    continue
-                topic = candidate["topic"]
-                if topic and topic in muted:
-                    filtered["muted"] += 1
-                    continue
-                source_urls = candidate["sources"]
-                candidate_urls = list(
-                    dict.fromkeys([*source_urls, *_extract_urls(candidate["content_md"])])
-                )
-                if any(url in urls for url in candidate_urls):
-                    filtered["duplicate_url"] += 1
-                    continue
-                fingerprint = content_fingerprint(
-                    candidate["title"], candidate["summary"], candidate["content_md"]
-                )
-                if fingerprint in hashes:
-                    filtered["duplicate_content"] += 1
-                    continue
-                source_tag = "autonomy" if origin == "autonomy" else "chat_trigger"
-                item = await self.repo.create_feed_item(
-                    title=candidate["title"],
-                    summary=candidate["summary"],
-                    content_md=candidate["content_md"],
-                    media=candidate["media"],
-                    source_tag=source_tag,
-                    priority="normal",
-                    topic=topic,
-                    origin=origin,
-                    dedup_hash=fingerprint,
-                    source_urls=source_urls,
-                    created_at=_iso(now),
-                )
-                event = await self.repo.append_event(
-                    "feed.created",
-                    {"feed_item": item, "feed_item_id": item["id"]},
-                    notify=None,
-                )
-                events.append(event)
-                published += 1
-                committed_indices.append(index)
-                hashes.add(fingerprint)
-                urls.update(candidate_urls)
-            outcome = "published" if published > 0 else "empty"
-            detail.update(
-                {
-                    "conversation": conversation,
-                    "candidate_count": len(candidates),
-                    "allowed": allowed,
-                    "filtered": filtered,
-                    "committed_indices": committed_indices,
-                    "error_free": error_free,
-                }
-            )
-            updated = await self.repo.update_autonomous_run(
-                run_id,
-                {
-                    "status": "completed",
-                    "finished_at": _iso(now),
-                    "published_count": published,
-                    "outcome": outcome,
-                    "error_code": None,
-                    "details": detail,
-                },
-            )
         for event in events:
             await self.services.bus.publish(event)
         return updated or run

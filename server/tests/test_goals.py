@@ -168,13 +168,14 @@ async def test_goals_crud_hierarchy_aggregation_logs_and_events(app, client, aut
     assert patched.json()["allow_proactive"] is False
     assert patched.json()["progress"] is None
 
+    # Legacy 'completed' input is accepted and normalized to 'archived'.
     patched_sub = await client.patch(
         f"/api/v1/goals/{sub_id}",
         headers=auth_headers,
         json={"status": "completed", "title": "每天散步 30 分钟"},
     )
     assert patched_sub.status_code == 200
-    assert patched_sub.json()["status"] == "completed"
+    assert patched_sub.json()["status"] == "archived"
 
     edited_log = await client.patch(
         f"/api/v1/goals/{goal_id}/logs/{log1.json()['id']}",
@@ -201,22 +202,32 @@ async def test_goals_crud_hierarchy_aggregation_logs_and_events(app, client, aut
         )
     ).status_code == 404
 
-    # Completed filter and active_count.
-    completed = await client.get("/api/v1/goals?status=completed", headers=auth_headers)
-    assert completed.json()["items"] == []
-    assert completed.json()["active_count"] == 1
+    # Archived filter, legacy completed alias, active_count and archived_count.
+    archived = await client.get("/api/v1/goals?status=archived", headers=auth_headers)
+    assert archived.json()["items"] == []
+    assert archived.json()["active_count"] == 1
+    assert archived.json()["archived_count"] == 0
     await client.patch(
         f"/api/v1/goals/{goal_id}",
         headers=auth_headers,
         json={"status": "completed"},
     )
-    completed = (
+    archived = (
+        await client.get("/api/v1/goals?status=archived", headers=auth_headers)
+    ).json()
+    assert [g["id"] for g in archived["items"]] == [goal_id]
+    assert archived["active_count"] == 0
+    assert archived["archived_count"] == 1
+    completed_alias = (
         await client.get("/api/v1/goals?status=completed", headers=auth_headers)
     ).json()
-    assert [g["id"] for g in completed["items"]] == [goal_id]
-    assert completed["active_count"] == 0
+    assert [g["id"] for g in completed_alias["items"]] == [goal_id]
     all_goals = (await client.get("/api/v1/goals?status=all", headers=auth_headers)).json()
-    assert all_goals["active_count"] == 0 and all_goals["count"] == 1
+    assert (
+        all_goals["active_count"] == 0
+        and all_goals["archived_count"] == 1
+        and all_goals["count"] == 1
+    )
     assert (
         await client.get("/api/v1/goals?status=bogus", headers=auth_headers)
     ).status_code == 422
@@ -386,13 +397,16 @@ async def test_goal_mcp_tools_cover_crud_logs_and_validation(app):
     assert updated["allow_proactive"] is False
 
     completed = await upsert_goal_tool(services, goal_id=goal_id, status="completed")
-    assert completed["status"] == "completed"
+    assert completed["status"] == "archived"
     active = await list_goals_tool(services)
     assert active["items"] == []
-    completed_list = await list_goals_tool(services, status="completed")
-    assert [g["id"] for g in completed_list["items"]] == [goal_id]
+    archived_list = await list_goals_tool(services, status="archived")
+    assert [g["id"] for g in archived_list["items"]] == [goal_id]
+    legacy_completed_list = await list_goals_tool(services, status="completed")
+    assert [g["id"] for g in legacy_completed_list["items"]] == [goal_id]
     all_list = await list_goals_tool(services, status="all", include_subgoals=False)
     assert all_list["count"] == 1
+    assert all_list["archived_count"] == 1
     assert all_list["items"][0]["subgoals"] == []
 
     with pytest.raises(ValueError):
@@ -606,3 +620,217 @@ async def test_failed_turn_retries_goal_index_until_success(app, client, auth_he
 
     assert "保持阅读" in indices[0]
     assert indices == [indices[0], indices[0], None]
+
+
+@pytest.mark.asyncio
+async def test_legacy_completed_goals_migrate_to_archived_preserving_sequence_and_fks(tmp_path):
+    db_path = tmp_path / "legacy_completed.db"
+    async with aiosqlite.connect(db_path) as conn:
+        await conn.executescript(
+            """
+            CREATE TABLE goals (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                parent_id INTEGER REFERENCES goals(id) ON DELETE SET NULL,
+                category TEXT NOT NULL DEFAULT 'custom',
+                title TEXT NOT NULL,
+                description TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','completed')),
+                progress REAL,
+                allow_proactive INTEGER NOT NULL DEFAULT 1,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE TABLE goal_logs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                goal_id INTEGER NOT NULL REFERENCES goals(id) ON DELETE CASCADE,
+                content_md TEXT NOT NULL DEFAULT '',
+                author TEXT NOT NULL DEFAULT 'user' CHECK(author IN ('user','agent')),
+                entry_type TEXT NOT NULL DEFAULT 'note' CHECK(entry_type IN ('note','milestone','adjustment','review')),
+                created_at TEXT NOT NULL
+            );
+            INSERT INTO goals(id, parent_id, category, title, description, status, progress, allow_proactive, created_at, updated_at)
+            VALUES (1, NULL, 'custom', '旧活跃目标', '', 'active', NULL, 1, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
+            INSERT INTO goals(id, parent_id, category, title, description, status, progress, allow_proactive, created_at, updated_at)
+            VALUES (2, 1, 'custom', '旧已完成子目标', '', 'completed', 0.5, 1, '2026-01-01T00:00:00Z', '2026-01-02T00:00:00Z');
+            INSERT INTO goals(id, parent_id, category, title, description, status, progress, allow_proactive, created_at, updated_at)
+            VALUES (6, NULL, 'custom', '已删除高水位', '', 'active', NULL, 1, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
+            DELETE FROM goals WHERE id = 6;
+            INSERT INTO goal_logs(goal_id, content_md, author, entry_type, created_at)
+            VALUES (2, '旧日志', 'agent', 'milestone', '2026-01-02T00:00:00Z');
+            """
+        )
+        await conn.commit()
+
+    db = Database(db_path)
+    await db.connect()
+    try:
+        repo = Repository(db)
+        active = await repo.get_goal(1)
+        archived = await repo.get_goal(2)
+        assert active is not None and active["status"] == "active"
+        assert archived is not None and archived["status"] == "archived"
+        assert archived["parent_id"] == 1
+        log = await repo.get_goal_log(2, 1)
+        assert log is not None and log["content_md"] == "旧日志"
+        assert await db.fetchall("PRAGMA foreign_key_check") == []
+        seq_row = await db.fetchone(
+            "SELECT seq FROM sqlite_sequence WHERE name = 'goals'"
+        )
+        assert seq_row is not None and int(seq_row["seq"]) >= 6
+        ddl = await db.fetchone(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'goals'"
+        )
+        assert "archived" in ddl["sql"]
+        assert "'completed'" not in ddl["sql"].lower()
+
+        async with db.transaction() as conn:
+            cur = await conn.execute(
+                "INSERT INTO goals(title, status, created_at, updated_at) "
+                "VALUES ('新归档目标', 'archived', '2026-01-03T00:00:00Z', '2026-01-03T00:00:00Z')"
+            )
+            new_id = int(cur.lastrowid)
+            assert new_id > 6
+            await conn.execute(
+                "INSERT INTO goal_logs(goal_id, content_md, author, entry_type, created_at) "
+                "VALUES (?, '新日志', 'user', 'note', '2026-01-03T00:00:00Z')",
+                (new_id,),
+            )
+        with pytest.raises(aiosqlite.IntegrityError):
+            async with db.transaction() as conn:
+                await conn.execute(
+                    "INSERT INTO goals(title, status, created_at, updated_at) "
+                    "VALUES ('非法状态', 'completed', '2026-01-03T00:00:00Z', '2026-01-03T00:00:00Z')"
+                )
+        assert await db.fetchall("PRAGMA foreign_key_check") == []
+    finally:
+        await db.close()
+
+    # Reconnecting stays idempotent and preserves migrated data.
+    reopened = Database(db_path)
+    await reopened.connect()
+    try:
+        repo = Repository(reopened)
+        assert (await repo.get_goal(2))["status"] == "archived"
+        assert (await repo.get_goal(new_id))["status"] == "archived"
+    finally:
+        await reopened.close()
+
+
+@pytest.mark.asyncio
+async def test_goal_list_recent_logs_archived_count_and_event_payloads(app, client, auth_headers):
+    active = await client.post(
+        "/api/v1/goals", headers=auth_headers, json={"title": "保持运动"}
+    )
+    assert active.status_code == 201
+    active_id = active.json()["id"]
+    archived = await client.post(
+        "/api/v1/goals",
+        headers=auth_headers,
+        json={"title": "完成旧项目", "status": "completed"},
+    )
+    assert archived.status_code == 201
+    assert archived.json()["status"] == "archived"
+    archived_id = archived.json()["id"]
+
+    log_ids = []
+    for index in range(3):
+        log = await client.post(
+            f"/api/v1/goals/{active_id}/logs",
+            headers=auth_headers,
+            json={"content_md": f"日志 {index}", "entry_type": "note"},
+        )
+        assert log.status_code == 201
+        log_ids.append(log.json()["id"])
+
+    listing = await client.get("/api/v1/goals?status=active", headers=auth_headers)
+    assert listing.status_code == 200
+    body = listing.json()
+    assert body["active_count"] == 1
+    assert body["archived_count"] == 1
+    assert body["count"] == 1
+    item = body["items"][0]
+    assert [entry["id"] for entry in item["recent_logs"]] == [log_ids[2], log_ids[1]]
+    assert item["latest_log"]["id"] == log_ids[2]
+
+    archived_listing = (
+        await client.get("/api/v1/goals?status=archived", headers=auth_headers)
+    ).json()
+    assert [g["id"] for g in archived_listing["items"]] == [archived_id]
+    assert archived_listing["archived_count"] == 1
+
+    legacy_listing = (
+        await client.get("/api/v1/goals?status=completed", headers=auth_headers)
+    ).json()
+    assert [g["id"] for g in legacy_listing["items"]] == [archived_id]
+
+    patched = await client.patch(
+        f"/api/v1/goals/{active_id}",
+        headers=auth_headers,
+        json={"status": "completed"},
+    )
+    assert patched.status_code == 200
+    assert patched.json()["status"] == "archived"
+    after = (await client.get("/api/v1/goals?status=all", headers=auth_headers)).json()
+    assert after["active_count"] == 0
+    assert after["archived_count"] == 2
+
+    events = (await client.get("/api/v1/events?since=0", headers=auth_headers)).json()["events"]
+    goal_events = [event for event in events if event["type"].startswith("goal.")]
+    assert {
+        "goal.created",
+        "goal.updated",
+        "goal.log_created",
+    } <= {event["type"] for event in goal_events}
+    assert all("archived_count" in event["payload"] for event in goal_events)
+    assert all("active_count" in event["payload"] for event in goal_events)
+    updated_event = [event for event in goal_events if event["type"] == "goal.updated"][-1]
+    assert updated_event["payload"]["changes"]["status"] == "archived"
+    assert updated_event["payload"]["archived_count"] == 2
+
+
+async def test_goal_log_cursor_follows_timestamp_and_id(app):
+    services = app.state.services
+    parent = await services.create_goal(title="parent")
+    child = await services.create_goal(title="child", parent_id=parent["id"])
+    for goal in (parent, child, parent):
+        await services.repo.add_goal_log(goal["id"], "note")
+    async with services.repo.db.transaction() as conn:
+        await conn.execute(
+            "UPDATE goal_logs SET created_at = CASE WHEN id=3 THEN '2025-01-01T00:00:00Z' "
+            "ELSE '2026-01-01T00:00:00Z' END"
+        )
+    summary = (await services.list_goals())["items"][0]
+    assert [row["id"] for row in summary["recent_logs"]] == [2, 1]
+    assert summary["recent_logs"][0]["subgoal_title"] == "child"
+    first = await services.get_goal_detail(parent["id"], limit=2)
+    assert [row["id"] for row in first["logs"]] == [2, 1]
+    assert first["has_more"]
+    second = await services.get_goal_detail(parent["id"], limit=2, before_id=1)
+    assert [row["id"] for row in second["logs"]] == [3]
+    assert not second["has_more"]
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+async def test_goal_log_page_after_cursor_row_deleted(app, client, auth_headers, legacy):
+    services = app.state.services
+    goal = await services.create_goal(title="Paging")
+    goal_id = goal["id"]
+    for i in range(4):
+        await services.repo.add_goal_log(goal_id, str(i))
+    if not legacy:
+        async with services.repo.db.transaction() as conn:
+            await conn.execute(
+                "UPDATE goal_logs SET created_at = CASE WHEN id=4 THEN '2025-01-01T00:00:00Z' "
+                "ELSE '2026-01-01T00:00:00Z' END"
+            )
+    url = f"/api/v1/goals/{goal_id}"
+    first = (await client.get(url, params={"limit": 2}, headers=auth_headers)).json()
+    cursor = first["logs"][-1]
+    assert first["has_more"]
+    await services.delete_goal_log(goal_id, cursor["id"])
+    params = {"limit": 2, "before_id": cursor["id"]}
+    if not legacy:
+        params["before_created_at"] = cursor["created_at"]
+    second = (await client.get(url, params=params, headers=auth_headers)).json()
+    assert [row["id"] for row in second["logs"]] == ([2, 1] if legacy else [1, 4])
+    assert not second["has_more"]

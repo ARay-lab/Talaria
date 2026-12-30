@@ -35,8 +35,8 @@ def create_mcp_server(services_ref: dict[str, Services]) -> MCPServer:
             "generate a few Feed items asynchronously. "
             "Use talaria_list_goals / talaria_get_goal / talaria_upsert_goal / "
             "talaria_append_goal_log to maintain the user's long-term goal context "
-            "library and timeline logs; archive progress from normal chat proactively "
-            "when relevant."
+            "library (only active and archived statuses) and timeline logs; archive "
+            "progress from normal chat proactively when relevant."
         ),
     )
 
@@ -90,15 +90,19 @@ def create_mcp_server(services_ref: dict[str, Services]) -> MCPServer:
     @mcp.tool(
         name="talaria_publish_feed",
         description=(
-            "Publish a quiet asynchronous card to Talaria's Feed timeline (scheduled "
-            "briefings, personalized short articles, and non-urgent summaries). "
+            "Publish a quiet asynchronous short post to Talaria's Feed timeline "
+            "(2-4 concise natural sentences that stand on their own; scheduled "
+            "briefings, personalized short updates, and non-urgent summaries). "
             "Optionally set topic (a consistent category such as 'health' or 'ai') "
-            "so per-topic like/dislike feedback can be tracked. Attach uploaded "
-            "images by passing attachment_ids, or external/site media items via media "
-            "(only http(s) URLs or /api/v1/attachments/... paths are allowed). "
-            "Defaults to notify_level='silent' (unread badge only, no push alert); "
-            "always use talaria_send_message instead for urgent alerts, threshold "
-            "breaches, or time-sensitive reminders."
+            "so per-topic like/dislike feedback can be tracked. Provide real "
+            "clickable source URLs in source_urls (http/https) for external news; "
+            "attach uploaded images by passing attachment_ids, or external/site "
+            "media items via media (only http(s) URLs or /api/v1/attachments/... "
+            "paths are allowed). When media is empty the server automatically tries "
+            "to extract and localize a cover image from source_urls. Defaults to "
+            "notify_level='silent' (unread badge only, no push alert); always use "
+            "talaria_send_message instead for urgent alerts, threshold breaches, or "
+            "time-sensitive reminders."
         ),
     )
     async def talaria_publish_feed(
@@ -112,6 +116,7 @@ def create_mcp_server(services_ref: dict[str, Services]) -> MCPServer:
         priority: str = "normal",
         topic: str | None = None,
         notify_level: str = "silent",
+        source_urls: list[str] | None = None,
     ) -> dict:
         return await publish_feed_tool(
             services_ref["services"],
@@ -125,6 +130,7 @@ def create_mcp_server(services_ref: dict[str, Services]) -> MCPServer:
             priority=priority,
             topic=topic,
             notify_level=notify_level,
+            source_urls=source_urls,
         )
 
     @mcp.tool(
@@ -208,9 +214,11 @@ def create_mcp_server(services_ref: dict[str, Services]) -> MCPServer:
     @mcp.tool(
         name="talaria_list_goals",
         description=(
-            "List the user's goals with their small steps (subgoals), recent timeline "
-            "logs, allow_proactive flag, and days_since_activity. Defaults to active "
-            "top-level goals and recent_logs_per_goal=3."
+            "List the user's long-term goals (status is active or archived only; legacy "
+            "'completed' is accepted and mapped to 'archived') with their small steps "
+            "(subgoals), recent timeline logs, allow_proactive flag, and "
+            "days_since_activity. Defaults to active top-level goals and "
+            "recent_logs_per_goal=3."
         ),
     )
     async def talaria_list_goals(
@@ -240,9 +248,11 @@ def create_mcp_server(services_ref: dict[str, Services]) -> MCPServer:
     @mcp.tool(
         name="talaria_upsert_goal",
         description=(
-            "Create a goal or small step (parent_id points to a top-level goal; max "
-            "two levels), update a goal's title/description/status/allow_proactive, "
-            "or mark it completed."
+            "Create a long-term goal or small step (parent_id points to a top-level "
+            "goal; max two levels), or update a goal's title/description/status/"
+            "allow_proactive. Goals have only two statuses: active and archived "
+            "(legacy 'completed' is accepted and mapped to 'archived'). Maintain goals "
+            "conversationally with the user."
         ),
     )
     async def talaria_upsert_goal(
