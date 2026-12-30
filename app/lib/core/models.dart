@@ -137,6 +137,35 @@ class AttachmentInfo {
       };
 }
 
+class MessageContentBlock {
+  const MessageContentBlock({
+    required this.type,
+    this.content = '',
+    this.dsl = '',
+  });
+
+  final String type;
+  final String content;
+  final String dsl;
+
+  bool get isMarkdown => type == 'markdown';
+  bool get isOpenUI => type == 'openui';
+
+  factory MessageContentBlock.fromJson(Map<String, dynamic> json) {
+    return MessageContentBlock(
+      type: '${json['type'] ?? 'markdown'}',
+      content: '${json['content'] ?? ''}',
+      dsl: '${json['dsl'] ?? ''}',
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'type': type,
+        if (content.isNotEmpty) 'content': content,
+        if (dsl.isNotEmpty) 'dsl': dsl,
+      };
+}
+
 class Message {
   const Message({
     required this.id,
@@ -144,6 +173,7 @@ class Message {
     required this.role,
     required this.contentMd,
     this.openuiDsl,
+    this.contentBlocks = const [],
     this.toolTrace = const [],
     this.quoteRef,
     this.attachments = const [],
@@ -159,6 +189,7 @@ class Message {
   final String role;
   final String contentMd;
   final String? openuiDsl;
+  final List<MessageContentBlock> contentBlocks;
   final List<ToolTraceEntry> toolTrace;
   final Map<String, dynamic>? quoteRef;
   final List<AttachmentInfo> attachments;
@@ -174,6 +205,7 @@ class Message {
 
   factory Message.fromJson(Map<String, dynamic> json) {
     final rawTrace = _asMapList(json['tool_trace'] ?? json['tool_trace_json']);
+    final rawBlocks = _asMapList(json['content_blocks'] ?? json['content_blocks_json']);
     final rawReplyTo = json['reply_to_turn_id'];
     final replyTo = rawReplyTo == null ? null : _asInt(rawReplyTo, 0);
     final rawInteraction = json['interaction'] ?? json['interaction_json'];
@@ -184,6 +216,7 @@ class Message {
       role: '${json['role'] ?? 'assistant'}',
       contentMd: '${json['content_md'] ?? ''}',
       openuiDsl: json['openui_dsl']?.toString(),
+      contentBlocks: rawBlocks.map(MessageContentBlock.fromJson).toList(),
       toolTrace: rawTrace.map(ToolTraceEntry.fromJson).toList(),
       quoteRef: json['quote_ref'] == null ? null : _asMap(json['quote_ref']),
       attachments:
@@ -203,6 +236,8 @@ class Message {
         'role': role,
         'content_md': contentMd,
         'openui_dsl': openuiDsl,
+        if (contentBlocks.isNotEmpty)
+          'content_blocks': contentBlocks.map((b) => b.toJson()).toList(),
         'tool_trace': toolTrace.map((t) => t.toJson()).toList(),
         'quote_ref': quoteRef,
         'attachments': attachments.map((a) => a.toJson()).toList(),

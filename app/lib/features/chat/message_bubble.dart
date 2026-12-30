@@ -11,8 +11,8 @@ import '../../core/config.dart';
 import '../../core/models.dart';
 import '../../core/providers.dart';
 import '../../core/theme.dart';
-import '../../openui/parser.dart';
 import '../../openui/renderer.dart';
+import '../../openui/splitter.dart';
 import 'image_preview.dart';
 import 'interaction_receipt.dart';
 import 'markdown_view.dart';
@@ -173,12 +173,26 @@ class MessageBubble extends ConsumerWidget {
     final quote = message.quoteRef;
     final imageAttachments = message.attachments.where((a) => a.isImage).toList();
     final fileAttachments = message.attachments.where((a) => !a.isImage).toList();
-    final hasText = message.contentMd.trim().isNotEmpty;
+    final resolvedContent = splitMessageOpenUI(message);
+    final hasText = resolvedContent.hasMarkdownText;
+    final hasDisplayOpenUI = resolvedContent.hasDisplayOpenUI;
+    final isPureDisplayCard = !isError &&
+        resolvedContent.isPureDisplayCard &&
+        imageAttachments.isEmpty &&
+        fileAttachments.isEmpty;
+    final hasAnyBubbleBody = isError ||
+        imageAttachments.isNotEmpty ||
+        fileAttachments.isNotEmpty ||
+        resolvedContent.segments.isNotEmpty ||
+        message.toolTrace.isNotEmpty;
+    if (!hasAnyBubbleBody) {
+      return const SizedBox.shrink();
+    }
     final pureImages = imageAttachments.isNotEmpty &&
         !hasText &&
         fileAttachments.isEmpty &&
         !isError &&
-        (message.openuiDsl == null || message.openuiDsl!.trim().isEmpty) &&
+        !hasDisplayOpenUI &&
         message.toolTrace.isEmpty;
     final radius = grouped
         ? const BorderRadius.only(
@@ -194,6 +208,50 @@ class MessageBubble extends ConsumerWidget {
             bottomRight: Radius.circular(22),
           );
 
+    // Rule 2: Pure OpenUI card without surrounding prose text -> skip the grey
+    // AI bubble shell and render directly as a first-level white card (2 layers).
+    if (isPureDisplayCard) {
+      final openuiSegments =
+          resolvedContent.segments.where((s) => s.isOpenUI).toList(growable: false);
+      return wrapStandaloneSelection(
+        Padding(
+          padding: EdgeInsets.only(
+            bottom: 10,
+            top: grouped ? 0 : 2,
+            right: 14,
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (quote != null) SelectionContainer.disabled(child: _QuoteBlock(quote: quote)),
+              for (var i = 0; i < openuiSegments.length; i++) ...[
+                if (i > 0) const SizedBox(height: 8),
+                SelectionContainer.disabled(
+                  child: OpenUIRenderer(
+                    document: openuiSegments[i].openuiDocument!,
+                    cardId: 'message-${message.id}',
+                    messageId: message.id > 0 ? message.id : null,
+                    surfaceMode: OpenUISurfaceMode.standaloneCard,
+                    displayOnly: true,
+                    highlighted: highlighted,
+                    borderRadius: radius,
+                    onSubmit: (_, _) async {},
+                  ),
+                ),
+              ],
+              if (message.toolTrace.isNotEmpty) ...[
+                const SizedBox(height: 6),
+                SelectionContainer.disabled(child: _ToolList(message.toolTrace)),
+              ],
+            ],
+          ),
+        ),
+      );
+    }
+
+    // Rule 1: Context text (+ optional display OpenUI) fused inside a single
+    // grey AI bubble (top-level Card stripped -> white atomic blocks, 2 layers).
     return wrapStandaloneSelection(
       Padding(
         padding: EdgeInsets.only(
@@ -254,48 +312,32 @@ class MessageBubble extends ConsumerWidget {
                         child: AttachmentList(
                           attachments: imageAttachments,
                           aboveText: true,
-                          hasFollowingText: hasText,
+                          hasFollowingText: resolvedContent.segments.isNotEmpty,
                         ),
                       ),
-                    if (hasText)
-                      MarkdownView(
-                        message.contentMd,
-                        baseStyle: Theme.of(context).textTheme.bodyMedium,
-                        selectable: true,
-                      ),
+                    for (var i = 0; i < resolvedContent.segments.length; i++) ...[
+                      if (i > 0) const SizedBox(height: 10),
+                      if (resolvedContent.segments[i].isMarkdown)
+                        MarkdownView(
+                          resolvedContent.segments[i].markdown!,
+                          baseStyle: Theme.of(context).textTheme.bodyMedium,
+                          selectable: true,
+                        )
+                      else if (resolvedContent.segments[i].isOpenUI)
+                        SelectionContainer.disabled(
+                          child: OpenUIRenderer(
+                            document: resolvedContent.segments[i].openuiDocument!,
+                            cardId: 'message-${message.id}',
+                            messageId: message.id > 0 ? message.id : null,
+                            surfaceMode: OpenUISurfaceMode.bubbleFused,
+                            displayOnly: true,
+                            onSubmit: (_, _) async {},
+                          ),
+                        ),
+                    ],
                     if (fileAttachments.isNotEmpty)
                       SelectionContainer.disabled(
                         child: AttachmentList(attachments: fileAttachments),
-                      ),
-                    if (message.openuiDsl != null && message.openuiDsl!.trim().isNotEmpty)
-                      SelectionContainer.disabled(
-                        child: Padding(
-                          padding: const EdgeInsets.only(top: 10),
-                          child: OpenUIRenderer(
-                            submitted: ref.watch(
-                              chatControllerProvider.select(
-                                (s) => s.cards.contains('message-${message.id}'),
-                              ),
-                            ),
-                            document: parseOpenUI(message.openuiDsl!),
-                            cardId: 'message-${message.id}',
-                            messageId: message.id > 0 ? message.id : null,
-                            inBubble: true,
-                            onSubmit: (actionId, payload) async {
-                              final api = ref.read(apiProvider);
-                              if (api == null || !api.turns) throw StateError('请升级服务端');
-                              final chat = ref.read(chatControllerProvider.notifier);
-                              chat.accept(
-                                await api.postInteraction(
-                                  cardId: 'message-${message.id}',
-                                  actionId: actionId,
-                                  payload: payload,
-                                  messageId: message.id > 0 ? message.id : null,
-                                ),
-                              );
-                            },
-                          ),
-                        ),
                       ),
                     if (message.toolTrace.isNotEmpty) ...[
                       const SizedBox(height: 6),
@@ -791,7 +833,8 @@ class StreamingBubble extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = context.talaria;
-    final hasText = text.trim().isNotEmpty;
+    final streamingSegments = splitStreamingContent(text);
+    final hasBody = streamingSegments.isNotEmpty;
 
     return Padding(
       padding: const EdgeInsets.only(bottom: 10, top: 2, right: 14),
@@ -834,8 +877,42 @@ class StreamingBubble extends StatelessWidget {
                   ),
                 ),
               ),
-            if (hasText)
-              MarkdownView(text, baseStyle: Theme.of(context).textTheme.bodyMedium)
+            if (hasBody)
+              for (var i = 0; i < streamingSegments.length; i++) ...[
+                if (i > 0) const SizedBox(height: 10),
+                if (streamingSegments[i].isMarkdown)
+                  MarkdownView(
+                    streamingSegments[i].markdown!,
+                    baseStyle: Theme.of(context).textTheme.bodyMedium,
+                  )
+                else if (streamingSegments[i].isOpenUI)
+                  SelectionContainer.disabled(
+                    child: OpenUIRenderer(
+                      document: streamingSegments[i].openuiDocument!,
+                      cardId: 'streaming-preview',
+                      surfaceMode: OpenUISurfaceMode.bubbleFused,
+                      displayOnly: true,
+                      onSubmit: (_, _) async {},
+                    ),
+                  )
+                else if (streamingSegments[i].isLoadingCard)
+                  SelectionContainer.disabled(
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const _TypingDots(),
+                        const SizedBox(width: 8),
+                        Text(
+                          '正在生成卡片…',
+                          style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                                color: p.textMuted,
+                                fontWeight: FontWeight.w600,
+                              ),
+                        ),
+                      ],
+                    ),
+                  ),
+              ]
             else if (commentary.trim().isEmpty)
               SelectionContainer.disabled(
                 child: Row(

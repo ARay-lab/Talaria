@@ -16,6 +16,7 @@ import httpx
 from .db import utc_now
 from .hermes.parser import response_text
 from .media_extract import notification_body
+from .openui import extract_inline_openui
 
 logger = logging.getLogger("talaria.turns")
 TERMINAL = {"completed": "chat.message", "failed": "chat.error", "cancelled": "chat.stopped"}
@@ -50,6 +51,7 @@ class Turn:
     commentary: str = ""
     tools: list = field(default_factory=list)
     goal_index_signature: str | None = None
+    channel_hint_signature: str | None = None
     feed_request_key: str | None = None
     proactive_ids: list[int] = field(default_factory=list)
     terminal: dict | None = None
@@ -345,6 +347,11 @@ class ChatService:
             pending = await self.services.goal_index_for_segment(segment["id"])
             if pending is not None:
                 goal_index, turn.goal_index_signature = pending
+        channel_hint = None
+        if hasattr(self.services, "channel_hint_for_segment"):
+            pending_hint = await self.services.channel_hint_for_segment(segment["id"])
+            if pending_hint is not None:
+                channel_hint, turn.channel_hint_signature = pending_hint
         if self.services.feed_autonomy.generating:
             turn.feed_request_key = f"chat-feed-{uuid.uuid4().hex}"
             input_text += (
@@ -360,6 +367,7 @@ class ChatService:
             attachments=attachments,
             proactive_context=sent_proactive,
             goal_index=goal_index,
+            channel_hint=channel_hint,
         ):
             if event.response_id and event.response_id != turn.response_id:
                 turn.response_id = event.response_id
@@ -633,6 +641,7 @@ class ChatService:
     async def _finish(self, turn, segment_id, state, value, *, queued_cancel=False):
         async with self.services.media_batch():
             extracted = None
+            openui_extracted = None
             if state == "completed" and not turn.stop.is_set():
                 turn.upstream = asyncio.create_task(self.services.extract_inline_media(value))
                 try:
@@ -640,9 +649,15 @@ class ChatService:
                 except asyncio.CancelledError:
                     if not turn.stop.is_set() or asyncio.current_task().cancelling():
                         raise
-            await self._persist_result(turn, segment_id, state, value, extracted, queued_cancel)
+                if extracted is not None and not turn.stop.is_set():
+                    openui_extracted = extract_inline_openui(extracted.content_md)
+            await self._persist_result(
+                turn, segment_id, state, value, extracted, openui_extracted, queued_cancel
+            )
 
-    async def _persist_result(self, turn, segment_id, state, value, extracted, queued_cancel):
+    async def _persist_result(
+        self, turn, segment_id, state, value, extracted, openui_extracted, queued_cancel
+    ):
         if turn.stop.is_set() and state != "cancelled":
             state = "cancelled"
             value = ""
@@ -654,15 +669,28 @@ class ChatService:
                 )
         notify = None
         attachments = None
+        openui_dsl = None
+        content_blocks = None
         if state == "completed":
             source = "agent"
             assert extracted is not None
-            text = extracted.content_md
+            if openui_extracted is not None:
+                text = openui_extracted.content_md
+                openui_dsl = openui_extracted.openui_dsl
+                content_blocks = openui_extracted.content_blocks
+                fallback = (
+                    (openui_extracted.card_title or "[卡片]")
+                    if openui_dsl
+                    else "回复已完成"
+                )
+            else:
+                text = extracted.content_md
+                fallback = "回复已完成"
             attachments = extracted.attachments
             notify = {
                 "level": "normal",
                 "title": self.services.settings.assistant_name,
-                "body": notification_body(text, attachments, fallback="回复已完成"),
+                "body": notification_body(text, attachments, fallback=fallback),
             }
         elif state == "cancelled":
             source = "cancelled_queued" if queued_cancel else "stopped"
@@ -676,6 +704,8 @@ class ChatService:
                 segment_id,
                 "assistant",
                 text,
+                openui_dsl=openui_dsl,
+                content_blocks=content_blocks,
                 tool_trace=turn.tools,
                 attachments=attachments,
                 source_type=source,
@@ -685,6 +715,8 @@ class ChatService:
             )
             if state == "completed" and turn.goal_index_signature:
                 await self.services.mark_goal_index_injected(segment_id, turn.goal_index_signature)
+            if state == "completed" and turn.channel_hint_signature:
+                await self.services.mark_channel_hint_injected(segment_id, turn.channel_hint_signature)
             if state == "completed" and turn.proactive_ids:
                 await self.repo.mark_messages_context_consumed(turn.proactive_ids)
             message["reply_to_turn_id"] = turn.id

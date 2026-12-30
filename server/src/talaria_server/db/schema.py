@@ -13,6 +13,7 @@ CREATE TABLE IF NOT EXISTS messages (
     role TEXT NOT NULL CHECK(role IN ('user','assistant','system')),
     content_md TEXT NOT NULL DEFAULT '',
     openui_dsl TEXT,
+    content_blocks_json TEXT,
     tool_trace_json TEXT NOT NULL DEFAULT '[]',
     quote_ref_json TEXT,
     attachments_json TEXT NOT NULL DEFAULT '[]',

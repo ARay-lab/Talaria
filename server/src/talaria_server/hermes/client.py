@@ -244,8 +244,11 @@ class HermesClient:
         attachments: list[dict] | None,
         proactive_context: list[dict[str, Any]] | None = None,
         goal_index: str | None = None,
+        channel_hint: str | None = None,
     ) -> str | list[dict]:
         parts: list[str] = []
+        if channel_hint and channel_hint.strip():
+            parts.append(channel_hint.strip())
         proactive_blocks, _ = self.select_proactive_context(proactive_context)
         if proactive_blocks:
             parts.append("\n\n".join(proactive_blocks))
@@ -332,12 +335,19 @@ class HermesClient:
         attachments: list[dict] | None = None,
         proactive_context: list[dict[str, Any]] | None = None,
         goal_index: str | None = None,
+        channel_hint: str | None = None,
         session_key: str | None = None,
     ) -> AsyncIterator[HermesEvent]:
         payload = {
             "model": self.settings.hermes_model,
             "input": await asyncio.to_thread(
-                self._build_input, text, quote, attachments, proactive_context, goal_index
+                self._build_input,
+                text,
+                quote,
+                attachments,
+                proactive_context,
+                goal_index,
+                channel_hint,
             ),
             "stream": True,
             "store": True,

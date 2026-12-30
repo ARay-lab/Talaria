@@ -68,6 +68,19 @@ class OpenUIChoiceRow extends StatelessWidget {
   }
 }
 
+enum OpenUISurfaceMode {
+  /// Default standalone/legacy inline rendering (white Card -> surfaceSoft atoms).
+  inlineCard,
+
+  /// Rule 1: fused directly into the grey AI bubble (top-level Card stripped,
+  /// atoms rendered as crisp pure-white rounded blocks on the grey bubble).
+  bubbleFused,
+
+  /// Rule 2: pure OpenUI card with no surrounding text (skips grey bubble,
+  /// renders a single first-level white Card -> surfaceSoft atoms).
+  standaloneCard,
+}
+
 class OpenUIRenderer extends StatefulWidget {
   const OpenUIRenderer({
     super.key,
@@ -78,6 +91,10 @@ class OpenUIRenderer extends StatefulWidget {
     this.messageId,
     this.feedItemId,
     this.inBubble = false,
+    this.surfaceMode,
+    this.displayOnly = false,
+    this.highlighted = false,
+    this.borderRadius,
   });
 
   final OpenUIDocument document;
@@ -87,6 +104,13 @@ class OpenUIRenderer extends StatefulWidget {
   final int? messageId;
   final int? feedItemId;
   final bool inBubble;
+  final OpenUISurfaceMode? surfaceMode;
+  final bool displayOnly;
+  final bool highlighted;
+  final BorderRadius? borderRadius;
+
+  OpenUISurfaceMode get effectiveSurfaceMode =>
+      surfaceMode ?? (inBubble ? OpenUISurfaceMode.bubbleFused : OpenUISurfaceMode.inlineCard);
 
   @override
   State<OpenUIRenderer> createState() => _OpenUIRendererState();
@@ -261,6 +285,54 @@ class _OpenUIRendererState extends State<OpenUIRenderer> {
     });
   }
 
+  OpenUISurfaceMode get _surfaceMode => widget.effectiveSurfaceMode;
+
+  bool get _isBubbleFused => _surfaceMode == OpenUISurfaceMode.bubbleFused;
+
+  bool get _isStandaloneCard => _surfaceMode == OpenUISurfaceMode.standaloneCard;
+
+  /// Layer-2 surface fill for atomic display blocks (Metric, KeyValue, Table,
+  /// Progress, List, LinkCard) so visual depth never exceeds 2 layers.
+  Color _atomFillColor(BuildContext context, TalariaPalette p) {
+    if (_isBubbleFused) {
+      return Theme.of(context).brightness == Brightness.dark
+          ? const Color(0xFF232A47)
+          : p.elevated;
+    }
+    return p.surfaceSoft;
+  }
+
+  Border? _atomBorder(BuildContext context, TalariaPalette p) {
+    if (_isBubbleFused && Theme.of(context).brightness == Brightness.dark) {
+      return Border.all(color: p.hairline);
+    }
+    return null;
+  }
+
+  Widget _wrapStandaloneShell(BuildContext context, TalariaPalette p, Widget child) {
+    final radius = widget.borderRadius ?? BorderRadius.circular(20);
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return AnimatedContainer(
+      duration: const Duration(milliseconds: 240),
+      width: double.infinity,
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: p.elevated,
+        borderRadius: radius,
+        border: isDark ? Border.all(color: p.hairline) : null,
+        boxShadow: p.cardShadow,
+      ),
+      foregroundDecoration: BoxDecoration(
+        borderRadius: radius,
+        border: Border.all(
+          color: widget.highlighted ? p.accent : p.accent.withValues(alpha: 0),
+          width: 1.6,
+        ),
+      ),
+      child: child,
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final p = context.talaria;
@@ -278,7 +350,14 @@ class _OpenUIRendererState extends State<OpenUIRenderer> {
     _choiceMetaById.clear();
     _fieldMetaOrder.clear();
     _fieldMetaByName.clear();
-    final view = _buildValue(context, root, 0, <String>{});
+    final rootIsCard = root is OpenUICall && root.name == 'Card';
+    Widget view = _buildValue(context, root, 0, <String>{}, cardDepth: 0);
+    if (_isStandaloneCard && !rootIsCard) {
+      view = _wrapStandaloneShell(context, p, view);
+    }
+    if (widget.displayOnly) {
+      return view;
+    }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -378,15 +457,23 @@ class _OpenUIRendererState extends State<OpenUIRenderer> {
     };
   }
 
-  Widget _buildValue(BuildContext context, OpenUIValue value, int depth, Set<String> visiting) {
+  Widget _buildValue(
+    BuildContext context,
+    OpenUIValue value,
+    int depth,
+    Set<String> visiting, {
+    int cardDepth = 0,
+  }) {
     if (depth > 24) {
       return const _CalloutBox(tone: 'warn', text: 'OpenUI 卡片嵌套过深');
     }
     final resolved = _resolve(value, visiting);
     if (resolved == null) return const SizedBox.shrink();
-    if (resolved is OpenUICall) return _buildCall(context, resolved, depth + 1, visiting);
+    if (resolved is OpenUICall) {
+      return _buildCall(context, resolved, depth + 1, visiting, cardDepth: cardDepth);
+    }
     if (resolved is OpenUIList) {
-      return _buildChildren(context, resolved.items, depth + 1, visiting);
+      return _buildChildren(context, resolved.items, depth + 1, visiting, cardDepth: cardDepth);
     }
     final text = _string(resolved, visiting);
     if (text.isEmpty) return const SizedBox.shrink();
@@ -406,12 +493,87 @@ class _OpenUIRendererState extends State<OpenUIRenderer> {
     return stripped.isEmpty ? null : stripped;
   }
 
-  Widget _buildChildren(BuildContext context, List<OpenUIValue> values, int depth, Set<String> visiting) {
+  Widget _buildMetricPairGroup(
+    BuildContext context,
+    List<OpenUICall> metrics,
+    int depth,
+    Set<String> visiting, {
+    required int cardDepth,
+  }) {
+    final rows = <Widget>[];
+    for (var i = 0; i < metrics.length; i += 2) {
+      final first = _buildCall(context, metrics[i], depth + 1, visiting, cardDepth: cardDepth);
+      if (i + 1 < metrics.length) {
+        final second = _buildCall(context, metrics[i + 1], depth + 1, visiting, cardDepth: cardDepth);
+        rows.add(
+          IntrinsicHeight(
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Expanded(child: first),
+                const SizedBox(width: 8),
+                Expanded(child: second),
+              ],
+            ),
+          ),
+        );
+      } else {
+        rows.add(first);
+      }
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        for (var i = 0; i < rows.length; i++) ...[
+          if (i > 0) const SizedBox(height: 8),
+          rows[i],
+        ],
+      ],
+    );
+  }
+
+  Widget _buildChildren(
+    BuildContext context,
+    List<OpenUIValue> values,
+    int depth,
+    Set<String> visiting, {
+    int cardDepth = 0,
+  }) {
     final children = <Widget>[];
     String? pendingTitle;
     String? pendingTextHeading;
-    for (final value in values) {
+    var index = 0;
+    while (index < values.length) {
+      final value = values[index];
       final resolved = _resolve(value, visiting);
+      if (resolved is OpenUICall && resolved.name == 'Metric') {
+        final run = <OpenUICall>[resolved];
+        var next = index + 1;
+        while (next < values.length) {
+          final candidate = _resolve(values[next], visiting);
+          if (candidate is OpenUICall && candidate.name == 'Metric') {
+            run.add(candidate);
+            next++;
+          } else {
+            break;
+          }
+        }
+        pendingTitle = null;
+        pendingTextHeading = null;
+        if (run.length >= 2) {
+          children.add(
+            _buildMetricPairGroup(context, run, depth, visiting, cardDepth: cardDepth),
+          );
+        } else {
+          children.add(
+            _buildCall(context, resolved, depth + 1, visiting, cardDepth: cardDepth),
+          );
+        }
+        index = next;
+        continue;
+      }
+
       Widget child;
       if (resolved is OpenUICall && resolved.name == 'ChoiceList') {
         final chosenHeading = (pendingTitle != null && pendingTitle != _cardTitle)
@@ -423,6 +585,7 @@ class _OpenUIRendererState extends State<OpenUIRenderer> {
           depth + 1,
           visiting,
           precedingTitle: chosenHeading,
+          cardDepth: cardDepth,
         );
         pendingTitle = null;
         pendingTextHeading = null;
@@ -440,8 +603,9 @@ class _OpenUIRendererState extends State<OpenUIRenderer> {
           pendingTitle = null;
           pendingTextHeading = null;
         }
-        child = _buildValue(context, value, depth + 1, visiting);
+        child = _buildValue(context, value, depth + 1, visiting, cardDepth: cardDepth);
       }
+      index++;
       if (child is SizedBox && child.height == 0) continue;
       children.add(child);
     }
@@ -464,9 +628,12 @@ class _OpenUIRendererState extends State<OpenUIRenderer> {
     int depth,
     Set<String> visiting, {
     String? precedingTitle,
+    int cardDepth = 0,
   }) {
     final p = context.talaria;
     final textTheme = Theme.of(context).textTheme;
+    final atomFill = _atomFillColor(context, p);
+    final atomBorder = _atomBorder(context, p);
 
     switch (call.name) {
       case 'Card':
@@ -477,27 +644,40 @@ class _OpenUIRendererState extends State<OpenUIRenderer> {
         if (title != null && title.trim().isNotEmpty) {
           _cardTitle ??= title.trim();
         }
-        // Inside an AI bubble, keep cards light and borderless to prevent box-in-box clutter.
+        final inner = Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (title != null && title.isNotEmpty)
+              Padding(
+                padding: EdgeInsets.only(bottom: values.isEmpty ? 0 : 10),
+                child: Text(
+                  title,
+                  style: textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
+                ),
+              ),
+            _buildChildren(context, values, depth, visiting, cardDepth: cardDepth + 1),
+          ],
+        );
+        // Rule 1 (bubbleFused) & nested Cards: strip the white Card shell completely
+        // so visual hierarchy never exceeds 2 layers (grey bubble -> white atoms).
+        if (_isBubbleFused || cardDepth > 0) {
+          return inner;
+        }
+        // Rule 2 (standaloneCard): first-level white Card directly on canvas.
+        if (_isStandaloneCard) {
+          return _wrapStandaloneShell(context, p, inner);
+        }
+        // Default inlineCard (Feed / standalone renderer).
         return Container(
           width: double.infinity,
-          padding: EdgeInsets.all(widget.inBubble ? 12 : 16),
+          padding: const EdgeInsets.all(16),
           decoration: BoxDecoration(
-            color: widget.inBubble ? p.elevated.withValues(alpha: 0.72) : p.elevated,
+            color: p.elevated,
             borderRadius: BorderRadius.circular(18),
-            boxShadow: widget.inBubble ? null : p.cardShadow,
+            boxShadow: p.cardShadow,
           ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (title != null && title.isNotEmpty)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 10),
-                  child: Text(title, style: textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700)),
-                ),
-              _buildChildren(context, values, depth, visiting),
-            ],
-          ),
+          child: inner,
         );
 
       case 'Stack':
@@ -506,6 +686,7 @@ class _OpenUIRendererState extends State<OpenUIRenderer> {
           _list(call.positional.isNotEmpty ? call.positional.first : call.named['children'], visiting),
           depth,
           visiting,
+          cardDepth: cardDepth,
         );
 
       case 'Row':
@@ -517,7 +698,7 @@ class _OpenUIRendererState extends State<OpenUIRenderer> {
             children: [
               for (var i = 0; i < values.length; i++) ...[
                 if (i > 0) const SizedBox(width: 8),
-                _buildValue(context, values[i], depth + 1, visiting),
+                _buildValue(context, values[i], depth + 1, visiting, cardDepth: cardDepth),
               ],
             ],
           ),
@@ -527,15 +708,18 @@ class _OpenUIRendererState extends State<OpenUIRenderer> {
         final values =
             _list(call.positional.isNotEmpty ? call.positional.first : call.named['children'], visiting);
         return LayoutBuilder(builder: (context, constraints) {
-          final columns = constraints.maxWidth >= 560 ? 3 : (constraints.maxWidth >= 300 ? 2 : 1);
-          const spacing = 10.0;
+          final columns = constraints.maxWidth >= 560 ? 3 : (constraints.maxWidth >= 280 ? 2 : 1);
+          const spacing = 8.0;
           final itemWidth = (constraints.maxWidth - spacing * (columns - 1)) / columns;
           return Wrap(
             spacing: spacing,
             runSpacing: spacing,
             children: [
               for (final value in values)
-                SizedBox(width: itemWidth, child: _buildValue(context, value, depth + 1, visiting)),
+                SizedBox(
+                  width: itemWidth,
+                  child: _buildValue(context, value, depth + 1, visiting, cardDepth: cardDepth),
+                ),
             ],
           );
         });
@@ -573,12 +757,14 @@ class _OpenUIRendererState extends State<OpenUIRenderer> {
         final hint = call.named['hint'] != null
             ? _string(call.named['hint'], visiting)
             : (call.positional.length > 3 ? _string(call.positional[3], visiting) : null);
-        final good = delta != null && (delta.startsWith('-') || delta.contains('正常') || (hint != null && hint.contains('正常')));
+        final good = delta != null &&
+            (delta.startsWith('-') || delta.contains('正常') || (hint != null && hint.contains('正常')));
         return Container(
-          padding: const EdgeInsets.all(14),
+          padding: const EdgeInsets.all(13),
           decoration: BoxDecoration(
-            color: p.surfaceSoft,
-            borderRadius: BorderRadius.circular(16),
+            color: atomFill,
+            borderRadius: BorderRadius.circular(14),
+            border: atomBorder,
           ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -616,7 +802,7 @@ class _OpenUIRendererState extends State<OpenUIRenderer> {
         final value = (raw > 1 ? raw / 100 : raw).clamp(0.0, 1.0).toDouble();
         final labelValue = call.named['label'] ?? (call.positional.length > 1 ? call.positional[1] : null);
         final label = labelValue == null ? null : _string(labelValue, visiting);
-        return Column(
+        final progressContent = Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -642,12 +828,24 @@ class _OpenUIRendererState extends State<OpenUIRenderer> {
               child: LinearProgressIndicator(
                 value: value,
                 minHeight: 7,
-                backgroundColor: p.surfaceSoft,
+                backgroundColor: _isBubbleFused ? p.surfaceSoft : p.aiBubble,
                 color: p.accent,
               ),
             ),
           ],
         );
+        if (_isBubbleFused) {
+          return Container(
+            padding: const EdgeInsets.all(13),
+            decoration: BoxDecoration(
+              color: atomFill,
+              borderRadius: BorderRadius.circular(14),
+              border: atomBorder,
+            ),
+            child: progressContent,
+          );
+        }
+        return progressContent;
 
       case 'KeyValue':
         final listArg = call.positional.isNotEmpty && _resolve(call.positional.first, visiting) is OpenUIList
@@ -669,28 +867,46 @@ class _OpenUIRendererState extends State<OpenUIRenderer> {
             rows.add((_string(call.positional[i], visiting), _string(call.positional[i + 1], visiting)));
           }
         }
-        return Column(
+        final kvColumn = Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            for (final (key, value) in rows)
+            for (var i = 0; i < rows.length; i++) ...[
+              if (i > 0 && _isBubbleFused) Divider(height: 1, color: p.hairline),
               Padding(
-                padding: const EdgeInsets.symmetric(vertical: 5),
+                padding: EdgeInsets.symmetric(vertical: _isBubbleFused ? 8 : 5),
                 child: Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Expanded(flex: 2, child: Text(key, style: textTheme.bodySmall?.copyWith(color: p.textMuted))),
+                    Expanded(
+                      flex: 2,
+                      child: Text(rows[i].$1, style: textTheme.bodySmall?.copyWith(color: p.textMuted)),
+                    ),
+                    const SizedBox(width: 8),
                     Expanded(
                       flex: 3,
                       child: Text(
-                        value,
+                        rows[i].$2,
                         style: textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w600),
                       ),
                     ),
                   ],
                 ),
               ),
+            ],
           ],
         );
+        if (_isBubbleFused) {
+          return Container(
+            padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 4),
+            decoration: BoxDecoration(
+              color: atomFill,
+              borderRadius: BorderRadius.circular(14),
+              border: atomBorder,
+            ),
+            child: kvColumn,
+          );
+        }
+        return kvColumn;
 
       case 'Table':
         final headers = _list(_arg(call, 0, 'headers'), visiting).map((e) => _string(e, visiting)).toList();
@@ -700,15 +916,17 @@ class _OpenUIRendererState extends State<OpenUIRenderer> {
         if (headers.isEmpty && rows.isEmpty) return const SizedBox.shrink();
         final columns = headers.isNotEmpty ? headers.length : (rows.isNotEmpty ? rows.first.length : 0);
         if (columns == 0) return const SizedBox.shrink();
-        return SingleChildScrollView(
+        final tableView = SingleChildScrollView(
           scrollDirection: Axis.horizontal,
           child: DataTable(
             headingRowHeight: 38,
             dataRowMinHeight: 36,
             dataRowMaxHeight: 72,
-            horizontalMargin: 10,
+            horizontalMargin: 12,
             columnSpacing: 20,
-            headingRowColor: WidgetStatePropertyAll(p.surfaceSoft),
+            headingRowColor: WidgetStatePropertyAll(
+              _isBubbleFused ? p.surfaceSoft.withValues(alpha: 0.72) : p.surfaceSoft,
+            ),
             columns: [
               for (var i = 0; i < columns; i++)
                 DataColumn(
@@ -729,10 +947,22 @@ class _OpenUIRendererState extends State<OpenUIRenderer> {
             ],
           ),
         );
+        if (_isBubbleFused || _isStandaloneCard) {
+          return Container(
+            decoration: BoxDecoration(
+              color: atomFill,
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: p.hairline),
+            ),
+            clipBehavior: Clip.antiAlias,
+            child: tableView,
+          );
+        }
+        return tableView;
 
       case 'List':
         final values = _list(_arg(call, 0, 'items'), visiting);
-        return Column(
+        final listColumn = Column(
           mainAxisSize: MainAxisSize.min,
           children: [
             for (final entry in values)
@@ -763,7 +993,9 @@ class _OpenUIRendererState extends State<OpenUIRenderer> {
                           child: Icon(Icons.circle, size: 6, color: p.accent),
                         ),
                         const SizedBox(width: 10),
-                        Expanded(child: _buildValue(context, entry, depth + 1, visiting)),
+                        Expanded(
+                          child: _buildValue(context, entry, depth + 1, visiting, cardDepth: cardDepth),
+                        ),
                       ],
                     ),
                   );
@@ -771,6 +1003,18 @@ class _OpenUIRendererState extends State<OpenUIRenderer> {
               ),
           ],
         );
+        if (_isBubbleFused) {
+          return Container(
+            padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 6),
+            decoration: BoxDecoration(
+              color: atomFill,
+              borderRadius: BorderRadius.circular(14),
+              border: atomBorder,
+            ),
+            child: listColumn,
+          );
+        }
+        return listColumn;
 
       case 'Callout':
         final hasTone = call.positional.length > 1;
@@ -782,48 +1026,54 @@ class _OpenUIRendererState extends State<OpenUIRenderer> {
         final title = _argString(call, 0, 'title', visiting, '打开链接');
         final url = _argString(call, 1, 'url', visiting);
         final subtitle = _arg(call, 2, 'subtitle');
-        return Material(
-          color: p.surfaceSoft,
-          borderRadius: BorderRadius.circular(16),
-          child: InkWell(
-            borderRadius: BorderRadius.circular(16),
-            onTap: url.isEmpty ? null : () => openWebLink(context, url),
-            child: Padding(
-              padding: const EdgeInsets.all(14),
-              child: Row(
-                children: [
-                  Container(
-                    width: 34,
-                    height: 34,
-                    decoration: BoxDecoration(
-                      color: p.accentSoft,
-                      borderRadius: BorderRadius.circular(10),
+        return Container(
+          decoration: BoxDecoration(
+            color: atomFill,
+            borderRadius: BorderRadius.circular(14),
+            border: atomBorder,
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: Material(
+            color: Colors.transparent,
+            child: InkWell(
+              onTap: url.isEmpty ? null : () => openWebLink(context, url),
+              child: Padding(
+                padding: const EdgeInsets.all(13),
+                child: Row(
+                  children: [
+                    Container(
+                      width: 34,
+                      height: 34,
+                      decoration: BoxDecoration(
+                        color: p.accentSoft,
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: Icon(Icons.link_rounded, color: p.accent, size: 18),
                     ),
-                    child: Icon(Icons.link_rounded, color: p.accent, size: 18),
-                  ),
-                  const SizedBox(width: 11),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(title, style: textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w700)),
-                        if (subtitle != null)
-                          Text(
-                            _string(subtitle, visiting),
-                            style: textTheme.bodySmall?.copyWith(color: p.textMuted),
-                          ),
-                        if (url.isNotEmpty)
-                          Text(
-                            url,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: textTheme.labelSmall?.copyWith(color: p.accent),
-                          ),
-                      ],
+                    const SizedBox(width: 11),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(title, style: textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w700)),
+                          if (subtitle != null)
+                            Text(
+                              _string(subtitle, visiting),
+                              style: textTheme.bodySmall?.copyWith(color: p.textMuted),
+                            ),
+                          if (url.isNotEmpty)
+                            Text(
+                              url,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: textTheme.labelSmall?.copyWith(color: p.accent),
+                            ),
+                        ],
+                      ),
                     ),
-                  ),
-                  Icon(Icons.arrow_outward_rounded, size: 17, color: p.textSubtle),
-                ],
+                    Icon(Icons.arrow_outward_rounded, size: 17, color: p.textSubtle),
+                  ],
+                ),
               ),
             ),
           ),
@@ -861,6 +1111,7 @@ class _OpenUIRendererState extends State<OpenUIRenderer> {
         );
 
       case 'ActionButtons':
+        if (widget.displayOnly) return const SizedBox.shrink();
         _hasAction = true;
         final actions = _list(_arg(call, 0, 'actions'), visiting);
         return Wrap(
@@ -897,6 +1148,7 @@ class _OpenUIRendererState extends State<OpenUIRenderer> {
         );
 
       case 'ChoiceList':
+        if (widget.displayOnly) return const SizedBox.shrink();
         _choice = true;
         final id = _argString(call, 0, 'id', visiting, 'decision');
         final choices = _list(_arg(call, 1, 'choices'), visiting);
@@ -959,6 +1211,7 @@ class _OpenUIRendererState extends State<OpenUIRenderer> {
         );
 
       case 'QuickForm':
+        if (widget.displayOnly) return const SizedBox.shrink();
         _hasAction = true;
         final fields = _list(_arg(call, 0, 'fields'), visiting);
         final submitLabel = _argString(call, 1, 'submit_label', visiting, '提交');
@@ -1008,7 +1261,7 @@ class _OpenUIRendererState extends State<OpenUIRenderer> {
 
       case 'Tabs':
         final tabs = _list(_arg(call, 0, 'tabs'), visiting);
-        return _buildChildren(context, tabs, depth, visiting);
+        return _buildChildren(context, tabs, depth, visiting, cardDepth: cardDepth);
 
       case 'Action':
       case 'Choice':

@@ -207,7 +207,10 @@ Arguments:
 
 Talaria parses a compact, line-oriented DSL and renders it with native Flutter
 widgets. Emit one statement per line. The entry point is `root`; components can
-be nested inline or referenced by id.
+be nested inline or referenced by id. During ordinary Talaria chat turns, you
+can output fenced ```` ```openui ```` blocks directly inline in your reply
+(Talaria extracts them cleanly while keeping surrounding text interleaved); for
+proactive/Feed MCP tools, pass `openui_dsl`.
 
 Supported components in Phase 1:
 

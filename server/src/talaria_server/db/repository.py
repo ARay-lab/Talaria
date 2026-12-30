@@ -189,6 +189,8 @@ class Repository:
         data["attachments"] = [
             public_attachment(a) for a in _loads(data.pop("attachments_json", "[]"), [])
         ]
+        raw_blocks = _loads(data.pop("content_blocks_json", None), None)
+        data["content_blocks"] = raw_blocks if isinstance(raw_blocks, list) else None
         interaction = _loads(data.pop("interaction_json", None), None)
         legacy_id = data.pop("_legacy_interaction_id", None)
         legacy_card_id = data.pop("_legacy_card_id", None)
@@ -224,6 +226,7 @@ class Repository:
         content_md: str,
         *,
         openui_dsl: str | None = None,
+        content_blocks: list[dict[str, Any]] | None = None,
         tool_trace: list[dict[str, Any]] | None = None,
         quote_ref: dict[str, Any] | None = None,
         attachments: list[dict[str, Any]] | None = None,
@@ -245,14 +248,15 @@ class Repository:
                 if charge.rowcount != 1:
                     raise ValueError("唤醒已过期或今日主动消息已达上限")
             cur = await conn.execute(
-                "INSERT INTO messages(segment_id, role, content_md, openui_dsl, tool_trace_json, "
-                "quote_ref_json, attachments_json, interaction_json, source_type, created_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO messages(segment_id, role, content_md, openui_dsl, content_blocks_json, "
+                "tool_trace_json, quote_ref_json, attachments_json, interaction_json, source_type, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     segment_id,
                     role,
                     content_md,
                     openui_dsl,
+                    _json(content_blocks, None) if content_blocks is not None else None,
                     _json(tool_trace, []),
                     _json(quote_ref, None) if quote_ref is not None else None,
                     _json([public_attachment(a) for a in attachments or []], []),

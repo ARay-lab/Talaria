@@ -114,6 +114,26 @@ class AppDatabase extends _$AppDatabase {
       if (interactionChanged) {
         await setMeta('message_interactions', _jsonEncode(interactionMap));
       }
+      final existingBlocksRaw = switchedServer ? null : await getMeta('message_content_blocks');
+      final existingBlocksDecoded = _decodeJson(existingBlocksRaw ?? '{}', const {});
+      final blocksMap = existingBlocksDecoded is Map
+          ? Map<String, dynamic>.from(existingBlocksDecoded)
+          : <String, dynamic>{};
+      var blocksChanged = switchedServer;
+      for (final m in messages) {
+        if (m.id <= 0) continue;
+        final key = m.id.toString();
+        if (m.contentBlocks.isNotEmpty) {
+          blocksMap[key] = m.contentBlocks.map((b) => b.toJson()).toList();
+          blocksChanged = true;
+        } else if (blocksMap.containsKey(key)) {
+          blocksMap.remove(key);
+          blocksChanged = true;
+        }
+      }
+      if (blocksChanged) {
+        await setMeta('message_content_blocks', _jsonEncode(blocksMap));
+      }
     });
   }
 
@@ -137,6 +157,33 @@ class AppDatabase extends _$AppDatabase {
         await setMeta('message_interactions', _jsonEncode(next));
       }
     }
+    final rawBlocks = await getMeta('message_content_blocks');
+    final decodedBlocks = _decodeJson(rawBlocks ?? '{}', const {});
+    if (decodedBlocks is Map && decodedBlocks.isNotEmpty) {
+      final nextBlocks = Map<String, dynamic>.from(decodedBlocks);
+      var removedBlocks = false;
+      for (final id in list) {
+        if (nextBlocks.remove(id.toString()) != null) removedBlocks = true;
+      }
+      if (removedBlocks) {
+        await setMeta('message_content_blocks', _jsonEncode(nextBlocks));
+      }
+    }
+  }
+
+  String _dismissedDockKey(String serverKey) => 'dismissed_dock_cards::$serverKey';
+
+  Future<Set<String>> readDismissedDockCards(String serverKey) async {
+    if (serverKey.isEmpty) return <String>{};
+    final decoded = _decodeJson(await getMeta(_dismissedDockKey(serverKey)) ?? '[]', const []);
+    if (decoded is! List) return <String>{};
+    return decoded.whereType<String>().where((id) => id.isNotEmpty).toSet();
+  }
+
+  Future<void> cacheDismissedDockCards(String serverKey, Set<String> cardIds) async {
+    if (serverKey.isEmpty) return;
+    final sorted = cardIds.where((id) => id.isNotEmpty).toList()..sort();
+    await setMeta(_dismissedDockKey(serverKey), _jsonEncode(sorted));
   }
 
   String _cancelledKey(String serverKey) => 'cancelled_queued_turns::$serverKey';
@@ -163,6 +210,8 @@ class AppDatabase extends _$AppDatabase {
     final rows = await query.get();
     final interactionsDecoded = _decodeJson(await getMeta('message_interactions') ?? '{}', const {});
     final interactionsMap = interactionsDecoded is Map ? interactionsDecoded : const <String, dynamic>{};
+    final blocksDecoded = _decodeJson(await getMeta('message_content_blocks') ?? '{}', const {});
+    final blocksMap = blocksDecoded is Map ? blocksDecoded : const <String, dynamic>{};
     final reversed = rows.reversed.toList();
     return reversed.map((r) {
       Message base = Message.fromJson({
@@ -171,6 +220,7 @@ class AppDatabase extends _$AppDatabase {
         'role': r.role,
         'content_md': r.contentMd,
         'openui_dsl': r.openuiDsl,
+        'content_blocks': blocksMap[r.id.toString()],
         'tool_trace': _decodeJson(r.toolTraceJson, const []),
         'quote_ref': r.quoteRefJson == null ? null : _decodeJson(r.quoteRefJson!, null),
         'attachments': _decodeJson(r.attachmentsJson, const []),

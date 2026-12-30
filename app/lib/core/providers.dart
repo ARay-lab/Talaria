@@ -169,6 +169,7 @@ class ChatState {
     this.streaming = false,
     this.turns = const [],
     this.cards = const {},
+    this.dismissedDockCards = const {},
     this.activity = '',
     this.command = '',
     this.accepting = false,
@@ -187,6 +188,7 @@ class ChatState {
   final bool streaming;
   final List<int> turns;
   final Set<String> cards;
+  final Set<String> dismissedDockCards;
   final String activity;
   final String command;
   final bool accepting;
@@ -209,6 +211,7 @@ class ChatState {
     bool? streaming,
     List<int>? turns,
     Set<String>? cards,
+    Set<String>? dismissedDockCards,
     String? activity,
     String? command,
     bool? accepting,
@@ -228,6 +231,7 @@ class ChatState {
       streaming: streaming ?? this.streaming,
       turns: turns ?? this.turns,
       cards: cards ?? this.cards,
+      dismissedDockCards: dismissedDockCards ?? this.dismissedDockCards,
       activity: activity ?? this.activity,
       command: command ?? this.command,
       accepting: accepting ?? this.accepting,
@@ -282,6 +286,20 @@ class ChatController extends Notifier<ChatState> {
 
   void clearError() => state = state.copyWith(clearError: true);
 
+  void dismissDockCard(String cardId) {
+    final trimmed = cardId.trim();
+    if (trimmed.isEmpty || state.dismissedDockCards.contains(trimmed)) return;
+    final next = {...state.dismissedDockCards, trimmed};
+    state = state.copyWith(dismissedDockCards: next);
+    if (ref.read(cacheEnabledProvider)) {
+      final db = _db();
+      final serverKey = _serverKey();
+      if (db != null && serverKey.isNotEmpty) {
+        unawaited(db.cacheDismissedDockCards(serverKey, next));
+      }
+    }
+  }
+
   List<Message> _filterHiddenMessages(List<Message> input, Set<int> hiddenTurnIds) {
     final hidden = <int>{...hiddenTurnIds};
     for (final m in input) {
@@ -315,6 +333,14 @@ class ChatController extends Notifier<ChatState> {
             if (visible.isNotEmpty && state.messages.isEmpty) {
               state = state.copyWith(messages: _sorted(visible, activeTurnId: state.turns.firstOrNull));
             }
+          }
+        } catch (_) {}
+        try {
+          final cachedDismissed = await db.readDismissedDockCards(serverKey);
+          if (_current(gen) && cachedDismissed.isNotEmpty) {
+            state = state.copyWith(
+              dismissedDockCards: {...state.dismissedDockCards, ...cachedDismissed},
+            );
           }
         } catch (_) {}
       }

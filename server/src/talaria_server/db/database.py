@@ -124,6 +124,8 @@ class Database:
             await conn.execute("ALTER TABLE messages ADD COLUMN context_consumed_at TEXT")
         if "interaction_json" not in msg_cols:
             await conn.execute("ALTER TABLE messages ADD COLUMN interaction_json TEXT")
+        if "content_blocks_json" not in msg_cols:
+            await conn.execute("ALTER TABLE messages ADD COLUMN content_blocks_json TEXT")
 
         turn_cols = await self._table_columns(conn, "turns")
         if "queue_order" not in turn_cols:

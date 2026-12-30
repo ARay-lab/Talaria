@@ -34,6 +34,7 @@ from .media_extract import (
     notification_body,
     process_media_text,
 )
+from .openui import TALARIA_CHANNEL_HINT, TALARIA_CHANNEL_HINT_SIGNATURE
 from .schemas import normalize_feed_media, normalize_topic, normalize_source_urls
 from .turns import ChatService, Conflict
 from .wakeup import WakeupService
@@ -1572,6 +1573,17 @@ class Services:
 
     async def mark_goal_index_injected(self, segment_id: int, signature: str) -> None:
         await self.repo.set_app_setting(f"goal_index_injected::{int(segment_id)}", signature)
+
+    async def channel_hint_for_segment(self, segment_id: int) -> tuple[str, str] | None:
+        """Return the minimal Talaria channel capability hint once per segment."""
+        key = f"channel_hint_injected::{int(segment_id)}"
+        previous = await self.repo.get_app_setting(key)
+        if previous == TALARIA_CHANNEL_HINT_SIGNATURE:
+            return None
+        return TALARIA_CHANNEL_HINT, TALARIA_CHANNEL_HINT_SIGNATURE
+
+    async def mark_channel_hint_injected(self, segment_id: int, signature: str) -> None:
+        await self.repo.set_app_setting(f"channel_hint_injected::{int(segment_id)}", signature)
 
 
 def sse_event(payload: dict[str, Any]) -> str:
