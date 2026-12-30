@@ -17,6 +17,10 @@ class HermesError(RuntimeError):
     """Upstream Hermes API error safe to show in logs/UI."""
 
 
+class HermesStreamInterrupted(HermesError):
+    """SSE stream ended or failed before a terminal completion event."""
+
+
 TEXT_ATTACHMENT_SUFFIXES = frozenset(
     {
         ".md",
@@ -395,6 +399,56 @@ class HermesClient:
                 elif event.kind in {"failed", "cancelled"}:
                     raise HermesError(event.error or "Hermes 唤醒失败")
         raise HermesError("Hermes 唤醒流结束，未收到完成事件")
+
+    async def feed_generation_turn(
+        self,
+        prompt: str,
+        *,
+        conversation: str,
+        session_key: str,
+    ) -> str:
+        """Run an isolated silent session that returns candidate Feed JSON."""
+        payload = {
+            "model": self.settings.hermes_model,
+            "input": prompt,
+            "stream": True,
+            "store": False,
+            "conversation": conversation,
+        }
+        headers = {
+            "Accept": "text/event-stream",
+            "X-Hermes-Session-Key": session_key,
+        }
+        text = ""
+        timeout = httpx.Timeout(
+            max(0.001, float(self.settings.feed_autonomy_timeout_seconds)),
+            connect=10.0,
+        )
+        async with self._client.stream(
+            "POST", "/v1/responses", json=payload, headers=headers, timeout=timeout
+        ) as response:
+            if response.status_code >= 400:
+                body = await response.aread()
+                raise HermesError(
+                    f"Hermes API {response.status_code}: {_extract_error(body, response.status_code)}"
+                )
+            try:
+                async for event in iter_hermes_events(response.aiter_lines()):
+                    if event.kind == "delta":
+                        text += event.text
+                    elif event.kind == "completed":
+                        return event.text or text
+                    elif event.kind in {"failed", "cancelled"}:
+                        raise HermesStreamInterrupted(
+                            event.error or "Hermes 动态生成流中断"
+                        )
+            except httpx.TimeoutException:
+                raise
+            except HermesStreamInterrupted:
+                raise
+            except httpx.HTTPError as exc:
+                raise HermesStreamInterrupted(str(exc) or "Hermes 动态生成流中断") from exc
+        raise HermesStreamInterrupted("Hermes 动态生成流结束，未收到完成事件")
 
     async def get_commands(self) -> list[dict[str, Any]]:
         try:

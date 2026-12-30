@@ -1373,6 +1373,53 @@ class FeedController extends Notifier<FeedState> {
     }
   }
 
+  Future<void> markReadBatch(
+    Iterable<int> itemIds, {
+    int? expectedGeneration,
+  }) async {
+    if (expectedGeneration != null && expectedGeneration != _generation) return;
+    final api = _api();
+    if (api == null) return;
+    final gen = _generation;
+    final serverKey = _connectionCacheKey(api.config.baseUrl, api.config.token);
+    final wanted = itemIds.toSet();
+    final unreadIds = state.items
+        .where((item) => wanted.contains(item.id) && !item.isRead)
+        .map((item) => item.id)
+        .toList(growable: false);
+    if (unreadIds.isEmpty) return;
+    for (final id in unreadIds) {
+      _beginItemMutation(id);
+    }
+    final readSet = unreadIds.toSet();
+    final nextItems = state.items
+        .map((item) => readSet.contains(item.id)
+            ? item.copyWith(isRead: true)
+            : item)
+        .toList(growable: false);
+    final optimisticUnread = nextItems.where((item) => !item.isRead).length;
+    state = state.copyWith(items: nextItems, unreadCount: optimisticUnread);
+    _scheduleCache(
+      FeedPage(items: nextItems, unreadCount: optimisticUnread),
+      gen,
+      serverKey,
+    );
+    try {
+      // The response count is a snapshot that can arrive after newer writes.
+      // Keep the badge and cache derived from the same visible items.
+      final unread = await api.markFeedReadBatch(unreadIds);
+      if (_current(gen) && unread != state.unreadCount) {
+        _refreshNeededAfterMutations = true;
+      }
+    } catch (_) {
+      // Passive reads are best-effort. Reconcile on the next regular refresh.
+    } finally {
+      for (final id in unreadIds) {
+        _endItemMutation(id, gen);
+      }
+    }
+  }
+
   Future<T> _serializeItemFeedback<T>(
     int itemId,
     int gen,

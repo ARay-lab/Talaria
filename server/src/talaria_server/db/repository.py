@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from ..interactions import build_interaction_receipt
+from ..schemas import normalize_topic
 from .database import Database
 
 
@@ -358,8 +359,12 @@ class Repository:
         data.pop("feedback_client_seq", None)
         data.pop("feedback_client_seqs_json", None)
         data["feedback_rev"] = int(data.get("feedback_rev") or 0)
-        data.setdefault("topic", None)
+        data["topic"] = normalize_topic(data.get("topic"))
         data["media"] = _loads(data.pop("media_json", "[]"), [])
+        data["source_urls"] = _loads(data.pop("source_urls_json", "[]"), [])
+        data["origin"] = data.get("origin") or "external"
+        data.setdefault("dedup_hash", None)
+        data.setdefault("read_at", None)
         for key in ("is_read", "is_starred", "is_archived"):
             data[key] = bool(data[key])
         return data
@@ -374,13 +379,18 @@ class Repository:
         source_tag: str = "agent",
         priority: str = "normal",
         topic: str | None = None,
+        origin: str = "external",
+        dedup_hash: str | None = None,
+        source_urls: list[str] | None = None,
+        created_at: str | None = None,
     ) -> dict[str, Any]:
-        now = utc_now()
+        now = created_at or utc_now()
+        normalized_topic = normalize_topic(topic)
         async with self.db.transaction() as conn:
             cur = await conn.execute(
                 "INSERT INTO feed_items(title, summary, content_md, openui_dsl, media_json, "
-                "source_tag, priority, topic, created_at, updated_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "source_tag, priority, topic, origin, dedup_hash, source_urls_json, "
+                "created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     title,
                     summary,
@@ -389,7 +399,10 @@ class Repository:
                     _json(media, []),
                     source_tag,
                     priority,
-                    topic,
+                    normalized_topic,
+                    origin,
+                    dedup_hash,
+                    _json(source_urls or [], []),
                     now,
                     now,
                 ),
@@ -442,32 +455,83 @@ class Repository:
     async def feedback_by_topic(self) -> list[dict[str, Any]]:
         rows = await self.db.fetchall(
             """
-            SELECT
-                CASE
-                    WHEN topic IS NULL OR TRIM(topic) = '' THEN NULL
-                    ELSE TRIM(topic)
-                END AS topic,
-                SUM(CASE WHEN feedback = 'like' THEN 1 ELSE 0 END) AS like_count,
-                SUM(CASE WHEN feedback = 'dislike' THEN 1 ELSE 0 END) AS dislike_count,
-                MAX(COALESCE(feedback_updated_at, updated_at, created_at)) AS last_feedback_at
+            SELECT topic, feedback,
+                   COALESCE(feedback_updated_at, updated_at, created_at) AS last_feedback_at
             FROM feed_items
             WHERE feedback IN ('like', 'dislike')
-            GROUP BY CASE
-                WHEN topic IS NULL OR TRIM(topic) = '' THEN NULL
-                ELSE TRIM(topic)
-            END
-            ORDER BY last_feedback_at DESC, topic ASC
             """
         )
-        return [
-            {
-                "topic": row["topic"],
-                "like_count": int(row["like_count"] or 0),
-                "dislike_count": int(row["dislike_count"] or 0),
-                "last_feedback_at": row["last_feedback_at"],
-            }
-            for row in rows
-        ]
+        aggregates: dict[str | None, dict[str, Any]] = {}
+        for row in rows:
+            topic = normalize_topic(row["topic"])
+            entry = aggregates.setdefault(
+                topic,
+                {
+                    "topic": topic,
+                    "like_count": 0,
+                    "dislike_count": 0,
+                    "last_feedback_at": None,
+                },
+            )
+            if row["feedback"] == "like":
+                entry["like_count"] += 1
+            else:
+                entry["dislike_count"] += 1
+            ts = row["last_feedback_at"]
+            if ts is not None and (
+                entry["last_feedback_at"] is None or str(ts) > str(entry["last_feedback_at"])
+            ):
+                entry["last_feedback_at"] = ts
+        return sorted(
+            aggregates.values(),
+            key=lambda item: (
+                str(item["last_feedback_at"] or ""),
+                item["topic"] is not None,
+                item["topic"] or "",
+            ),
+            reverse=True,
+        )
+
+    async def mark_feed_read_batch(
+        self, item_ids: list[int], *, read_at: str | None = None
+    ) -> list[int]:
+        ids = [int(item_id) for item_id in dict.fromkeys(item_ids) if int(item_id) > 0]
+        if not ids:
+            return []
+        now = read_at or utc_now()
+        placeholders = ",".join("?" for _ in ids)
+        async with self.db.transaction() as conn:
+            async with conn.execute(
+                f"SELECT id FROM feed_items WHERE id IN ({placeholders}) AND is_read = 0 "
+                "ORDER BY id ASC",
+                tuple(ids),
+            ) as cur:
+                updated = [int(row["id"]) for row in await cur.fetchall()]
+            if not updated:
+                return []
+            update_placeholders = ",".join("?" for _ in updated)
+            await conn.execute(
+                f"UPDATE feed_items SET is_read = 1, read_at = COALESCE(read_at, ?), "
+                f"updated_at = ? WHERE id IN ({update_placeholders})",
+                (now, now, *updated),
+            )
+            return updated
+
+    async def mark_all_feed_read(self, *, read_at: str | None = None) -> list[int]:
+        now = read_at or utc_now()
+        async with self.db.transaction() as conn:
+            async with conn.execute(
+                "SELECT id FROM feed_items WHERE is_read = 0 ORDER BY id ASC"
+            ) as cur:
+                updated = [int(row["id"]) for row in await cur.fetchall()]
+            if not updated:
+                return []
+            await conn.execute(
+                "UPDATE feed_items SET is_read = 1, read_at = COALESCE(read_at, ?), "
+                "updated_at = ? WHERE is_read = 0",
+                (now, now),
+            )
+            return updated
 
     async def unread_feed_count(self) -> int:
         row = await self.db.fetchone(
@@ -517,6 +581,10 @@ class Repository:
             fields["feedback_updated_at"] = now if fb is not None else None
             if fb == "dislike" and "is_read" not in fields:
                 fields["is_read"] = 1
+        if "is_read" in changes and changes.get("is_read") is not None:
+            fields["read_at"] = now if int(bool(changes.get("is_read"))) else None
+        if fields.get("is_read") == 1 and "read_at" not in fields:
+            fields["read_at"] = now
         if not fields:
             existing = await self.get_feed_item(item_id)
             return existing, False, False
@@ -960,6 +1028,113 @@ class Repository:
                 "updated_at = excluded.updated_at",
                 (key, _json(value, None), now),
             )
+
+    # --------------------------------------------------------- autonomous runs
+    @staticmethod
+    def _decode_autonomous_run(row: Any) -> dict[str, Any]:
+        data = dict(row)
+        data["details"] = _loads(data.pop("details_json", "{}"), {})
+        return data
+
+    async def create_autonomous_run(
+        self,
+        *,
+        run_id: str,
+        job_type: str,
+        request_key: str | None,
+        trigger_source: str,
+        status: str,
+        started_at: str,
+        finished_at: str | None = None,
+        published_count: int = 0,
+        outcome: str = "",
+        error_code: str | None = None,
+        details: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        async with self.db.transaction() as conn:
+            await conn.execute(
+                "INSERT INTO autonomous_runs("
+                "run_id, job_type, request_key, trigger_source, status, started_at, "
+                "finished_at, published_count, outcome, error_code, details_json"
+                ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    run_id,
+                    job_type,
+                    request_key,
+                    trigger_source,
+                    status,
+                    started_at,
+                    finished_at,
+                    int(published_count),
+                    outcome,
+                    error_code,
+                    _json(details or {}, {}),
+                ),
+            )
+        run = await self.get_autonomous_run(run_id)
+        assert run is not None
+        return run
+
+    async def get_autonomous_run(self, run_id: str) -> dict[str, Any] | None:
+        row = await self.db.fetchone(
+            "SELECT * FROM autonomous_runs WHERE run_id = ?", (run_id,)
+        )
+        return self._decode_autonomous_run(row) if row else None
+
+    async def get_autonomous_run_by_request_key(
+        self, request_key: str
+    ) -> dict[str, Any] | None:
+        row = await self.db.fetchone(
+            "SELECT * FROM autonomous_runs WHERE request_key = ?", (request_key,)
+        )
+        return self._decode_autonomous_run(row) if row else None
+
+    async def update_autonomous_run(
+        self, run_id: str, changes: dict[str, Any]
+    ) -> dict[str, Any] | None:
+        fields: dict[str, Any] = {}
+        for key in (
+            "status",
+            "finished_at",
+            "published_count",
+            "outcome",
+            "error_code",
+            "trigger_source",
+            "job_type",
+        ):
+            if key in changes:
+                fields[key] = changes[key]
+        if "details" in changes:
+            fields["details_json"] = _json(changes["details"] or {}, {})
+        if not fields:
+            return await self.get_autonomous_run(run_id)
+        assignments = ", ".join(f"{key} = ?" for key in fields)
+        async with self.db.transaction() as conn:
+            cur = await conn.execute(
+                f"UPDATE autonomous_runs SET {assignments} WHERE run_id = ?",
+                (*fields.values(), run_id),
+            )
+            if cur.rowcount == 0:
+                return None
+        return await self.get_autonomous_run(run_id)
+
+    async def list_autonomous_runs(self, limit: int = 20) -> list[dict[str, Any]]:
+        clamped = max(1, min(int(limit), 500))
+        rows = await self.db.fetchall(
+            "SELECT * FROM autonomous_runs ORDER BY started_at DESC, run_id DESC LIMIT ?",
+            (clamped,),
+        )
+        return [self._decode_autonomous_run(row) for row in rows]
+
+    async def recover_running_autonomous_runs(self, *, finished_at: str) -> int:
+        async with self.db.transaction() as conn:
+            cur = await conn.execute(
+                "UPDATE autonomous_runs SET status = 'unknown', outcome = 'unknown', "
+                "error_code = 'interrupted_on_startup', finished_at = ? "
+                "WHERE status = 'running'",
+                (finished_at,),
+            )
+            return int(cur.rowcount or 0)
 
     # ------------------------------------------------------------------ wakeup
     async def get_wakeup_request(self, request_id: str) -> dict[str, Any] | None:

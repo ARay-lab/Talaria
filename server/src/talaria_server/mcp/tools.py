@@ -97,6 +97,45 @@ async def list_feed_feedback_tool(
     return {"items": items, "count": len(items), "by_topic": by_topic}
 
 
+async def get_feed_preferences_tool(services: Services) -> dict[str, Any]:
+    return await services.feed_autonomy.preferences_payload()
+
+
+async def update_feed_preferences_tool(
+    services: Services,
+    *,
+    add_boost: list[str] | None = None,
+    remove_boost: list[str] | None = None,
+    add_muted: list[str] | None = None,
+    remove_muted: list[str] | None = None,
+    style_notes: str | None = None,
+) -> dict[str, Any]:
+    preferences = await services.feed_autonomy.update_preferences(
+        add_boost=add_boost,
+        remove_boost=remove_boost,
+        add_muted=add_muted,
+        remove_muted=remove_muted,
+        style_notes=style_notes,
+    )
+    return {
+        "preferences": preferences,
+        **preferences,
+        "by_topic": await services.repo.feedback_by_topic(),
+    }
+
+
+async def trigger_feed_refresh_tool(
+    services: Services,
+    *,
+    count: int = 1,
+    focus_hint: str = "",
+    request_key: str | None = None,
+) -> dict[str, Any]:
+    return await services.feed_autonomy.trigger_refresh(
+        count=count, focus_hint=focus_hint, request_key=request_key
+    )
+
+
 async def list_goals_tool(
     services: Services,
     *,

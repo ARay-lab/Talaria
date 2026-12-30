@@ -185,6 +185,7 @@ class Database:
         await self._migrate_goals(conn)
         await self._migrate_ideas(conn)
         await self._migrate_wakeup(conn)
+        await self._migrate_feed_autonomy(conn)
 
     async def _migrate_wakeup(self, conn: aiosqlite.Connection) -> None:
         # Fresh installs already created the tables via SCHEMA_SQL; older databases
@@ -234,6 +235,51 @@ class Database:
                 details_json TEXT NOT NULL DEFAULT '{}'
             )
             """
+        )
+
+    async def _migrate_feed_autonomy(self, conn: aiosqlite.Connection) -> None:
+        feed_cols = await self._table_columns(conn, "feed_items")
+        if "origin" not in feed_cols:
+            await conn.execute(
+                "ALTER TABLE feed_items ADD COLUMN origin TEXT NOT NULL DEFAULT 'external'"
+            )
+        if "dedup_hash" not in feed_cols:
+            await conn.execute("ALTER TABLE feed_items ADD COLUMN dedup_hash TEXT")
+        if "source_urls_json" not in feed_cols:
+            await conn.execute(
+                "ALTER TABLE feed_items ADD COLUMN source_urls_json TEXT NOT NULL DEFAULT '[]'"
+            )
+        if "read_at" not in feed_cols:
+            await conn.execute("ALTER TABLE feed_items ADD COLUMN read_at TEXT")
+        await conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_feed_origin ON feed_items(origin)"
+        )
+        await conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_feed_dedup_hash ON feed_items(dedup_hash)"
+        )
+        await conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS autonomous_runs (
+                run_id TEXT PRIMARY KEY,
+                job_type TEXT NOT NULL,
+                request_key TEXT UNIQUE,
+                trigger_source TEXT NOT NULL,
+                status TEXT NOT NULL,
+                started_at TEXT NOT NULL,
+                finished_at TEXT,
+                published_count INTEGER NOT NULL DEFAULT 0,
+                outcome TEXT NOT NULL DEFAULT "",
+                error_code TEXT,
+                details_json TEXT NOT NULL DEFAULT "{}"
+            )
+            """
+        )
+        await conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_autonomous_runs_started "
+            "ON autonomous_runs(started_at DESC)"
+        )
+        await conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_autonomous_runs_status ON autonomous_runs(status)"
         )
 
     async def _migrate_goals(self, conn: aiosqlite.Connection) -> None:

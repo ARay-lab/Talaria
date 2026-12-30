@@ -831,6 +831,150 @@ class _FeedMediaTile extends ConsumerWidget {
   }
 }
 
+const double feedDwellMinVisibleFraction = 0.6;
+const Duration feedDwellDuration = Duration(milliseconds: 1500);
+
+/// Tracks how long an unread feed card stays sufficiently visible in the
+/// scroll viewport. Calls [onDwell] once after [feedDwellDuration] of
+/// continuous visibility; scrolling away before then cancels the timer.
+class FeedDwellTracker extends StatefulWidget {
+  const FeedDwellTracker({
+    super.key,
+    required this.itemId,
+    required this.tracking,
+    required this.onDwell,
+    required this.child,
+  });
+
+  final int itemId;
+  final bool tracking;
+  final ValueChanged<int> onDwell;
+  final Widget child;
+
+  @override
+  State<FeedDwellTracker> createState() => _FeedDwellTrackerState();
+}
+
+class _FeedDwellTrackerState extends State<FeedDwellTracker>
+    with WidgetsBindingObserver {
+  bool get _canTrack =>
+      widget.tracking && WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // Paused apps may not render another frame before the timer expires.
+    _timer?.cancel();
+    _timer = null;
+    if (state == AppLifecycleState.resumed) {
+      _scheduleCheck();
+      WidgetsBinding.instance.ensureVisualUpdate();
+    }
+  }
+
+  final GlobalKey _boxKey = GlobalKey();
+  ScrollPosition? _position;
+  Timer? _timer;
+  bool _checkScheduled = false;
+  bool _fired = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final position = Scrollable.maybeOf(context)?.position;
+    if (!identical(position, _position)) {
+      _position?.removeListener(_scheduleCheck);
+      _position = position;
+      _position?.addListener(_scheduleCheck);
+    }
+    _scheduleCheck();
+  }
+
+  @override
+  void didUpdateWidget(FeedDwellTracker oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.itemId != widget.itemId) {
+      _timer?.cancel();
+      _timer = null;
+      _fired = false;
+    }
+    if (!widget.tracking) {
+      _fired = false;
+      _timer?.cancel();
+      _timer = null;
+    } else {
+      _scheduleCheck();
+    }
+  }
+
+  void _scheduleCheck() {
+    if (!mounted || !_canTrack || _fired || _checkScheduled) return;
+    _checkScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _checkScheduled = false;
+      if (mounted) _checkVisibility();
+    });
+  }
+
+  void _checkVisibility() {
+    if (!mounted || !_canTrack) {
+      _timer?.cancel();
+      _timer = null;
+      return;
+    }
+    final box = _boxKey.currentContext?.findRenderObject() as RenderBox?;
+    final scrollable = Scrollable.maybeOf(context);
+    final viewportBox = scrollable?.context.findRenderObject() as RenderBox?;
+    if (box == null ||
+        viewportBox == null ||
+        !box.hasSize ||
+        !viewportBox.hasSize ||
+        box.size.height <= 0) {
+      return;
+    }
+    final itemTopLeft = box.localToGlobal(Offset.zero);
+    final viewportTopLeft = viewportBox.localToGlobal(Offset.zero);
+    final itemRect = itemTopLeft & box.size;
+    final viewportRect = viewportTopLeft & viewportBox.size;
+    final overlap = itemRect.intersect(viewportRect);
+    final visibleHeight = overlap.height > 0 ? overlap.height : 0.0;
+    final ratio = visibleHeight / box.size.height;
+    if (ratio >= feedDwellMinVisibleFraction) {
+      _timer ??= Timer(feedDwellDuration, () {
+        _timer = null;
+        if (!mounted || !_canTrack || _fired) return;
+        _fired = true;
+        widget.onDwell(widget.itemId);
+      });
+    } else {
+      _timer?.cancel();
+      _timer = null;
+    }
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _position?.removeListener(_scheduleCheck);
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      key: _boxKey,
+      padding: EdgeInsets.zero,
+      child: widget.child,
+    );
+  }
+}
+
 class FeedActionBar extends StatelessWidget {
   const FeedActionBar({
     super.key,

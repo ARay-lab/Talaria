@@ -31,6 +31,7 @@ class SettingsPage extends ConsumerWidget {
     final prefs = ref.watch(displayPrefs);
     final profile = ref.watch(profileProvider).value;
     final wakeup = ref.watch(wakeupSettingsProvider).value;
+    final feedAutonomy = ref.watch(feedAutonomyProvider).value;
     final connectionStatus = ref.watch(serverConnectionStatusProvider);
     final health = ref.watch(serverHealthProvider);
 
@@ -156,6 +157,12 @@ class SettingsPage extends ConsumerWidget {
                 title: '随机唤醒',
                 value: wakeup?.configured == false ? '服务端未配置' : wakeup?.config.summaryLabel ?? '—',
                 onTap: () => _open(context, const WakeupSettingsPage()),
+              ),
+              _SettingsMenuEntry(
+                icon: Icons.auto_awesome_outlined,
+                title: '动态自主生成',
+                value: feedAutonomy?.summaryLabel ?? '—',
+                onTap: () => _open(context, const FeedAutonomySettingsPage()),
               ),
             ],
           ),

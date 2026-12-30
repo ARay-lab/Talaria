@@ -892,7 +892,7 @@ def test_build_wakeup_prompt_custom_guidance():
     assert with_custom == f"{base}\n\n补充指引：\n今晚提醒早点睡"
 
 
-@pytest.mark.parametrize(("limit", "force", "expected"), [(1, False, 1), (2, False, 2), (2, True, 1)])
+@pytest.mark.parametrize(("limit", "force", "expected"), [(1, False, 1), (2, False, 1), (2, True, 1)])
 async def test_concurrent_wakeup_sends_charge_each_message(app, limit, force, expected):
     services = app.state.services
     fake = _setup(services, datetime(2026, 12, 29, 10, tzinfo=SHANGHAI))

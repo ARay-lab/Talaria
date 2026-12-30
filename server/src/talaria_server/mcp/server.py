@@ -6,11 +6,14 @@ from talaria_server.services import Services
 
 from .tools import (
     append_goal_log_tool,
+    get_feed_preferences_tool,
     get_goal_tool,
     list_feed_feedback_tool,
     list_goals_tool,
     publish_feed_tool,
     send_message_tool,
+    trigger_feed_refresh_tool,
+    update_feed_preferences_tool,
     upsert_goal_tool,
 )
 
@@ -24,8 +27,12 @@ def create_mcp_server(services_ref: dict[str, Services]) -> MCPServer:
             "urgent alerts, monitor threshold breaches, due reminders, and completed "
             "long-task reports that need immediate attention. Use talaria_publish_feed "
             "for silent scheduled briefings, personalized essays/digests, and "
-            "non-urgent inspection summaries. Use talaria_list_feed_feedback to read "
-            "recent like/dislike signals and calibrate Feed topics and tone. "
+            "non-urgent inspection summaries. Feed items are always silent and never "
+            "trigger push notifications. Use talaria_list_feed_feedback, "
+            "talaria_get_feed_preferences and talaria_update_feed_preferences to read "
+            "and incrementally adjust the user's dynamic taste profile, and use "
+            "talaria_trigger_feed_refresh when the user explicitly asks in chat to "
+            "generate a few Feed items asynchronously. "
             "Use talaria_list_goals / talaria_get_goal / talaria_upsert_goal / "
             "talaria_append_goal_log to maintain the user's long-term goal context "
             "library and timeline logs; archive progress from normal chat proactively "
@@ -137,6 +144,65 @@ def create_mcp_server(services_ref: dict[str, Services]) -> MCPServer:
             services_ref["services"],
             limit=limit,
             feedback=feedback,
+        )
+
+    @mcp.tool(
+        name="talaria_get_feed_preferences",
+        description=(
+            "Read the assistant's structured Feed taste memory (revision, "
+            "boost_topics, muted_topics, style_notes) together with recent "
+            "by_topic like/dislike aggregates. No manual form is required."
+        ),
+    )
+    async def talaria_get_feed_preferences() -> dict:
+        return await get_feed_preferences_tool(services_ref["services"])
+
+    @mcp.tool(
+        name="talaria_update_feed_preferences",
+        description=(
+            "Incrementally update the Feed taste profile without overwriting the "
+            "whole document: add/remove boost or muted topics (normalized across "
+            "common Chinese/English synonyms) and optionally set style_notes. "
+            "Revision increments automatically."
+        ),
+    )
+    async def talaria_update_feed_preferences(
+        add_boost: list[str] | None = None,
+        remove_boost: list[str] | None = None,
+        add_muted: list[str] | None = None,
+        remove_muted: list[str] | None = None,
+        style_notes: str | None = None,
+    ) -> dict:
+        return await update_feed_preferences_tool(
+            services_ref["services"],
+            add_boost=add_boost,
+            remove_boost=remove_boost,
+            add_muted=add_muted,
+            remove_muted=remove_muted,
+            style_notes=style_notes,
+        )
+
+    @mcp.tool(
+        name="talaria_trigger_feed_refresh",
+        description=(
+            "When the user explicitly asks in chat to generate fresh Feed items "
+            "('来点动态/再发几条'), asynchronously schedule 1-5 silent Feed items "
+            "(default 1). Skips normal cooldown/unread backlog, still respects the "
+            "daily total hard cap and request idempotency. Returns immediately and "
+            "never blocks the chat turn. Forbidden from background feed sessions."
+        ),
+    )
+    async def talaria_trigger_feed_refresh(
+        count: int = 1,
+        focus_hint: str = "",
+        request_key: str | None = None,
+    ) -> dict:
+        await services_ref["services"].feed_autonomy.check_mcp_trigger(request_key)
+        return await trigger_feed_refresh_tool(
+            services_ref["services"],
+            count=count,
+            focus_hint=focus_hint,
+            request_key=request_key,
         )
 
     @mcp.tool(

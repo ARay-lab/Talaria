@@ -335,6 +335,54 @@ class TalariaApi {
     return FeedItem.fromJson((data as Map).cast<String, dynamic>());
   }
 
+  Future<int> markFeedReadBatch(List<int> itemIds) async {
+    final response = await _client
+        .post(
+          config.endpoint('/api/v1/feed/read-batch'),
+          headers: {..._auth, 'Content-Type': 'application/json'},
+          body: jsonEncode({'item_ids': itemIds}),
+        )
+        .timeout(feedbackTimeout);
+    final data = await _decode(response);
+    return data is Map ? (data['unread_count'] as num?)?.toInt() ?? 0 : 0;
+  }
+
+  Future<int> markAllFeedRead() async {
+    final response = await _client
+        .post(config.endpoint('/api/v1/feed/read-all'), headers: _auth)
+        .timeout(feedbackTimeout);
+    final data = await _decode(response);
+    return data is Map ? (data['unread_count'] as num?)?.toInt() ?? 0 : 0;
+  }
+
+  Future<FeedAutonomyData> getFeedAutonomy() async {
+    final response = await _client
+        .get(config.endpoint('/api/v1/feed/autonomy'), headers: _auth)
+        .timeout(const Duration(seconds: 15));
+    final data = await _decode(response);
+    return FeedAutonomyData.fromJson((data as Map).cast<String, dynamic>());
+  }
+
+  Future<FeedAutonomyData> patchFeedAutonomy({required bool enabled}) async {
+    final response = await _client
+        .patch(
+          config.endpoint('/api/v1/feed/autonomy'),
+          headers: {..._auth, 'Content-Type': 'application/json'},
+          body: jsonEncode({'enabled': enabled}),
+        )
+        .timeout(const Duration(seconds: 15));
+    final data = await _decode(response);
+    return FeedAutonomyData.fromJson((data as Map).cast<String, dynamic>());
+  }
+
+  Future<FeedPreferences> deleteFeedPreferences() async {
+    final response = await _client
+        .delete(config.endpoint('/api/v1/feed/preferences'), headers: _auth)
+        .timeout(const Duration(seconds: 15));
+    final data = await _decode(response);
+    return FeedPreferences.fromJson((data as Map).cast<String, dynamic>());
+  }
+
   Future<GoalsList> getGoals({String status = 'active'}) async {
     final response = await _client
         .get(config.endpoint('/api/v1/goals', {'status': status}), headers: _auth)

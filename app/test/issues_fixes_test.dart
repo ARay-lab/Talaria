@@ -1670,11 +1670,11 @@ void main() {
     await tester.pumpAndSettle();
 
     final chevrons = find.byIcon(Icons.chevron_right_rounded);
-    expect(chevrons, findsNWidgets(7));
+    expect(chevrons, findsNWidgets(8));
 
-    // All 7 chevrons must align on the exact same right edge near the card's right border (390 - 16 - 16 = 358).
+    // All 8 chevrons must align on the exact same right edge near the card's right border (390 - 16 - 16 = 358).
     final rightEdges = [
-      for (var i = 0; i < 7; i++) tester.getRect(chevrons.at(i)).right,
+      for (var i = 0; i < 8; i++) tester.getRect(chevrons.at(i)).right,
     ];
     for (final right in rightEdges) {
       expect(right, closeTo(358.0, 2.0));

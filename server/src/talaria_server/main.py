@@ -81,6 +81,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             commands=commands,
         )
         await services.chat.recover_pending()
+        await services.feed_autonomy.recover_stale_runs()
         await repo.ensure_profile(
             settings.assistant_name, settings.assistant_avatar_url
         )
@@ -94,9 +95,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.commands = commands
         app.state.services = services
         app.state.wakeup = services.wakeup
+        app.state.feed_autonomy = services.feed_autonomy
         app.state.mcp = mcp
         if settings.wakeup_scheduler_enabled:
             services.wakeup.start_scheduler()
+        if settings.feed_autonomy_scheduler_enabled:
+            services.feed_autonomy.start_scheduler()
         services.start_health_monitor()
 
         mcp_started = asyncio.Event()

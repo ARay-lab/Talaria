@@ -611,6 +611,7 @@ class _HomeShellState extends ConsumerState<HomeShell> {
                       onOpenDrawer: _openDrawer,
                     ),
                     feed_page.FeedPage(
+                      active: _index == 1 && !_drawerOpen,
                       topContentPadding: feedTopPadding,
                       onOpenChat: () {
                         _dismissKeyboard();
