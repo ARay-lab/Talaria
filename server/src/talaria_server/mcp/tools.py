@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from talaria_server.goal_context import days_since_activity, parse_iso
+from talaria_server.db import utc_now
 from talaria_server.services import Services
 
 
@@ -78,3 +80,98 @@ async def list_feed_feedback_tool(
     items = await services.list_feed_feedback(limit=limit, feedback=normalized)
     by_topic = await services.feedback_by_topic()
     return {"items": items, "count": len(items), "by_topic": by_topic}
+
+
+async def list_goals_tool(
+    services: Services,
+    *,
+    status: str = "active",
+    include_subgoals: bool = True,
+    recent_logs_per_goal: int = 3,
+) -> dict[str, Any]:
+    if status not in {"active", "completed", "all"}:
+        raise ValueError("status must be 'active', 'completed', or 'all'")
+    if not isinstance(include_subgoals, bool):
+        raise ValueError("include_subgoals must be a boolean")
+    if isinstance(recent_logs_per_goal, bool) or not isinstance(recent_logs_per_goal, int):
+        raise ValueError("recent_logs_per_goal must be an integer")
+    items = await services.goal_overview(
+        status=status,
+        include_subgoals=include_subgoals,
+        recent_logs_per_goal=max(0, min(recent_logs_per_goal, 20)),
+    )
+    return {"items": items, "count": len(items), "status": status}
+
+
+async def get_goal_tool(
+    services: Services,
+    *,
+    goal_id: int,
+    log_limit: int = 30,
+) -> dict[str, Any]:
+    if isinstance(goal_id, bool) or not isinstance(goal_id, int) or goal_id <= 0:
+        raise ValueError("goal_id must be a positive integer")
+    if isinstance(log_limit, bool) or not isinstance(log_limit, int):
+        raise ValueError("log_limit must be an integer")
+    detail = await services.get_goal_detail(goal_id, limit=max(1, min(log_limit, 100)))
+    detail["days_since_activity"] = days_since_activity(
+        detail.get("last_activity_at"), parse_iso(utc_now())
+    )
+    return detail
+
+
+async def upsert_goal_tool(
+    services: Services,
+    *,
+    goal_id: int | None = None,
+    parent_id: int | None = None,
+    title: str | None = None,
+    description: str | None = None,
+    status: str | None = None,
+    allow_proactive: bool | None = None,
+) -> dict[str, Any]:
+    if goal_id is None:
+        if title is None:
+            raise ValueError("title is required when creating a goal")
+        created = await services.create_goal(
+            title=title,
+            description=description or "",
+            parent_id=parent_id,
+            status=status or "active",
+            allow_proactive=True if allow_proactive is None else allow_proactive,
+        )
+        return {**created, "created": True}
+    if isinstance(goal_id, bool) or not isinstance(goal_id, int) or goal_id <= 0:
+        raise ValueError("goal_id must be a positive integer")
+    changes: dict[str, Any] = {}
+    if parent_id is not None:
+        changes["parent_id"] = parent_id
+    if title is not None:
+        changes["title"] = title
+    if description is not None:
+        changes["description"] = description
+    if status is not None:
+        changes["status"] = status
+    if allow_proactive is not None:
+        changes["allow_proactive"] = allow_proactive
+    updated = await services.update_goal(goal_id, changes)
+    return {**updated, "created": False}
+
+
+async def append_goal_log_tool(
+    services: Services,
+    *,
+    goal_id: int,
+    content_md: str,
+    entry_type: str = "note",
+) -> dict[str, Any]:
+    if isinstance(goal_id, bool) or not isinstance(goal_id, int) or goal_id <= 0:
+        raise ValueError("goal_id must be a positive integer")
+    if not isinstance(content_md, str) or not content_md.strip():
+        raise ValueError("content_md must not be blank")
+    return await services.add_goal_log(
+        goal_id,
+        content_md=content_md,
+        entry_type=entry_type,
+        author="agent",
+    )

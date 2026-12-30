@@ -210,7 +210,7 @@ void main() {
     expect(container.read(pendingQuoteProvider)?.feedItemId, 1);
   });
 
-  testWidgets('Drawer shows updated v1.1 Phase 2 placeholder subtitles for Ideas and Goals',
+  testWidgets('Drawer enables Goals and keeps Ideas as the only placeholder',
       (tester) async {
     SharedPreferences.setMockInitialValues({});
     final prefs = await SharedPreferences.getInstance();
@@ -235,7 +235,7 @@ void main() {
     await tester.tap(find.byTooltip('打开导航'));
     await tester.pumpAndSettle();
 
-    expect(find.text('即将推出'), findsNWidgets(2));
+    expect(find.text('即将推出'), findsOneWidget);
     expect(find.textContaining('Phase 2'), findsNothing);
     expect(find.textContaining('灵感沉淀'), findsNothing);
     expect(find.text('长期目标追踪 · Phase 2'), findsNothing);

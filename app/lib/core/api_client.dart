@@ -335,6 +335,120 @@ class TalariaApi {
     return FeedItem.fromJson((data as Map).cast<String, dynamic>());
   }
 
+  Future<GoalsList> getGoals({String status = 'active'}) async {
+    final response = await _client
+        .get(config.endpoint('/api/v1/goals', {'status': status}), headers: _auth)
+        .timeout(const Duration(seconds: 15));
+    final data = await _decode(response);
+    if (data is! Map) return const GoalsList();
+    return GoalsList.fromJson(data.cast<String, dynamic>());
+  }
+
+  Future<GoalItem> createGoal({
+    required String title,
+    String description = '',
+    int? parentId,
+    bool allowProactive = true,
+    double? progress,
+  }) async {
+    final data = await _request('/api/v1/goals', body: {
+      'title': title,
+      'description': description,
+      if (parentId != null) 'parent_id': parentId,
+      'allow_proactive': allowProactive,
+      if (progress != null) 'progress': progress,
+    });
+    return GoalItem.fromJson(data);
+  }
+
+  Future<GoalDetail> getGoal(
+    int goalId, {
+    int limit = 30,
+    int? beforeId,
+  }) async {
+    final query = {
+      'limit': '$limit',
+      if (beforeId != null) 'before_id': '$beforeId',
+    };
+    final response = await _client
+        .get(config.endpoint('/api/v1/goals/$goalId', query), headers: _auth)
+        .timeout(const Duration(seconds: 15));
+    final data = await _decode(response);
+    return GoalDetail.fromJson((data as Map).cast<String, dynamic>());
+  }
+
+  Future<GoalItem> patchGoal(int goalId, Map<String, dynamic> changes) async {
+    final response = await _client
+        .patch(
+          config.endpoint('/api/v1/goals/$goalId'),
+          headers: {..._auth, 'Content-Type': 'application/json'},
+          body: jsonEncode(changes),
+        )
+        .timeout(const Duration(seconds: 15));
+    final data = await _decode(response);
+    return GoalItem.fromJson((data as Map).cast<String, dynamic>());
+  }
+
+  Future<Map<String, dynamic>> deleteGoal(int goalId) async {
+    final response = await _client
+        .delete(config.endpoint('/api/v1/goals/$goalId'), headers: _auth)
+        .timeout(const Duration(seconds: 15));
+    final data = await _decode(response);
+    return data is Map ? data.cast<String, dynamic>() : <String, dynamic>{};
+  }
+
+  Future<GoalLog> createGoalLog(
+    int goalId, {
+    required String contentMd,
+    String entryType = 'note',
+    String author = 'user',
+  }) async {
+    final response = await _client
+        .post(
+          config.endpoint('/api/v1/goals/$goalId/logs'),
+          headers: {..._auth, 'Content-Type': 'application/json'},
+          body: jsonEncode({
+            'content_md': contentMd,
+            'entry_type': entryType,
+            'author': author,
+          }),
+        )
+        .timeout(const Duration(seconds: 15));
+    final data = await _decode(response);
+    return GoalLog.fromJson((data as Map).cast<String, dynamic>());
+  }
+
+  Future<GoalLog> patchGoalLog(
+    int goalId,
+    int logId, {
+    String? contentMd,
+    String? entryType,
+  }) async {
+    final response = await _client
+        .patch(
+          config.endpoint('/api/v1/goals/$goalId/logs/$logId'),
+          headers: {..._auth, 'Content-Type': 'application/json'},
+          body: jsonEncode({
+            if (contentMd != null) 'content_md': contentMd,
+            if (entryType != null) 'entry_type': entryType,
+          }),
+        )
+        .timeout(const Duration(seconds: 15));
+    final data = await _decode(response);
+    return GoalLog.fromJson((data as Map).cast<String, dynamic>());
+  }
+
+  Future<Map<String, dynamic>> deleteGoalLog(int goalId, int logId) async {
+    final response = await _client
+        .delete(
+          config.endpoint('/api/v1/goals/$goalId/logs/$logId'),
+          headers: _auth,
+        )
+        .timeout(const Duration(seconds: 15));
+    final data = await _decode(response);
+    return data is Map ? data.cast<String, dynamic>() : <String, dynamic>{};
+  }
+
   Future<Map<String, dynamic>> postInteraction({
     required String cardId,
     String? actionId,

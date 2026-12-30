@@ -311,6 +311,49 @@ class AppDatabase extends _$AppDatabase {
     });
   }
 
+  String _goalsKey(String serverKey, String status) =>
+      'goals::$serverKey::$status';
+  String _goalDetailKey(String serverKey, int goalId) =>
+      'goal_detail::$serverKey::$goalId';
+
+  Future<void> cacheGoals(
+    GoalsList result, {
+    required String status,
+    String? serverKey,
+  }) async {
+    if (serverKey == null || serverKey.isEmpty) return;
+    await setMeta(_goalsKey(serverKey, status), _jsonEncode(result.toJson()));
+  }
+
+  Future<GoalsList> readCachedGoals({
+    String status = 'active',
+    String? serverKey,
+  }) async {
+    if (serverKey == null || serverKey.isEmpty) return const GoalsList();
+    final raw = await getMeta(_goalsKey(serverKey, status));
+    if (raw == null) return const GoalsList();
+    final decoded = _decodeJson(raw, null);
+    if (decoded is! Map) return const GoalsList();
+    return GoalsList.fromJson(decoded.cast<String, dynamic>());
+  }
+
+  Future<void> cacheGoalDetail(GoalDetail detail, {String? serverKey}) async {
+    if (serverKey == null || serverKey.isEmpty) return;
+    await setMeta(
+      _goalDetailKey(serverKey, detail.goal.id),
+      _jsonEncode(detail.toJson()),
+    );
+  }
+
+  Future<GoalDetail?> readCachedGoalDetail(int goalId, {String? serverKey}) async {
+    if (serverKey == null || serverKey.isEmpty) return null;
+    final raw = await getMeta(_goalDetailKey(serverKey, goalId));
+    if (raw == null) return null;
+    final decoded = _decodeJson(raw, null);
+    if (decoded is! Map) return null;
+    return GoalDetail.fromJson(decoded.cast<String, dynamic>());
+  }
+
   Future<void> setMeta(String key, String value) async {
     await into(cachedMeta).insertOnConflictUpdate(CachedMetaCompanion.insert(key: key, value: value));
   }

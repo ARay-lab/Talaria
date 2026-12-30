@@ -240,6 +240,9 @@ class ChatService:
             included_proactive_ids = [int(m["id"]) for m in sent_proactive]
         turn.proactive_ids = included_proactive_ids
         input_text = hermes_text if hermes_text is not None else msg["content_md"]
+        goal_index = None
+        if hasattr(self.services, "goal_index_for_segment"):
+            goal_index = await self.services.goal_index_for_segment(segment["id"])
         async for event in self.services.hermes.stream_turn(
             input_text,
             segment_external_id=segment["external_id"],
@@ -248,6 +251,7 @@ class ChatService:
             quote=msg["quote_ref"],
             attachments=attachments,
             proactive_context=sent_proactive,
+            goal_index=goal_index,
         ):
             if event.response_id and event.response_id != turn.response_id:
                 turn.response_id = event.response_id

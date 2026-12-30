@@ -12,6 +12,7 @@ from talaria_server import __version__
 from talaria_server.api import attachments as attachments_api
 from talaria_server.api import events as events_api
 from talaria_server.api import feed as feed_api
+from talaria_server.api import goals as goals_api
 from talaria_server.api import interactions as interactions_api
 from talaria_server.api import messages as messages_api
 from talaria_server.api import profile as profile_api
@@ -145,6 +146,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         attachments_api.router,
         share_api.router,
         feed_api.router,
+        goals_api.router,
         profile_api.router,
         wakeup_api.router,
         events_api.router,

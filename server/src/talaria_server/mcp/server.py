@@ -4,7 +4,15 @@ from mcp.server.mcpserver import MCPServer
 
 from talaria_server.services import Services
 
-from .tools import list_feed_feedback_tool, publish_feed_tool, send_message_tool
+from .tools import (
+    append_goal_log_tool,
+    get_goal_tool,
+    list_feed_feedback_tool,
+    list_goals_tool,
+    publish_feed_tool,
+    send_message_tool,
+    upsert_goal_tool,
+)
 
 
 def create_mcp_server(services_ref: dict[str, Services]) -> MCPServer:
@@ -17,7 +25,11 @@ def create_mcp_server(services_ref: dict[str, Services]) -> MCPServer:
             "long-task reports that need immediate attention. Use talaria_publish_feed "
             "for silent scheduled briefings, personalized essays/digests, and "
             "non-urgent inspection summaries. Use talaria_list_feed_feedback to read "
-            "recent like/dislike signals and calibrate Feed topics and tone."
+            "recent like/dislike signals and calibrate Feed topics and tone. "
+            "Use talaria_list_goals / talaria_get_goal / talaria_upsert_goal / "
+            "talaria_append_goal_log to maintain the user's long-term goal context "
+            "library and timeline logs; archive progress from normal chat proactively "
+            "when relevant."
         ),
     )
 
@@ -119,6 +131,84 @@ def create_mcp_server(services_ref: dict[str, Services]) -> MCPServer:
             services_ref["services"],
             limit=limit,
             feedback=feedback,
+        )
+
+    @mcp.tool(
+        name="talaria_list_goals",
+        description=(
+            "List the user's goals with their small steps (subgoals), recent timeline "
+            "logs, allow_proactive flag, and days_since_activity. Defaults to active "
+            "top-level goals and recent_logs_per_goal=3."
+        ),
+    )
+    async def talaria_list_goals(
+        status: str = "active",
+        include_subgoals: bool = True,
+        recent_logs_per_goal: int = 3,
+    ) -> dict:
+        return await list_goals_tool(
+            services_ref["services"],
+            status=status,
+            include_subgoals=include_subgoals,
+            recent_logs_per_goal=recent_logs_per_goal,
+        )
+
+    @mcp.tool(
+        name="talaria_get_goal",
+        description=(
+            "Read one goal's complete profile, subgoals, and reverse-chronological "
+            "timeline logs (default log_limit=30)."
+        ),
+    )
+    async def talaria_get_goal(goal_id: int, log_limit: int = 30) -> dict:
+        return await get_goal_tool(
+            services_ref["services"], goal_id=goal_id, log_limit=log_limit
+        )
+
+    @mcp.tool(
+        name="talaria_upsert_goal",
+        description=(
+            "Create a goal or small step (parent_id points to a top-level goal; max "
+            "two levels), update a goal's title/description/status/allow_proactive, "
+            "or mark it completed."
+        ),
+    )
+    async def talaria_upsert_goal(
+        goal_id: int | None = None,
+        parent_id: int | None = None,
+        title: str | None = None,
+        description: str | None = None,
+        status: str | None = None,
+        allow_proactive: bool | None = None,
+    ) -> dict:
+        return await upsert_goal_tool(
+            services_ref["services"],
+            goal_id=goal_id,
+            parent_id=parent_id,
+            title=title,
+            description=description,
+            status=status,
+            allow_proactive=allow_proactive,
+        )
+
+    @mcp.tool(
+        name="talaria_append_goal_log",
+        description=(
+            "Append a timeline entry to a goal as author='agent'. entry_type is one "
+            "of note, milestone, adjustment, review. Use adjustment when the path "
+            "changes while the goal stays the same."
+        ),
+    )
+    async def talaria_append_goal_log(
+        goal_id: int,
+        content_md: str,
+        entry_type: str = "note",
+    ) -> dict:
+        return await append_goal_log_tool(
+            services_ref["services"],
+            goal_id=goal_id,
+            content_md=content_md,
+            entry_type=entry_type,
         )
 
     return mcp

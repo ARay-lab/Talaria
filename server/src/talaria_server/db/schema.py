@@ -87,6 +87,7 @@ CREATE TABLE IF NOT EXISTS goals (
     description TEXT NOT NULL DEFAULT '',
     status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','completed')),
     progress REAL,
+    allow_proactive INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
@@ -96,6 +97,7 @@ CREATE TABLE IF NOT EXISTS goal_logs (
     goal_id INTEGER NOT NULL REFERENCES goals(id) ON DELETE CASCADE,
     content_md TEXT NOT NULL DEFAULT '',
     author TEXT NOT NULL DEFAULT 'user' CHECK(author IN ('user','agent')),
+    entry_type TEXT NOT NULL DEFAULT 'note' CHECK(entry_type IN ('note','milestone','adjustment','review')),
     created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_goal_logs_goal ON goal_logs(goal_id, id);

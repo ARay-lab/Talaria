@@ -693,6 +693,242 @@ class WakeupTriggerResult {
   final WakeupLogEntry? log;
 }
 
+class GoalLog {
+  const GoalLog({
+    required this.id,
+    required this.goalId,
+    this.contentMd = '',
+    this.author = 'user',
+    this.entryType = 'note',
+    this.createdAt = '',
+    this.subgoalTitle,
+  });
+
+  final int id;
+  final int goalId;
+  final String contentMd;
+  final String author;
+  final String entryType;
+  final String createdAt;
+  final String? subgoalTitle;
+
+  bool get isAgent => author == 'agent';
+  String get authorLabel => isAgent ? '助手整理' : '我';
+  String get entryTypeLabel => switch (entryType) {
+        'milestone' => '小步达成',
+        'adjustment' => '路径调整',
+        'review' => '阶段复盘',
+        _ => '',
+      };
+
+  factory GoalLog.fromJson(Map<String, dynamic> json) {
+    return GoalLog(
+      id: _asInt(json['id']),
+      goalId: _asInt(json['goal_id']),
+      contentMd: '${json['content_md'] ?? ''}',
+      author: '${json['author'] ?? 'user'}',
+      entryType: '${json['entry_type'] ?? 'note'}',
+      createdAt: '${json['created_at'] ?? ''}',
+      subgoalTitle: _parseOptionalString(json['subgoal_title']),
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'goal_id': goalId,
+        'content_md': contentMd,
+        'author': author,
+        'entry_type': entryType,
+        'created_at': createdAt,
+        'subgoal_title': subgoalTitle,
+      };
+}
+
+class GoalItem {
+  const GoalItem({
+    required this.id,
+    this.parentId,
+    this.category = 'custom',
+    required this.title,
+    this.description = '',
+    this.status = 'active',
+    this.progress,
+    this.allowProactive = true,
+    this.createdAt = '',
+    this.updatedAt = '',
+    this.subgoals = const [],
+    this.latestLog,
+    this.logCount = 0,
+    this.lastActivityAt,
+  });
+
+  final int id;
+  final int? parentId;
+  final String category;
+  final String title;
+  final String description;
+  final String status;
+  final double? progress;
+  final bool allowProactive;
+  final String createdAt;
+  final String updatedAt;
+  final List<GoalItem> subgoals;
+  final GoalLog? latestLog;
+  final int logCount;
+  final String? lastActivityAt;
+
+  bool get isActive => status == 'active';
+  bool get isCompleted => status == 'completed';
+  bool get isSubgoal => parentId != null;
+  List<GoalItem> get activeSubgoals =>
+      subgoals.where((s) => s.isActive).toList(growable: false);
+  int get completedSubgoalCount => subgoals.where((s) => s.isCompleted).length;
+  String? get sortedActivityAt =>
+      (lastActivityAt != null && lastActivityAt!.isNotEmpty)
+          ? lastActivityAt
+          : (updatedAt.isNotEmpty ? updatedAt : createdAt);
+
+  factory GoalItem.fromJson(Map<String, dynamic> json) {
+    final rawProgress = json['progress'];
+    final rawLatest = json['latest_log'];
+    final latest = rawLatest == null
+        ? null
+        : _asMap(rawLatest);
+    return GoalItem(
+      id: _asInt(json['id']),
+      parentId: json['parent_id'] == null ? null : _asInt(json['parent_id']),
+      category: '${json['category'] ?? 'custom'}',
+      title: '${json['title'] ?? ''}',
+      description: '${json['description'] ?? ''}',
+      status: '${json['status'] ?? 'active'}',
+      progress: rawProgress == null ? null : _asDouble(rawProgress),
+      allowProactive: json['allow_proactive'] == null
+          ? true
+          : _asBool(json['allow_proactive']),
+      createdAt: '${json['created_at'] ?? ''}',
+      updatedAt: '${json['updated_at'] ?? ''}',
+      subgoals: _asMapList(json['subgoals'])
+          .map((e) => GoalItem.fromJson(e))
+          .toList(growable: false),
+      latestLog: latest != null && latest.isNotEmpty
+          ? GoalLog.fromJson(latest)
+          : null,
+      logCount: _asInt(json['log_count']),
+      lastActivityAt: _parseOptionalString(json['last_activity_at']),
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'parent_id': parentId,
+        'category': category,
+        'title': title,
+        'description': description,
+        'status': status,
+        'progress': progress,
+        'allow_proactive': allowProactive,
+        'created_at': createdAt,
+        'updated_at': updatedAt,
+        'subgoals': subgoals.map((s) => s.toJson()).toList(),
+        'latest_log': latestLog?.toJson(),
+        'log_count': logCount,
+        'last_activity_at': lastActivityAt,
+      };
+
+  GoalItem copyWith({
+    int? parentId,
+    String? title,
+    String? description,
+    String? status,
+    double? progress,
+    bool? allowProactive,
+    String? createdAt,
+    String? updatedAt,
+    List<GoalItem>? subgoals,
+    GoalLog? latestLog,
+    bool clearLatestLog = false,
+    int? logCount,
+    String? lastActivityAt,
+  }) {
+    return GoalItem(
+      id: id,
+      parentId: parentId ?? this.parentId,
+      category: category,
+      title: title ?? this.title,
+      description: description ?? this.description,
+      status: status ?? this.status,
+      progress: progress ?? this.progress,
+      allowProactive: allowProactive ?? this.allowProactive,
+      createdAt: createdAt ?? this.createdAt,
+      updatedAt: updatedAt ?? this.updatedAt,
+      subgoals: subgoals ?? this.subgoals,
+      latestLog: clearLatestLog ? null : (latestLog ?? this.latestLog),
+      logCount: logCount ?? this.logCount,
+      lastActivityAt: lastActivityAt ?? this.lastActivityAt,
+    );
+  }
+}
+
+class GoalsList {
+  const GoalsList({this.items = const [], this.activeCount = 0});
+  final List<GoalItem> items;
+  final int activeCount;
+
+  factory GoalsList.fromJson(Map<String, dynamic> json) {
+    return GoalsList(
+      items: _asMapList(json['items'])
+          .map((e) => GoalItem.fromJson(e))
+          .toList(growable: false),
+      activeCount: _asInt(json['active_count']),
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'items': items.map((e) => e.toJson()).toList(),
+        'active_count': activeCount,
+      };
+}
+
+class GoalDetail {
+  const GoalDetail({
+    required this.goal,
+    this.logs = const [],
+    this.hasMore = false,
+  });
+
+  final GoalItem goal;
+  final List<GoalLog> logs;
+  final bool hasMore;
+
+  factory GoalDetail.fromJson(Map<String, dynamic> json) {
+    return GoalDetail(
+      goal: GoalItem.fromJson(json),
+      logs: _asMapList(json['logs'])
+          .map((e) => GoalLog.fromJson(e))
+          .toList(growable: false),
+      hasMore: _asBool(json['has_more']),
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        ...goal.toJson(),
+        'logs': logs.map((e) => e.toJson()).toList(),
+        'has_more': hasMore,
+      };
+
+  GoalDetail copyWith({
+    GoalItem? goal,
+    List<GoalLog>? logs,
+    bool? hasMore,
+  }) {
+    return GoalDetail(
+      goal: goal ?? this.goal,
+      logs: logs ?? this.logs,
+      hasMore: hasMore ?? this.hasMore,
+    );
+  }
+}
+
 class SseFrame {
   const SseFrame(this.event, this.data);
   final String event;
