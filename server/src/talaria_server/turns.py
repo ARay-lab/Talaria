@@ -53,6 +53,7 @@ class Turn:
     feed_request_key: str | None = None
     proactive_ids: list[int] = field(default_factory=list)
     terminal: dict | None = None
+    committing: bool = False
     queue_order: int | None = None
     msg: dict[str, Any] | None = None
     segment: dict[str, Any] | None = None
@@ -152,7 +153,6 @@ class ChatService:
     async def _write_queue_orders(conn: Any, queued: list[Turn], *, base: int = 0) -> None:
         for offset, turn in enumerate(queued, start=1):
             order = base + offset
-            turn.queue_order = order
             await conn.execute(
                 "UPDATE turns SET queue_order=? WHERE turn_id=?", (order, turn.id)
             )
@@ -506,7 +506,7 @@ class ChatService:
                     try:
                         outcome = await turn.upstream
                     except asyncio.CancelledError:
-                        if not turn.stop.is_set():
+                        if not turn.stop.is_set() or asyncio.current_task().cancelling():
                             raise
                     except OSError:
                         outcome = ("failed", "附件读取失败，请重新上传")
@@ -537,43 +537,58 @@ class ChatService:
                 time.monotonic() - start,
             )
 
-    async def reorder_turns(self, turn_ids: list[int]) -> dict[str, Any]:
-        requested = list(dict.fromkeys(int(tid) for tid in turn_ids))
-        async with self.admission:
-            async with self._queue_lock:
-                queued = [
-                    turn
-                    for turn in self._queue
-                    if turn.state == "queued" and not turn.stop.is_set()
-                ]
-                by_id = {turn.id: turn for turn in queued}
-                selected: list[Turn] = []
-                selected_ids: set[int] = set()
-                for tid in requested:
-                    turn = by_id.get(tid)
-                    if turn is not None and tid not in selected_ids:
-                        selected.append(turn)
-                        selected_ids.add(tid)
-                rest = [turn for turn in queued if turn.id not in selected_ids]
-                new_queue = selected + rest
-                self._queue = new_queue
-                base = self._queue_base(new_queue)
-                active_id = self._current_running_turn_id()
-                async with self.repo.db.transaction() as conn:
-                    await self._write_queue_orders(conn, new_queue, base=base)
-                queued_ids = [turn.id for turn in new_queue]
+    async def _move_to_front(
+        self, requested: list[int], *, target: Turn | None = None
+    ) -> dict[str, Any]:
+        # The caller holds admission until both the committed order and its
+        # notification are visible, even if the HTTP request is cancelled.
+        task = asyncio.create_task(self._commit_order(requested, target))
+        try:
+            return await asyncio.shield(task)
+        except asyncio.CancelledError:
+            while not task.done():
+                with suppress(asyncio.CancelledError):
+                    await asyncio.shield(task)
+            task.result()
+            raise
+
+    async def _commit_order(
+        self, requested: list[int], target: Turn | None
+    ) -> dict[str, Any]:
+        async with self._queue_lock:
+            queued = {
+                turn.id: turn for turn in self._queue
+                if turn.state == "queued" and not turn.stop.is_set()
+            }
+            if target is not None:
+                if target.stop.is_set():
+                    raise Conflict("回合已停止")
+                if target.state == "running":
+                    return {"active_turn_id": target.id, "queued_turn_ids": list(queued)}
+                if target.id not in queued:
+                    raise Conflict("回合已结束")
+
+            ordered = [queued.pop(tid) for tid in requested if tid in queued]
+            ordered.extend(queued.values())
+            base = self._queue_base(ordered)
+            async with self.repo.db.transaction() as conn:
+                await self._write_queue_orders(conn, ordered, base=base)
                 payload = {
-                    "active_turn_id": active_id,
-                    "queued_turn_ids": queued_ids,
+                    "active_turn_id": self._current_running_turn_id(),
+                    "queued_turn_ids": [turn.id for turn in ordered],
                 }
-            await self.services.emit("chat.queue_reordered", payload)
+                event = await self.repo.append_event("chat.queue_reordered", payload)
+            self._queue = ordered
+            for order, turn in enumerate(ordered, base + 1):
+                turn.queue_order = order
             self._queue_changed.set()
-        pending = await self.pending_turns()
-        return {
-            "active_turn_id": active_id,
-            "queued_turn_ids": queued_ids,
-            "pending": pending,
-        }
+        await self.services.bus.publish(event)
+        return payload
+
+    async def reorder_turns(self, turn_ids: list[int]) -> dict[str, Any]:
+        async with self.admission:
+            payload = await self._move_to_front(turn_ids)
+        return {**payload, "pending": await self.pending_turns()}
 
     async def send_now(self, turn_id: int) -> dict[str, Any]:
         tid = int(turn_id)
@@ -586,52 +601,28 @@ class ChatService:
                 if record.get("status") in TERMINAL:
                     raise Conflict("回合已结束")
                 raise Conflict("回合当前不可操作")
-            if turn.state in TERMINAL:
-                raise Conflict("回合已结束")
-            running_result: dict[str, Any] | None = None
+            payload = await self._move_to_front([tid], target=turn)
+            active_id = payload["active_turn_id"]
+            queued_ids = payload["queued_turn_ids"]
+            if active_id == tid:
+                return {
+                    "turn_id": tid,
+                    "interrupted_turn_id": None,
+                    "queued_turn_ids": queued_ids,
+                    "status": "running",
+                }
+            # Publishing can yield to a concurrent stop. Check the target again
+            # and signal the running turn without yielding between these steps.
             async with self._queue_lock:
-                if turn.state in TERMINAL:
-                    raise Conflict("回合已结束")
-                if turn.state != "queued" or turn.stop.is_set():
-                    if turn.state == "running":
-                        queued_ids = [
-                            queued.id
-                            for queued in self._queue
-                            if queued.state == "queued" and not queued.stop.is_set()
-                        ]
-                        running_result = {
-                            "turn_id": tid,
-                            "interrupted_turn_id": None,
-                            "queued_turn_ids": queued_ids,
-                            "status": "running",
-                        }
-                    else:
-                        raise Conflict("回合已停止")
-                if running_result is None:
-                    remaining = [
-                        queued
-                        for queued in self._queue
-                        if queued is not turn
-                        and queued.state == "queued"
-                        and not queued.stop.is_set()
-                    ]
-                    new_queue = [turn, *remaining]
-                    self._queue = new_queue
-                    base = self._queue_base(new_queue)
-                    active_id = self._current_running_turn_id()
-                    async with self.repo.db.transaction() as conn:
-                        await self._write_queue_orders(conn, new_queue, base=base)
-                    queued_ids = [queued.id for queued in new_queue]
-                    payload = {
-                        "active_turn_id": active_id,
-                        "queued_turn_ids": queued_ids,
-                    }
-            if running_result is not None:
-                return running_result
-            await self.services.emit("chat.queue_reordered", payload)
-            self._queue_changed.set()
-            if active_id is not None and active_id != tid:
-                await self.stop_active(active_id)
+                if turn.stop.is_set() or turn.state == "cancelled":
+                    raise Conflict("回合已停止")
+                active = self._active.get(active_id) if active_id is not None else None
+                if (
+                    turn.state != "queued" or not self._queue or self._queue[0] is not turn
+                    or not isinstance(active, Turn) or active.state != "running"
+                    or not self._request_stop(active)
+                ):
+                    active_id = None
             return {
                 "turn_id": tid,
                 "interrupted_turn_id": active_id,
@@ -640,10 +631,22 @@ class ChatService:
             }
 
     async def _finish(self, turn, segment_id, state, value, *, queued_cancel=False):
+        async with self.services.media_batch():
+            extracted = None
+            if state == "completed" and not turn.stop.is_set():
+                turn.upstream = asyncio.create_task(self.services.extract_inline_media(value))
+                try:
+                    extracted = await turn.upstream
+                except asyncio.CancelledError:
+                    if not turn.stop.is_set() or asyncio.current_task().cancelling():
+                        raise
+            await self._persist_result(turn, segment_id, state, value, extracted, queued_cancel)
+
+    async def _persist_result(self, turn, segment_id, state, value, extracted, queued_cancel):
         if turn.stop.is_set() and state != "cancelled":
             state = "cancelled"
             value = ""
-        turn.state = state
+        turn.committing = True
         for item in turn.tools:
             if item["status"] == "running":
                 item.update(
@@ -653,7 +656,7 @@ class ChatService:
         attachments = None
         if state == "completed":
             source = "agent"
-            extracted = await self.services.extract_inline_media(value)
+            assert extracted is not None
             text = extracted.content_md
             attachments = extracted.attachments
             notify = {
@@ -668,6 +671,7 @@ class ChatService:
             source = "system"
             text = (turn.text + "\n\nHermes 调用失败：" + value).strip()
         async with self.repo.db.transaction() as conn:
+            await self.services.persist_media(attachments)
             message = await self.repo.add_message(
                 segment_id,
                 "assistant",
@@ -696,6 +700,7 @@ class ChatService:
             if state == "failed":
                 data["error"] = value
             event = await self.repo.append_event(TERMINAL[state], data, notify)
+        turn.state = state
         await self.services.bus.publish(event)
         turn.push("message." + state, **{k: v for k, v in data.items() if k != "turn_id"})
 
@@ -705,17 +710,23 @@ class ChatService:
                 raise Conflict("存在多个回合，请指定回合编号")
             turn_id = next(iter(self._active), None)
         turn = self._active.get(turn_id)
-        if not isinstance(turn, Turn) or turn.state in TERMINAL or turn.stop.is_set():
+        if not isinstance(turn, Turn) or not self._request_stop(turn):
             return False
-        turn.stop.set()
-        logger.info("turn=%s explicit stop", turn.id)
         if turn.state == "queued":
             async with self._queue_lock:
                 self._queue = [item for item in self._queue if item is not turn]
             task = asyncio.create_task(self._cancel_waiting(turn))
             self._cancel_tasks.add(task)
             task.add_done_callback(self._cancel_tasks.discard)
-        elif turn.upstream and not turn.upstream.done():
+        return True
+
+    @staticmethod
+    def _request_stop(turn: Turn) -> bool:
+        if turn.committing or turn.state in TERMINAL or turn.stop.is_set():
+            return False
+        turn.stop.set()
+        logger.info("turn=%s explicit stop", turn.id)
+        if turn.upstream and not turn.upstream.done():
             turn.upstream.cancel()
         return True
 

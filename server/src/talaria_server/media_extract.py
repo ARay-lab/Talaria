@@ -32,6 +32,7 @@ ALLOWED_IMAGE_MIMES: dict[str, str] = {
 HTML_MIMES = {"text/html", "application/xhtml+xml"}
 MIN_DISCOVERED_IMAGE_BYTES = 5 * 1024
 MAX_DISCOVERED_IMAGES = 3
+MAX_IMAGE_ATTEMPTS = 12
 PAGE_FETCH_MAX_BYTES = 2 * 1024 * 1024
 
 _MEDIA_MARKER_RE = re.compile(r"MEDIA:")
@@ -237,7 +238,7 @@ def notification_body(
 
 # --------------------------------------------------------------------- paths
 def allowed_media_roots(settings: Any) -> list[Path]:
-    candidates: list[Path] = [Path.home() / ".hermes"]
+    candidates: list[Path] = []
     for attr in ("attachments_dir", "host_attachments_dir"):
         value = getattr(settings, attr, None)
         if value:
@@ -303,7 +304,7 @@ def _is_public_ip(value: str) -> bool:
         return False
     if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
         address = address.ipv4_mapped
-    return not (
+    return address.is_global and not (
         address.is_private
         or address.is_loopback
         or address.is_link_local
@@ -323,42 +324,34 @@ def _forbidden_hostname(hostname: str) -> bool:
     )
 
 
-async def validate_public_url(url: str, *, resolve_dns: bool = True) -> str:
-    parsed = urlsplit(str(url).strip())
-    if parsed.scheme.lower() not in {"http", "https"} or not parsed.hostname:
-        raise ValueError("仅支持 http/https 链接")
-    hostname = parsed.hostname
-    if _forbidden_hostname(hostname):
+async def _public_endpoint(url: httpx.URL, *, mock: bool) -> httpx.URL:
+    # Use the same parsed authority for validation, Host and TLS.
+    if url.scheme not in {"http", "https"} or not url.host or url.userinfo:
+        raise ValueError("仅支持不含凭据的 http/https 链接")
+    hostname = url.raw_host.decode("ascii")
+    if _forbidden_hostname(hostname) or "%" in hostname:
         raise ValueError("拒绝访问本地或内网地址")
-    try:
-        port = parsed.port
-    except ValueError as exc:
-        raise ValueError("无效端口") from exc
     try:
         literal = ipaddress.ip_address(hostname)
     except ValueError:
-        literal = None
-    if literal is not None:
-        if not _is_public_ip(str(literal)):
-            raise ValueError("拒绝访问内网或保留 IP")
-        return parsed.geturl()
-    if resolve_dns:
-        loop = asyncio.get_running_loop()
+        if mock:
+            return url
         try:
             infos = await asyncio.wait_for(
-                loop.getaddrinfo(hostname, port or (443 if parsed.scheme == "https" else 80)),
+                asyncio.get_running_loop().getaddrinfo(
+                    hostname, url.port or (443 if url.scheme == "https" else 80)
+                ),
                 timeout=3.0,
             )
-        except (OSError, asyncio.TimeoutError):
-            # Unresolvable names cannot reach an internal service. Allowing the
-            # request lets test transports respond while production fails fast.
-            infos = []
-        for info in infos:
-            sockaddr = info[4]
-            address = str(sockaddr[0])
-            if not _is_public_ip(address):
-                raise ValueError("拒绝访问解析到内网或保留地址的主机")
-    return parsed.geturl()
+        except (OSError, TimeoutError) as exc:
+            raise ValueError("媒体地址解析失败") from exc
+        addresses = [info[4][0] for info in infos]
+    else:
+        addresses = [str(literal)]
+    if not addresses or not all(_is_public_ip(ip) for ip in addresses):
+        raise ValueError("拒绝访问非公网地址")
+    # A numeric endpoint prevents a second DNS lookup at connect time.
+    return url.copy_with(host=addresses[0])
 
 
 async def fetch_url_limited(
@@ -378,50 +371,43 @@ async def fetch_url_limited(
         else getattr(services.settings, "media_fetch_timeout_seconds", 6.0)
     )
     transport = getattr(services, "http_transport", None)
-    resolve_dns = transport is None
     current = url
-    client_kwargs: dict[str, Any] = {
-        "timeout": httpx.Timeout(timeout_value, connect=min(3.0, max(0.2, timeout_value))),
-        "follow_redirects": False,
-        # Never send media fetches through environment HTTP proxies: direct
-        # connections keep our public-IP SSRF checks authoritative.
-        "trust_env": False,
-    }
-    if transport is not None:
-        client_kwargs["transport"] = transport
-    async with httpx.AsyncClient(**client_kwargs) as client:
+    async with asyncio.timeout(timeout_value):
         for _ in range(4):
-            await validate_public_url(current, resolve_dns=resolve_dns)
-            response = await client.get(current)
-            if response.status_code in {301, 302, 303, 307, 308}:
-                location = response.headers.get("location")
-                if not location:
-                    raise ValueError("重定向缺少地址")
-                current = urljoin(current, location)
-                continue
-            if response.status_code >= 400:
-                raise ValueError(f"HTTP {response.status_code}")
-            content_type = (
-                response.headers.get("content-type", "").split(";")[0].strip().lower()
-            )
-            if allowed_mimes is not None and content_type not in allowed_mimes:
-                raise ValueError(f"不支持的内容类型: {content_type or 'unknown'}")
-            content_length = response.headers.get("content-length")
-            if content_length:
-                try:
-                    declared_length = int(content_length)
-                except (TypeError, ValueError):
-                    declared_length = 0
-                if declared_length > max_bytes:
+            original = httpx.URL(current)
+            endpoint = await _public_endpoint(original, mock=isinstance(transport, httpx.MockTransport))
+            # A separate pool per hop prevents reuse of a TLS session for a
+            # different hostname sharing the same IP.
+            async with httpx.AsyncClient(
+                transport=transport, trust_env=False, timeout=timeout_value
+            ) as client, client.stream(
+                "GET", endpoint,
+                headers={"Host": original.netloc.decode("ascii"), "Accept-Encoding": "identity"},
+                extensions={"sni_hostname": original.raw_host.decode("ascii")},
+            ) as response:
+                if response.status_code in {301, 302, 303, 307, 308}:
+                    location = response.headers.get("location")
+                    if not location:
+                        raise ValueError("重定向缺少地址")
+                    current = urljoin(current, location)
+                    continue
+                if not response.is_success:
+                    raise ValueError(f"HTTP {response.status_code}")
+                content_type = response.headers.get("content-type", "").split(";")[0].strip().lower()
+                if allowed_mimes is not None and content_type not in allowed_mimes:
+                    raise ValueError("不支持的内容类型")
+                if response.headers.get("content-encoding", "identity").lower() != "identity":
+                    raise ValueError("不支持压缩响应")
+                if int(response.headers.get("content-length") or 0) > max_bytes:
                     raise ValueError("响应体积超过上限")
-            data = getattr(response, "content", None)
-            if data is None:
-                data = getattr(response, "text", "").encode("utf-8")
-            if len(data) > max_bytes:
-                raise ValueError("响应体积超过上限")
-            if len(data) < min_bytes:
-                raise ValueError("响应内容过小")
-            return data, content_type, current
+                data = bytearray()
+                async for chunk in response.aiter_bytes():
+                    if len(data) + len(chunk) > max_bytes:
+                        raise ValueError("响应体积超过上限")
+                    data.extend(chunk)
+                if len(data) < min_bytes:
+                    raise ValueError("响应内容过小")
+                return bytes(data), content_type, current
     raise ValueError("重定向次数过多")
 
 
@@ -538,6 +524,8 @@ def extract_page_image_urls(html: str, base_url: str) -> list[str]:
         resolved = _resolve_candidate(raw, base_url)
         if resolved and resolved not in result:
             result.append(resolved)
+            if len(result) >= MAX_IMAGE_ATTEMPTS:
+                break
     return result
 
 
@@ -671,7 +659,7 @@ async def discover_feed_media(
     seen_images: set[str] = set()
     seen_pages: set[str] = set()
     for page_url in source_urls[:5]:
-        if len(results) >= max_images:
+        if len(results) >= max_images or len(seen_images) >= MAX_IMAGE_ATTEMPTS:
             break
         if page_url in seen_pages:
             continue
@@ -690,7 +678,7 @@ async def discover_feed_media(
             logger.info("feed page image discovery failed: %s", exc)
             continue
         for image_url in candidates:
-            if len(results) >= max_images:
+            if len(results) >= max_images or len(seen_images) >= MAX_IMAGE_ATTEMPTS:
                 break
             if image_url in seen_images:
                 continue

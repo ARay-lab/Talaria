@@ -7,7 +7,8 @@ import logging
 import mimetypes
 import os
 import uuid
-from contextlib import suppress
+from contextlib import asynccontextmanager, suppress
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
@@ -73,6 +74,9 @@ class Services:
         self.chat = ChatService(self)
         self.wakeup = WakeupService(self)
         self.feed_autonomy = FeedAutonomyService(self)
+        self._staged_media: ContextVar[dict[str, Path] | None] = ContextVar(
+            "staged_media", default=None
+        )
         self.http_transport: Any | None = None
         self.health_poll_interval = HERMES_HEALTH_POLL_SECONDS
         self._health_state: dict[str, Any] = {"status": "unknown", "reachable": False}
@@ -284,6 +288,35 @@ class Services:
             payload["divider"] = {"kind": "compact", "label": label}
         return payload
 
+    @asynccontextmanager
+    async def media_batch(self):
+        """Publish attachment rows only with their owning message or feed item."""
+        paths: dict[str, Path] = {}
+        token = self._staged_media.set(paths)
+        try:
+            yield
+        finally:
+            self._staged_media.reset(token)
+            # Check committed rows even when cancellation coincided with COMMIT.
+            for attachment_id, path in paths.items():
+                if await self.repo.get_attachment(attachment_id) is None:
+                    try:
+                        path.unlink(missing_ok=True)
+                    except OSError:
+                        logger.warning("Failed to remove unused media %s", attachment_id)
+
+    async def persist_media(self, items: list[dict[str, Any]] | None) -> None:
+        paths = self._staged_media.get()
+        if not paths:
+            return
+        for item in items or []:
+            key = item.get("id")
+            if isinstance(key, str) and key in paths:
+                await self.repo.add_attachment(
+                    key, item["filename"], item["mime_type"], item["size"],
+                    str(paths[key]), item["kind"],
+                )
+
     async def save_attachment(
         self,
         filename: str,
@@ -319,16 +352,31 @@ class Services:
         if not dir_existed and os.name == "posix":
             os.chmod(self.settings.attachments_dir, 0o750)
         path = self.settings.attachments_dir / f"{attachment_id}{suffix}"
+        staged = self._staged_media.get()
         if os.name == "posix":
             fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o640)
+            if staged is not None:
+                staged[attachment_id] = path
             with os.fdopen(fd, "wb") as f:
                 f.write(data)
             os.chmod(path, 0o640)
         else:
+            if staged is not None:
+                staged[attachment_id] = path
             path.write_bytes(data)
-        meta = await self.repo.add_attachment(
-            attachment_id, safe_name, type_, len(data), str(path), kind
-        )
+        if staged is not None:
+            meta = {
+                "id": attachment_id,
+                "filename": safe_name,
+                "mime_type": type_,
+                "size": len(data),
+                "kind": kind,
+                "created_at": utc_now(),
+            }
+        else:
+            meta = await self.repo.add_attachment(
+                attachment_id, safe_name, type_, len(data), str(path), kind
+            )
         return {
             "id": meta["id"],
             "filename": meta["filename"],
@@ -465,33 +513,35 @@ class Services:
             media=media,
             attachment_ids=attachment_ids,
         )
-        # Network image localization/discovery must stay outside DB transactions.
-        resolved_media = await self.prepare_feed_media(
-            media=resolved_media,
-            content_md=content_md,
-            source_urls=cleaned_source_urls,
-        )
-        fingerprint = dedup_hash or content_fingerprint(title, summary, content_md)
-        async with self.repo.db.transaction():
-            item = await self.repo.create_feed_item(
-                title=title,
-                summary=summary,
-                content_md=content_md,
-                openui_dsl=openui_dsl,
+        async with self.media_batch():
+            # Network image localization/discovery must stay outside DB transactions.
+            resolved_media = await self.prepare_feed_media(
                 media=resolved_media,
-                source_tag=source_tag,
-                priority=priority,
-                topic=cleaned_topic,
-                origin=origin,
-                dedup_hash=fingerprint,
+                content_md=content_md,
                 source_urls=cleaned_source_urls,
-                created_at=created_at,
             )
-            event = await self.repo.append_event(
-                "feed.created",
-                {"feed_item": item, "feed_item_id": item["id"]},
-                notify=None,
-            )
+            fingerprint = dedup_hash or content_fingerprint(title, summary, content_md)
+            async with self.repo.db.transaction():
+                await self.persist_media(resolved_media)
+                item = await self.repo.create_feed_item(
+                    title=title,
+                    summary=summary,
+                    content_md=content_md,
+                    openui_dsl=openui_dsl,
+                    media=resolved_media,
+                    source_tag=source_tag,
+                    priority=priority,
+                    topic=cleaned_topic,
+                    origin=origin,
+                    dedup_hash=fingerprint,
+                    source_urls=cleaned_source_urls,
+                    created_at=created_at,
+                )
+                event = await self.repo.append_event(
+                    "feed.created",
+                    {"feed_item": item, "feed_item_id": item["id"]},
+                    notify=None,
+                )
         await self.bus.publish(event)
         return item, event
 
@@ -635,19 +685,24 @@ class Services:
         openui_dsl: str | None = None,
         wakeup_id: str | None = None,
     ) -> tuple[dict[str, Any], Event]:
-        segment = await self.repo.get_or_create_active_segment()
-        extracted = await self.extract_inline_media(text)
-        content = extracted.content_md
-        attachments = extracted.attachments
         if wakeup_id is not None:
-            message = await self.wakeup.add_message(
-                wakeup_id, segment["id"], content, openui_dsl, attachments=attachments
-            )
-        else:
-            message = await self.repo.add_message(
-                segment["id"], "assistant", content,
-                openui_dsl=openui_dsl, attachments=attachments, source_type="proactive",
-            )
+            await self.wakeup.validate_send(wakeup_id)
+        async with self.media_batch():
+            extracted = await self.extract_inline_media(text)
+            content = extracted.content_md
+            attachments = extracted.attachments
+            segment = await self.repo.get_or_create_active_segment()
+            if wakeup_id is not None:
+                message = await self.wakeup.add_message(
+                    wakeup_id, segment["id"], content, openui_dsl, attachments=attachments
+                )
+            else:
+                async with self.repo.db.transaction():
+                    await self.persist_media(attachments)
+                    message = await self.repo.add_message(
+                        segment["id"], "assistant", content,
+                        openui_dsl=openui_dsl, attachments=attachments, source_type="proactive",
+                    )
         notify = {
             "level": notify_level,
             "title": self.settings.assistant_name,
@@ -1076,6 +1131,7 @@ class Services:
             raise ValueError("status 必须为 active、archived 或 all")
         tree = await self._load_goal_tree()
         children_map = tree["children"]
+        logs_by_goal = await self.repo.recent_goal_logs()
         items: list[dict[str, Any]] = []
         for goal in tree["top_level"]:
             if (
@@ -1084,18 +1140,15 @@ class Services:
             ):
                 continue
             summary = self._goal_summary(goal, tree, include_subgoals=True)
-            scope_ids = self._goal_scope_ids(goal, children_map, include_subgoals=True)
             child_titles = {
                 int(child["id"]): child["title"]
                 for child in children_map.get(int(goal["id"]), [])
             }
-            rows = await self.repo.list_goal_logs(scope_ids, limit=2)
+            rows = logs_by_goal.get(goal["id"], [])
             recent_logs = [
                 self._public_goal_log(row, subgoal_title=child_titles.get(int(row["goal_id"])))
                 for row in rows
             ]
-            recent_logs.sort(key=self._log_sort_key, reverse=True)
-            recent_logs = recent_logs[:2]
             summary["recent_logs"] = recent_logs
             summary["latest_log"] = recent_logs[0] if recent_logs else summary.get("latest_log")
             items.append(summary)
@@ -1120,7 +1173,12 @@ class Services:
         *,
         limit: int = 30,
         before_id: int | None = None,
+        before_created_at: str | None = None,
     ) -> dict[str, Any]:
+        if before_created_at is not None and (
+            before_id is None or parse_iso(before_created_at) is None
+        ):
+            raise ValueError("before_created_at 需要有效时间和 before_id")
         tree = await self._load_goal_tree()
         goal = tree["by_id"].get(int(goal_id))
         if goal is None:
@@ -1130,7 +1188,8 @@ class Services:
         titles = {int(child["id"]): child["title"] for child in child_rows}
         clamped_limit = max(1, min(int(limit), 100))
         rows = await self.repo.list_goal_logs(
-            scope_ids, limit=clamped_limit + 1, before_id=before_id
+            scope_ids, limit=clamped_limit + 1,
+            before_id=before_id, before_created_at=before_created_at,
         )
         has_more = len(rows) > clamped_limit
         logs = [

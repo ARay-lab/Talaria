@@ -1,14 +1,17 @@
 from __future__ import annotations
 
+import asyncio
 import os
+from datetime import datetime
 from pathlib import Path
 
 import httpx
 import pytest
 
 from talaria_server.hermes.parser import HermesEvent
-from talaria_server.media_extract import find_media_markers
+from talaria_server.media_extract import fetch_url_limited, find_media_markers
 from test_messages_api import FakeHermes
+from test_wakeup import SHANGHAI, _configure, _setup
 
 
 PNG_BYTES = b"\x89PNG\r\n\x1a\n" + b"payload" * 64
@@ -135,31 +138,31 @@ async def test_proactive_message_image_attachment_and_notification_body(
 
 @pytest.mark.asyncio
 async def test_wakeup_message_path_receives_extracted_attachments(
-    app, settings, tmp_path, monkeypatch
+    app, settings, tmp_path
 ):
     services = app.state.services
     allowed = _prepare_root(settings, tmp_path)
     image = allowed / "photo.png"
     image.write_bytes(PNG_BYTES)
-    captured = {}
+    fake = _setup(services, datetime(2026, 12, 29, 10, tzinfo=SHANGHAI))
+    await _configure(services)
+    captured = []
 
-    async def fake_add_message(wakeup_id, segment_id, text, openui_dsl, *, attachments=None):
-        captured.update(
-            wakeup_id=wakeup_id,
-            segment_id=segment_id,
-            text=text,
-            attachments=attachments,
-        )
-        return {"id": 321, "role": "assistant", "content_md": text, "attachments": attachments or []}
+    async def turn(prompt, *, conversation, session_key):
+        captured.append(await services.publish_proactive_message(
+            f"MEDIA:{image}", wakeup_id=conversation
+        ))
 
-    monkeypatch.setattr(services.wakeup, "add_message", fake_add_message)
-    message, event = await services.publish_proactive_message(
-        f"MEDIA:{image}", wakeup_id="wake-1"
-    )
-    assert captured["wakeup_id"] == "wake-1"
-    assert captured["text"] == ""
-    assert captured["attachments"] and captured["attachments"][0]["kind"] == "image"
-    assert message["id"] == 321
+    fake.wakeup_turn = turn
+    log = await services.wakeup.check_and_wake()
+    assert log["outcome"] == "woken_sent"
+    message, event = captured[0]
+    assert message["id"] == log["sent_message_id"]
+    assert message["content_md"] == ""
+    attachment = message["attachments"][0]
+    assert attachment["kind"] == "image"
+    saved = await services.repo.get_attachment(attachment["id"])
+    assert Path(saved["path"]).read_bytes() == PNG_BYTES
     assert event.notify["body"] == "[图片]"
 
 
@@ -239,3 +242,88 @@ async def test_media_remote_url_download_ssrf_reject_and_timeout(app, settings):
     slow = await services.extract_inline_media("MEDIA:https://cdn.example.com/slow.png")
     assert slow.attachments == []
     assert "MEDIA:https://cdn.example.com/slow.png" in slow.content_md
+
+
+async def test_media_stream_limits_and_total_deadline(app):
+    services = app.state.services
+    chunks = []
+
+    class Body(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            for index in range(8):
+                chunks.append(index)
+                yield b"x" * 1024
+            await asyncio.Event().wait()
+
+    services.http_transport = httpx.MockTransport(lambda _: httpx.Response(200, stream=Body()))
+    url = "https://example.com/image"
+    with pytest.raises(ValueError, match="上限"):
+        await fetch_url_limited(services, url, max_bytes=1024)
+    assert chunks == [0, 1]
+    with pytest.raises(TimeoutError):
+        await fetch_url_limited(services, url, max_bytes=9000, timeout=0.05)
+
+
+async def test_media_dns_fails_closed_and_pins_each_hop(app, monkeypatch):
+    services = app.state.services
+    seen = []
+
+    class Transport(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request):
+            seen.append((request.url.host, request.headers["host"], request.extensions["sni_hostname"]))
+            return httpx.Response(302, headers={"Location": "https://next.example.com/image"})
+
+    async def resolve(host, port):
+        if host == "next.example.com":
+            raise OSError("unresolved")
+        return [(None, None, None, None, ("1.1.1.1", port))]
+
+    services.http_transport = Transport()
+    monkeypatch.setattr(asyncio.get_running_loop(), "getaddrinfo", resolve)
+    with pytest.raises(ValueError, match="解析失败"):
+        await fetch_url_limited(services, "https://example.com/image", max_bytes=1024)
+    assert seen == [("1.1.1.1", "example.com", "example.com")]
+
+
+async def test_wakeup_rejected_before_fetch_and_after_staging(app, settings, monkeypatch):
+    services = app.state.services
+    calls = []
+
+    def handler(request):
+        calls.append(request.url)
+        return httpx.Response(200, headers={"content-type": "image/png"}, content=PNG_BYTES)
+
+    services.http_transport = httpx.MockTransport(handler)
+    marker = "MEDIA:https://example.com/pic.png"
+    with pytest.raises(ValueError, match="wakeup_id"):
+        await services.publish_proactive_message(marker, wakeup_id="expired")
+    assert not calls
+    checks = []
+
+    async def check(wakeup_id):
+        checks.append(wakeup_id)
+        if len(checks) == 2:
+            raise ValueError("expired")
+
+    monkeypatch.setattr(services.wakeup, "validate_send", check)
+    with pytest.raises(ValueError, match="expired"):
+        await services.publish_proactive_message(marker, wakeup_id="late")
+    assert len(calls) == 1
+    assert not list(settings.attachments_dir.iterdir())
+    assert not await services.repo.db.fetchall("SELECT * FROM attachments")
+
+
+async def test_hermes_home_needs_explicit_media_directory(app, settings, tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    root = tmp_path / ".hermes"
+    output = root / "exports"
+    output.mkdir(parents=True)
+    image = output / "photo.png"
+    image.write_bytes(PNG_BYTES)
+    extract = app.state.services.extract_inline_media
+    assert not (await extract(f"MEDIA:{image}")).attachments
+    settings.media_roots = [output]
+    assert (await extract(f"MEDIA:{image}")).attachments
+    note = root / "private.txt"
+    note.write_text("private")
+    assert not (await extract(f"MEDIA:{note}")).attachments

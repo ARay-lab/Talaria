@@ -786,3 +786,51 @@ async def test_goal_list_recent_logs_archived_count_and_event_payloads(app, clie
     updated_event = [event for event in goal_events if event["type"] == "goal.updated"][-1]
     assert updated_event["payload"]["changes"]["status"] == "archived"
     assert updated_event["payload"]["archived_count"] == 2
+
+
+async def test_goal_log_cursor_follows_timestamp_and_id(app):
+    services = app.state.services
+    parent = await services.create_goal(title="parent")
+    child = await services.create_goal(title="child", parent_id=parent["id"])
+    for goal in (parent, child, parent):
+        await services.repo.add_goal_log(goal["id"], "note")
+    async with services.repo.db.transaction() as conn:
+        await conn.execute(
+            "UPDATE goal_logs SET created_at = CASE WHEN id=3 THEN '2025-01-01T00:00:00Z' "
+            "ELSE '2026-01-01T00:00:00Z' END"
+        )
+    summary = (await services.list_goals())["items"][0]
+    assert [row["id"] for row in summary["recent_logs"]] == [2, 1]
+    assert summary["recent_logs"][0]["subgoal_title"] == "child"
+    first = await services.get_goal_detail(parent["id"], limit=2)
+    assert [row["id"] for row in first["logs"]] == [2, 1]
+    assert first["has_more"]
+    second = await services.get_goal_detail(parent["id"], limit=2, before_id=1)
+    assert [row["id"] for row in second["logs"]] == [3]
+    assert not second["has_more"]
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+async def test_goal_log_page_after_cursor_row_deleted(app, client, auth_headers, legacy):
+    services = app.state.services
+    goal = await services.create_goal(title="Paging")
+    goal_id = goal["id"]
+    for i in range(4):
+        await services.repo.add_goal_log(goal_id, str(i))
+    if not legacy:
+        async with services.repo.db.transaction() as conn:
+            await conn.execute(
+                "UPDATE goal_logs SET created_at = CASE WHEN id=4 THEN '2025-01-01T00:00:00Z' "
+                "ELSE '2026-01-01T00:00:00Z' END"
+            )
+    url = f"/api/v1/goals/{goal_id}"
+    first = (await client.get(url, params={"limit": 2}, headers=auth_headers)).json()
+    cursor = first["logs"][-1]
+    assert first["has_more"]
+    await services.delete_goal_log(goal_id, cursor["id"])
+    params = {"limit": 2, "before_id": cursor["id"]}
+    if not legacy:
+        params["before_created_at"] = cursor["created_at"]
+    second = (await client.get(url, params=params, headers=auth_headers)).json()
+    assert [row["id"] for row in second["logs"]] == ([2, 1] if legacy else [1, 4])
+    assert not second["has_more"]

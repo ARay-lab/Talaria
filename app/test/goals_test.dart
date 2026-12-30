@@ -28,6 +28,7 @@ class GoalsTestApi extends TalariaApi {
   final List<String> listCalls = [];
   final List<Map<String, dynamic>> patchCalls = [];
   final List<int> detailCalls = [];
+  (int?, String?)? lastCursor;
   final List<String> createdLogs = [];
   final List<(int, String, String?)> patchedLogs = [];
   final List<(int, int)> deletedLogs = [];
@@ -134,8 +135,10 @@ class GoalsTestApi extends TalariaApi {
     int goalId, {
     int limit = 30,
     int? beforeId,
+    String? beforeCreatedAt,
   }) async {
     detailCalls.add(goalId);
+    lastCursor = (beforeId, beforeCreatedAt);
     final existing = details[goalId];
     if (existing != null) {
       if (existing.logs.length > limit) {
@@ -370,6 +373,40 @@ Future<ProviderContainer> _makeContainer(GoalsTestApi api) async {
 }
 
 void main() {
+  test('日志翻页使用上一页末条记录的原始时间和 ID', () async {
+    final detail = _sampleDetail();
+    final api = GoalsTestApi(
+      topLevel: [detail.goal],
+      details: {1: detail},
+      hasMore: true,
+    );
+    addTearDown(api.close);
+    final container = await _makeContainer(api);
+    addTearDown(container.dispose);
+    final controller = container.read(goalsControllerProvider.notifier);
+    await controller.initialize();
+    await controller.loadDetail(1);
+    await controller.loadMoreLogs(1);
+    final last = detail.logs.last;
+    expect(api.lastCursor, (last.id, last.createdAt));
+  });
+
+  test('archived 和旧版 completed 都能识别为已完成目标', () {
+    final goal = GoalItem.fromJson({
+      'id': 1,
+      'status': 'archived',
+      'subgoals': [
+        {'id': 2, 'status': 'archived'},
+        {'id': 3, 'status': 'completed'},
+        {'id': 4, 'status': 'active'},
+      ],
+    });
+    expect(goal.isCompleted, isTrue);
+    expect(goal.isActive, isFalse);
+    expect(goal.completedSubgoalCount, 2);
+    expect(goal.activeSubgoals.single.id, 4);
+  });
+
   TestWidgetsFlutterBinding.ensureInitialized();
 
   test('Goal models parse aggregation fields, logs, detail and goal quote ref', () {

@@ -24,7 +24,7 @@ Arguments:
   `MEDIA:<local_path>` or `MEDIA:<https://...>` markers (standalone or inline); Talaria
   extracts them into native attachments, strips the markers from the stored message,
   and uses `[图片]`/`[附件]` for empty notification bodies. Local files must live under
-  `~/.hermes`, Talaria's attachments directories, or `TALARIA_MEDIA_ROOTS`; remote URLs
+  Talaria's attachments directories or explicit `TALARIA_MEDIA_ROOTS`; remote URLs
   are size/SSRF-checked and downloaded locally.
 - `notify_level` (string, default `normal`): `silent`, `normal`, `important`, or `urgent`.
 - `openui_dsl` (string, optional): an OpenUI Lang card rendered natively by Talaria.

@@ -926,7 +926,7 @@ class GoalItem {
   final String? lastActivityAt;
 
   bool get isActive => status == 'active';
-  bool get isCompleted => status == 'completed';
+  bool get isCompleted => status == 'completed' || status == 'archived';
   bool get isSubgoal => parentId != null;
   List<GoalItem> get activeSubgoals =>
       subgoals.where((s) => s.isActive).toList(growable: false);

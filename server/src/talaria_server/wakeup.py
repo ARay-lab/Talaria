@@ -367,6 +367,39 @@ class WakeupService:
             keep=LOG_RETENTION,
         )
 
+    async def validate_send(self, wakeup_id: str) -> WakeupQuota:
+        if not wakeup_id or wakeup_id != self._active_id:
+            raise ValueError("无效或已过期的 wakeup_id")
+        config = await self.load_config()
+        now = self._now()
+        local = now.astimezone(ZoneInfo(config["timezone"]))
+        day = local.date().isoformat()
+        if not config["enabled"]:
+            raise ValueError("随机唤醒已关闭")
+        if (
+            self._has_active_turn()
+            or self.services.chat.admission_count != self._chat_count
+            or await self._recent_chat(now, config["recent_chat_grace_minutes"])
+        ):
+            raise ValueError("已有聊天活动，取消唤醒消息")
+        # A single wakeup window may emit at most one message, whether natural
+        # or manually forced. Enforced inside the serialized/send-locked
+        # transaction so concurrent MCP callbacks cannot bypass it.
+        if self._sent_ids:
+            raise ValueError("本次唤醒最多发送一条消息")
+        limit = config["max_messages_per_day"]
+        state = await self._effective_state(day)
+        if self._forced:
+            limit = max(limit, state["daily_sent"] + 1)
+        elif state["daily_sent"] >= limit:
+            raise ValueError("唤醒已过期或今日主动消息已达上限")
+        elif in_quiet_hours(local, config["quiet_start"], config["quiet_end"]):
+            raise ValueError("当前处于静默时段")
+        # The stream can time out while the callback awaits database reads.
+        if wakeup_id != self._active_id:
+            raise ValueError("唤醒已结束")
+        return WakeupQuota(day, _iso(now), limit)
+
     async def add_message(
         self,
         wakeup_id: str,
@@ -377,38 +410,12 @@ class WakeupService:
         attachments: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         async with self._send_lock, self.services.chat.admission, self.repo.db.transaction():
-            if not wakeup_id or wakeup_id != self._active_id:
-                raise ValueError("无效或已过期的 wakeup_id")
-            config = await self.load_config()
-            now = self._now()
-            local = now.astimezone(ZoneInfo(config["timezone"]))
-            day = local.date().isoformat()
-            if not config["enabled"]:
-                raise ValueError("随机唤醒已关闭")
-            if (
-                self._has_active_turn()
-                or self.services.chat.admission_count != self._chat_count
-                or await self._recent_chat(now, config["recent_chat_grace_minutes"])
-            ):
-                raise ValueError("已有聊天活动，取消唤醒消息")
-            # A single wakeup window may emit at most one message, whether natural
-            # or manually forced. Enforced inside the serialized/send-locked
-            # transaction so concurrent MCP callbacks cannot bypass it.
-            if self._sent_ids:
-                raise ValueError("本次唤醒最多发送一条消息")
-            limit = config["max_messages_per_day"]
-            if self._forced:
-                state = await self._effective_state(day)
-                limit = max(limit, state["daily_sent"] + 1)
-            elif in_quiet_hours(local, config["quiet_start"], config["quiet_end"]):
-                raise ValueError("当前处于静默时段")
-            # The stream can time out while the callback awaits database reads.
-            if wakeup_id != self._active_id:
-                raise ValueError("唤醒已结束")
+            await self.services.persist_media(attachments)
+            quota = await self.validate_send(wakeup_id)
             message = await self.repo.add_message(
                 segment_id, "assistant", text, openui_dsl=openui_dsl,
                 attachments=attachments,
-                source_type="proactive", wakeup_quota=WakeupQuota(day, _iso(now), limit),
+                source_type="proactive", wakeup_quota=quota,
             )
             if self._request_id:
                 await self.repo.record_wakeup_send(self._request_id, message["id"])

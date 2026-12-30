@@ -248,3 +248,80 @@ async def test_feed_autonomy_prompt_and_finalize_auto_fetch(app, settings):
     assert len(feed[0]["media"]) == 1
     assert feed[0]["media"][0]["url"].startswith("/api/v1/attachments/")
     assert (settings.attachments_dir / f"{feed[0]['media'][0]['id']}.png").is_file()
+
+
+@pytest.mark.parametrize("mute_during_fetch", [True, False])
+async def test_filter_before_fetch_and_recheck_before_commit(app, settings, mute_during_fetch):
+    services = app.state.services
+    feed = services.feed_autonomy
+    url = "https://example.com/story"
+    item = dict(title="News", summary="Short news", topic="ai", sources=[url])
+    calls = []
+
+    class Hermes:
+        async def feed_generation_turn(self, *args, **kwargs):
+            return json.dumps({"items": [item, item]})
+
+        async def close(self):
+            pass
+
+    async def fetch(request):
+        calls.append(request.url.path)
+        if request.url.path == "/story":
+            return httpx.Response(200, headers={"content-type": "text/html"},
+                                  text='<img src="/pic.png">')
+        if mute_during_fetch:
+            await feed.update_preferences(add_muted=["ai"])
+        return httpx.Response(200, headers={"content-type": "image/png"}, content=_png())
+
+    services.http_transport = httpx.MockTransport(fetch)
+    feed.hermes = Hermes()
+    feed.clock = lambda: datetime(2026, 12, 30, 4, 0, tzinfo=timezone.utc)
+    run = await feed.run_auto()
+    assert calls == ["/story", "/pic.png"]
+    expected = 0 if mute_during_fetch else 1
+    assert run["published_count"] == expected
+    assert len(list(settings.attachments_dir.iterdir())) == expected
+    assert len(await services.repo.db.fetchall("SELECT * FROM attachments")) == expected
+
+
+async def test_no_more_than_twelve_image_attempts(app):
+    services = app.state.services
+    url = "https://example.com/story"
+    html = "".join(f'<img src="/{i}.png">' for i in range(50))
+    calls = []
+    services.http_transport = _transport(pages={url: html}, calls=calls)
+    assert await services.prepare_feed_media(source_urls=[url]) == []
+    assert len(calls) == 13
+
+
+async def test_autonomy_uses_original_url_for_fetch_and_normalized_key_for_duplicates(app):
+    services = app.state.services
+    feed = services.feed_autonomy
+    raw = "https://example.com/story/?z=1&b=a%20b&utm_source=test#section"
+    duplicate = "https://example.com/story?b=a+b&z=1"
+    image = "https://example.com/story/cover.png"
+    calls = []
+    services.http_transport = _transport(
+        pages={raw: '<img src="cover.png">'}, images={image: (_png(), "image/png")}, calls=calls
+    )
+
+    class Hermes:
+        async def feed_generation_turn(self, *args, **kwargs):
+            return json.dumps({"items": [
+                {"title": "First", "sources": [raw, duplicate]},
+                {"title": "Duplicate", "sources": [duplicate]},
+            ]})
+
+        async def close(self):
+            pass
+
+    feed.hermes = Hermes()
+    feed.clock = lambda: datetime(2026, 12, 30, 4, 0, tzinfo=timezone.utc)
+    run = await feed.run_auto()
+    assert run["published_count"] == 1
+    assert run["details"]["filtered"]["duplicate_url"] == 1
+    item, = await services.repo.list_feed()
+    assert item["source_urls"] == [raw]
+    assert calls == [raw, image]
+    assert len(item["media"]) == 1

@@ -56,10 +56,13 @@ async def get_goal(
     goal_id: int = Path(ge=1, le=SQLITE_MAX_INT),
     limit: int = Query(default=30, ge=1, le=100),
     before_id: int | None = Query(default=None, ge=1, le=SQLITE_MAX_INT),
+    before_created_at: str | None = Query(default=None, min_length=1, max_length=64),
 ):
     services = request.app.state.services
     try:
-        return await services.get_goal_detail(goal_id, limit=limit, before_id=before_id)
+        return await services.get_goal_detail(
+            goal_id, limit=limit, before_id=before_id, before_created_at=before_created_at
+        )
     except (NotFound, ValueError) as exc:
         raise _goal_http_error(exc) from exc
 

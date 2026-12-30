@@ -286,3 +286,141 @@ async def test_send_now_and_reorder_boundary_errors_and_running_idempotency(
     )
     assert finished.status_code == 409
     assert (await client.post("/api/v1/turns/999999/send-now", headers=auth_headers)).status_code == 404
+
+
+@pytest.mark.parametrize("promote", [True, False])
+async def test_cancel_during_media_processing(app, settings, monkeypatch, promote):
+    services = app.state.services
+    chat = services.chat
+    services.hermes = RecordingHermes()
+    started = asyncio.Event()
+    original = services.extract_inline_media
+
+    async def slow_media(text):
+        if text == "reply-slow":
+            await services.save_attachment("part.png", "image/png", b"partial")
+            started.set()
+            await asyncio.Event().wait()
+        return await original(text)
+
+    monkeypatch.setattr(services, "extract_inline_media", slow_media)
+    first = (await chat.submit("slow"))["turn_id"]
+    await asyncio.wait_for(started.wait(), 2)
+    second = (await chat.submit("next"))["turn_id"]
+    done = chat._active[second].task
+    if promote:
+        assert (await chat.send_now(second))["interrupted_turn_id"] == first
+    else:
+        assert await chat.stop_active(first)
+    await asyncio.wait_for(done, 2)
+    assert (await chat.status(first))["status"] == "cancelled"
+    assert (await chat.status(second))["status"] == "completed"
+    assert not list(settings.attachments_dir.iterdir())
+    assert not await services.repo.db.fetchall("SELECT * FROM attachments")
+
+
+@pytest.mark.parametrize("promote", [True, False])
+async def test_order_write_failure_keeps_queue(app, monkeypatch, promote):
+    services = app.state.services
+    chat = services.chat
+    services.hermes = RecordingHermes()
+    await chat.submit("first")
+    await asyncio.wait_for(services.hermes.started.wait(), 2)
+    await chat.submit("second")
+    last = (await chat.submit("third"))["turn_id"]
+    before = await chat.pending_turns()
+    done = chat._active[last].task
+    write = chat._write_queue_orders
+
+    async def fail(*args, **kwargs):
+        await write(*args, **kwargs)
+        raise RuntimeError("rollback")
+
+    monkeypatch.setattr(chat, "_write_queue_orders", fail)
+    with pytest.raises(RuntimeError, match="rollback"):
+        if promote:
+            await chat.send_now(last)
+        else:
+            await chat.reorder_turns([last])
+    assert await chat.pending_turns() == before
+    services.hermes.gate.set()
+    await asyncio.wait_for(done, 2)
+    assert services.hermes.calls == ["first", "second", "third"]
+
+
+async def test_send_now_target_cancelled_during_event_keeps_running_turn(app, monkeypatch):
+    from talaria_server.turns import Conflict
+
+    services = app.state.services
+    chat = services.chat
+    services.hermes = RecordingHermes()
+    first = (await chat.submit("first"))["turn_id"]
+    await asyncio.wait_for(services.hermes.started.wait(), 2)
+    second = (await chat.submit("second"))["turn_id"]
+    first_done = chat._active[first].task
+    second_done = chat._active[second].task
+    publish = services.bus.publish
+
+    async def cancel_during_publish(event):
+        await publish(event)
+        if event.type == "chat.queue_reordered":
+            assert await chat.stop_active(second)
+            await asyncio.wait_for(second_done, 2)
+
+    monkeypatch.setattr(services.bus, "publish", cancel_during_publish)
+    with pytest.raises(Conflict, match="停止"):
+        await asyncio.wait_for(chat.send_now(second), 3)
+    assert not chat._active[first].stop.is_set()
+    services.hermes.gate.set()
+    await asyncio.wait_for(first_done, 2)
+    assert (await chat.status(first))["status"] == "completed"
+    assert (await chat.status(second))["status"] == "cancelled"
+    assert services.hermes.calls == ["first"]
+
+
+async def test_cancel_reorder_during_commit_preserves_execution_order(app, monkeypatch):
+    services = app.state.services
+    chat = services.chat
+    services.hermes = RecordingHermes()
+    first = (await chat.submit("first"))["turn_id"]
+    await asyncio.wait_for(services.hermes.started.wait(), 2)
+    second = (await chat.submit("second"))["turn_id"]
+    third = (await chat.submit("third"))["turn_id"]
+    done = [turn.task for turn in chat._active.values()]
+    live = await services.bus.subscribe()
+    conn = services.repo.db.conn
+    execute = conn.execute
+    committing = asyncio.Event()
+    release = asyncio.Event()
+
+    async def paused_commit():
+        committing.set()
+        await release.wait()
+        return await execute("COMMIT")
+
+    def intercept(sql, *args, **kwargs):
+        if sql == "COMMIT":
+            return paused_commit()
+        return execute(sql, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(conn, "execute", intercept)
+        request = asyncio.create_task(chat.reorder_turns([third]))
+        try:
+            await asyncio.wait_for(committing.wait(), 2)
+            request.cancel()
+            await asyncio.sleep(0)
+            request.cancel()
+        finally:
+            release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(request, 2)
+
+    event = await asyncio.wait_for(live.get(), 2)
+    services.bus.unsubscribe(live)
+    assert event.type == "chat.queue_reordered"
+    assert event.payload["queued_turn_ids"] == [third, second]
+    assert [row["turn_id"] for row in await chat.pending_turns()] == [first, third, second]
+    services.hermes.gate.set()
+    await asyncio.wait_for(asyncio.gather(*done), 2)
+    assert services.hermes.calls == ["first", "third", "second"]

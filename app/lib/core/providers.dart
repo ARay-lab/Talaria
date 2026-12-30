@@ -1943,8 +1943,12 @@ class GoalsController extends Notifier<GoalsState> {
     final gen = _generation;
     final serverKey = _serverKey();
     try {
-      final beforeId = detail.logs.isNotEmpty ? detail.logs.last.id : null;
-      final page = await api.getGoal(goalId, beforeId: beforeId);
+      final cursor = detail.logs.isNotEmpty ? detail.logs.last : null;
+      final page = await api.getGoal(
+        goalId,
+        beforeId: cursor?.id,
+        beforeCreatedAt: cursor?.createdAt,
+      );
       if (!_current(gen)) return;
       final current = state.details[goalId];
       if (current == null) return;
