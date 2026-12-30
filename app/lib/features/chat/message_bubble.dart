@@ -1,6 +1,5 @@
 import 'dart:async';
 
-import 'package:file_picker/file_picker.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -14,6 +13,7 @@ import '../../core/providers.dart';
 import '../../core/theme.dart';
 import '../../openui/parser.dart';
 import '../../openui/renderer.dart';
+import 'image_preview.dart';
 import 'interaction_receipt.dart';
 import 'markdown_view.dart';
 import 'tool_capsule.dart';
@@ -1037,41 +1037,16 @@ class _ToolList extends ConsumerWidget {
   }
 }
 
-final _imageBytes = FutureProvider.autoDispose.family<Uint8List, String>((ref, id) async {
-  final api = ref.watch(apiProvider);
-  if (api == null || !RegExp(r'^[a-zA-Z0-9_-]+$').hasMatch(id)) throw const FormatException('缺少附件编号');
-  return Uint8List.fromList(await api.downloadAttachment(id));
-}, retry: (_, _) => null);
-
-Future<Uri?> _saveAttachment(AttachmentInfo attachment, List<int> bytes) {
-  final name = attachment.filename.trim().replaceAll(RegExp(r'[\\/:*?"<>|]'), '_');
-  return FilePicker.saveFile(
-    fileName: name.isEmpty || name == '.' || name == '..' ? 'attachment_${attachment.id}' : name,
-    mimeType: attachment.mimeType,
-    bytes: bytes is Uint8List ? bytes : Uint8List.fromList(bytes),
-  );
-}
-
 class _AttachmentImage extends ConsumerWidget {
   const _AttachmentImage({required this.attachment, required this.onUserBubble});
   final AttachmentInfo attachment;
   final bool onUserBubble;
 
   void _openPreview(BuildContext context, Uint8List bytes) {
-    FocusManager.instance.primaryFocus?.unfocus();
-    showGeneralDialog<void>(
-      context: context,
-      barrierDismissible: false,
-      barrierLabel: '关闭图片预览',
-      barrierColor: Colors.transparent,
-      transitionDuration: const Duration(milliseconds: 200),
-      pageBuilder: (ctx, animation, secondaryAnimation) => _ImagePreviewOverlay(
-        bytes: bytes,
-        attachment: attachment,
-      ),
-      transitionBuilder: (ctx, animation, secondaryAnimation, child) => FadeTransition(
-        opacity: CurvedAnimation(parent: animation, curve: Curves.easeOut),
-        child: child,
+    unawaited(
+      showImagePreview(
+        context,
+        [ImagePreviewItem.attachment(attachment: attachment, bytes: bytes)],
       ),
     );
   }
@@ -1079,7 +1054,7 @@ class _AttachmentImage extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final p = context.talaria;
-    final source = _imageBytes(attachment.id);
+    final source = attachmentBytesProvider(attachment.id);
     Widget failed(String error) => TextButton.icon(
           style: TextButton.styleFrom(
             foregroundColor: onUserBubble ? p.userBubbleText : p.textMuted,
@@ -1124,447 +1099,6 @@ class _AttachmentImage extends ConsumerWidget {
             ),
           ),
         );
-  }
-}
-
-class _ImagePreviewOverlay extends StatefulWidget {
-  const _ImagePreviewOverlay({required this.bytes, required this.attachment});
-
-  final Uint8List bytes;
-  final AttachmentInfo attachment;
-
-  @override
-  State<_ImagePreviewOverlay> createState() => _ImagePreviewOverlayState();
-}
-
-class _ImagePreviewOverlayState extends State<_ImagePreviewOverlay> {
-  bool _showControls = true;
-  bool _saving = false;
-
-  Future<void> _saveImage(BuildContext scaffoldContext) async {
-    if (_saving) return;
-    setState(() => _saving = true);
-    final messenger = ScaffoldMessenger.maybeOf(scaffoldContext);
-    try {
-      final saved = await _saveAttachment(widget.attachment, widget.bytes);
-      if (saved != null && messenger != null && messenger.mounted) {
-        messenger.showSnackBar(const SnackBar(content: Text('图片已保存')));
-      }
-    } catch (e) {
-      messenger?.showSnackBar(SnackBar(content: Text('保存失败：$e')));
-    } finally {
-      if (mounted) setState(() => _saving = false);
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final safePadding = MediaQuery.viewPaddingOf(context);
-    return Scaffold(
-      resizeToAvoidBottomInset: false,
-      backgroundColor: Colors.transparent,
-      body: Builder(
-        builder: (scaffoldCtx) => Stack(
-          fit: StackFit.expand,
-          children: [
-            LayoutBuilder(
-              builder: (_, constraints) => _ImagePreviewCanvas(
-                viewport: constraints.biggest,
-                padding: safePadding,
-                bytes: widget.bytes,
-                semanticLabel: widget.attachment.filename,
-                onTap: () => setState(() => _showControls = !_showControls),
-              ),
-            ),
-            // Top-right close button (inside SafeArea)
-            Positioned(
-              top: safePadding.top + 12,
-              right: safePadding.right + 16,
-              child: IgnorePointer(
-                ignoring: !_showControls,
-                child: AnimatedOpacity(
-                  key: const ValueKey('image-preview-close-opacity'),
-                  duration: const Duration(milliseconds: 180),
-                  opacity: _showControls ? 1.0 : 0.0,
-                  child: _PreviewOverlayCircleButton(
-                    tooltip: '关闭预览',
-                    icon: const Icon(Icons.close_rounded, color: Colors.white, size: 22),
-                    onPressed: () => Navigator.of(context).maybePop(),
-                  ),
-                ),
-              ),
-            ),
-            // Bottom-right save/download button (above SafeArea)
-            Positioned(
-              right: safePadding.right + 16,
-              bottom: safePadding.bottom + 18,
-              child: IgnorePointer(
-                ignoring: !_showControls,
-                child: AnimatedOpacity(
-                  key: const ValueKey('image-preview-save-opacity'),
-                  duration: const Duration(milliseconds: 180),
-                  opacity: _showControls ? 1.0 : 0.0,
-                  child: _PreviewOverlayCircleButton(
-                    tooltip: '保存图片',
-                    icon: _saving
-                        ? const SizedBox(
-                            width: 18,
-                            height: 18,
-                            child: CircularProgressIndicator(
-                              strokeWidth: 2,
-                              color: Colors.white,
-                            ),
-                          )
-                        : const Icon(Icons.download_rounded, color: Colors.white, size: 22),
-                    onPressed: _saving ? null : () => unawaited(_saveImage(scaffoldCtx)),
-                  ),
-                ),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _PreviewOverlayCircleButton extends StatelessWidget {
-  const _PreviewOverlayCircleButton({
-    required this.tooltip,
-    required this.icon,
-    required this.onPressed,
-  });
-
-  final String tooltip;
-  final Widget icon;
-  final VoidCallback? onPressed;
-
-  @override
-  Widget build(BuildContext context) {
-    return Tooltip(
-      message: tooltip,
-      child: Semantics(
-        button: true,
-        enabled: onPressed != null,
-        label: tooltip,
-        child: SizedBox(
-          width: 48,
-          height: 48,
-          child: Material(
-            color: Colors.transparent,
-            shape: const CircleBorder(),
-            child: InkWell(
-              customBorder: const CircleBorder(),
-              onTap: onPressed,
-              child: Center(
-                child: Container(
-                  width: 42,
-                  height: 42,
-                  decoration: BoxDecoration(
-                    color: Colors.black.withValues(alpha: 0.54),
-                    shape: BoxShape.circle,
-                    border: Border.all(
-                      color: Colors.white.withValues(alpha: 0.16),
-                    ),
-                  ),
-                  alignment: Alignment.center,
-                  child: icon,
-                ),
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-// Only the image starts inset. Its bounds expand continuously to the full
-// viewport during zoom, and the gesture surface never changes size.
-class _PreviewLayout {
-  _PreviewLayout(Size viewport, EdgeInsets padding, Size image)
-      : screen = Offset.zero & viewport {
-    final safe = padding.deflateRect(screen);
-    inset = safe.shortestSide > 32 ? safe.deflate(14) : screen;
-    final heightAtWidth = inset.width / image.aspectRatio;
-    // Keep a normal phone screenshot fully visible even when system bars
-    // make the available area slightly shorter than the screenshot.
-    final tall = image.aspectRatio < 0.75 && heightAtWidth > inset.height * 1.15;
-    size = tall
-        ? Size(inset.width, heightAtWidth)
-        : applyBoxFit(BoxFit.contain, image, inset.size).destination;
-  }
-
-  final Rect screen;
-  late final Rect inset;
-  late final Size size;
-
-  double insetFraction(double scale) => (1 - (scale - 1) * 5).clamp(0.0, 1.0);
-
-  Rect frame(double scale) => Rect.lerp(screen, inset, insetFraction(scale))!;
-
-  Offset constrain(Offset position, double scale) {
-    final area = frame(scale);
-    final scaled = size * scale;
-    return Offset(
-      scaled.width <= area.width
-          ? area.center.dx - scaled.width / 2
-          : position.dx.clamp(area.right - scaled.width, area.left),
-      scaled.height <= area.height
-          ? area.center.dy - scaled.height / 2
-          : position.dy.clamp(area.bottom - scaled.height, area.top),
-    );
-  }
-
-  Offset get initial => constrain(inset.topLeft, 1);
-}
-
-class _ImagePreviewCanvas extends StatefulWidget {
-  const _ImagePreviewCanvas({
-    required this.viewport,
-    required this.padding,
-    required this.bytes,
-    required this.semanticLabel,
-    required this.onTap,
-  });
-
-  final Size viewport;
-  final EdgeInsets padding;
-  final Uint8List bytes;
-  final String semanticLabel;
-  final VoidCallback onTap;
-
-  @override
-  State<_ImagePreviewCanvas> createState() => _ImagePreviewCanvasState();
-}
-
-class _ImagePreviewCanvasState extends State<_ImagePreviewCanvas>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _motion = AnimationController.unbounded(vsync: this)
-    ..addListener(() => setState(() => _tick(_motion.value)));
-  late void Function(double) _tick;
-  late final Widget _image = RepaintBoundary(
-    child: Image.memory(
-      widget.bytes,
-      fit: BoxFit.contain,
-      semanticLabel: widget.semanticLabel,
-    ),
-  );
-  late final ImageStream _imageStream;
-  late final ImageStreamListener _sizeListener;
-  Size? _imageSize;
-  late _PreviewLayout _layout;
-  Offset _position = Offset.zero;
-  double _scale = 1;
-  double _dragY = 0;
-  Offset _doubleTap = Offset.zero;
-  double _startScale = 1;
-  final _touches = <int, Offset>{};
-  Offset? _previousFocal;
-  Offset? _pinchPoint;
-  bool _canDismiss = false;
-  bool _multiTouch = false;
-  bool _cancelled = false;
-
-  @override
-  void initState() {
-    super.initState();
-    _relayout();
-    // Share Image.memory's decoded frame so bounds include EXIF rotation.
-    _imageStream = MemoryImage(widget.bytes).resolve(ImageConfiguration.empty);
-    _sizeListener = ImageStreamListener((info, synchronous) {
-      final size = Size(info.image.width.toDouble(), info.image.height.toDouble());
-      info.dispose();
-      if (!mounted || size == _imageSize) return;
-      _imageSize = size;
-      if (synchronous) {
-        _relayout();
-      } else {
-        setState(_relayout);
-      }
-    }, onError: (_, __) {
-      // Image.memory handles display errors.
-    });
-    _imageStream.addListener(_sizeListener);
-  }
-
-  @override
-  void didUpdateWidget(_ImagePreviewCanvas oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (widget.viewport != oldWidget.viewport || widget.padding != oldWidget.padding) {
-      final rotated = (widget.viewport.aspectRatio > 1) != (oldWidget.viewport.aspectRatio > 1);
-      final atRest = _scale == 1 && _position == _layout.initial;
-      _relayout(reset: rotated || atRest);
-    }
-  }
-
-  void _relayout({bool reset = true}) {
-    _motion.stop();
-    _layout = _PreviewLayout(widget.viewport, widget.padding, _imageSize ?? widget.viewport);
-    if (reset) _scale = 1;
-    _position = reset ? _layout.initial : _layout.constrain(_position, _scale);
-    _dragY = 0;
-  }
-
-  @override
-  void dispose() {
-    _imageStream.removeListener(_sizeListener);
-    _motion.dispose();
-    super.dispose();
-  }
-
-  void _animate(int milliseconds, void Function(double) tick) {
-    _tick = tick;
-    _motion.value = 0;
-    _motion.animateTo(
-      1,
-      duration: Duration(milliseconds: milliseconds),
-      curve: Curves.easeOutCubic,
-    );
-  }
-
-  void _handleDoubleTap() {
-    final start = _scale;
-    final target = start > 1 ? 1.0 : 2.5;
-    final from = _position;
-    final point = (_doubleTap - from) / start;
-    final to = target == 1
-        ? _layout.initial
-        : _layout.constrain(_doubleTap - point * target, target);
-    _animate(220, (t) {
-      _scale = start + (target - start) * t;
-      _position = _layout.constrain(Offset.lerp(from, to, t)!, _scale);
-    });
-  }
-
-  // ScaleGestureRecognizer ends and restarts a scale whenever fingers change.
-  // Dismissal belongs to the whole touch sequence, never to a pinch segment.
-  void _pointerDown(PointerDownEvent event) {
-    _motion.stop();
-    _touches[event.pointer] = event.localPosition;
-    _multiTouch = _touches.length > 1;
-    _cancelled = false;
-    _canDismiss = !_multiTouch && _scale == 1 && _position.dy >= _layout.initial.dy;
-    _resetFocalPoint();
-    if (_dragY != 0) setState(() => _dragY = 0);
-  }
-
-  void _pointerEnd(PointerEvent event) {
-    _touches.remove(event.pointer);
-    if (event is PointerCancelEvent) _cancelled = true;
-    _resetFocalPoint();
-  }
-
-  // The recognizer's first delta only covers the last event before it won
-  // the arena. Include the earlier movement and rebase when fingers change.
-  void _resetFocalPoint() {
-    _previousFocal = _touches.isEmpty
-        ? null
-        : _touches.values.reduce((a, b) => a + b) / _touches.length.toDouble();
-    _pinchPoint = _touches.length > 1 ? (_previousFocal! - _position) / _scale : null;
-  }
-
-  void _update(ScaleUpdateDetails details) {
-    final focal = details.localFocalPoint;
-    final delta = _previousFocal == null ? details.focalPointDelta : focal - _previousFocal!;
-    _previousFocal = focal;
-    if (_canDismiss && (_dragY > 0 || delta.dy > delta.dx.abs())) {
-      setState(() => _dragY = (_dragY + delta.dy).clamp(0.0, widget.viewport.height));
-      return;
-    }
-    _canDismiss = false;
-    final point = _pinchPoint ?? (focal - delta - _position) / _scale;
-    final scale = (_startScale * details.scale).clamp(1.0, 6.0);
-    final position = _layout.constrain(focal - point * scale, scale);
-    if (scale == _scale && position == _position) return;
-    setState(() {
-      _scale = scale;
-      _position = position;
-    });
-  }
-
-  void _end(ScaleEndDetails details) {
-    if (details.pointerCount != 0) return;
-    final velocity = details.velocity.pixelsPerSecond;
-    if (_dragY > 0) {
-      if (!_cancelled && (_dragY >= 96 || (_dragY > 24 && velocity.dy > 480))) {
-        Navigator.of(context).pop();
-      } else {
-        final from = _dragY;
-        _animate(180, (t) => _dragY = from * (1 - t));
-      }
-      return;
-    }
-    if (_cancelled || _multiTouch || velocity.distance < kMinFlingVelocity) return;
-    final from = _position;
-    final direction = velocity / velocity.distance;
-    if (_layout.constrain(from + direction, _scale) == from) return;
-    _tick = (distance) {
-      _position = _layout.constrain(from + direction * distance, _scale);
-    };
-    _motion.animateWith(ClampingScrollSimulation(position: 0, velocity: velocity.distance));
-  }
-
-  Widget _buildImage() {
-    final inset = _layout.insetFraction(_scale);
-    final image = _position & (_layout.size * _scale);
-    final visible = inset == 0 ? _layout.screen : image.intersect(_layout.frame(_scale));
-    final offset = _position - visible.topLeft;
-    // Keep the decoded image at a stable layout size. Pan and zoom only
-    // change its paint transform, even for images taller than the viewport.
-    return Positioned.fromRect(
-      rect: visible,
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(12 * inset),
-        clipBehavior: inset == 0 ? Clip.none : Clip.antiAlias,
-        child: Stack(
-          clipBehavior: Clip.none,
-          children: [
-            Positioned.fromRect(
-              rect: Offset.zero & _layout.size,
-              child: Transform(
-                transform: Matrix4.diagonal3Values(_scale, _scale, 1)
-                  ..setTranslationRaw(offset.dx, offset.dy, 0),
-                child: _image,
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final progress = (_dragY / 260).clamp(0.0, 1.0);
-    return Listener(
-      onPointerDown: _pointerDown,
-      onPointerMove: (event) => _touches[event.pointer] = event.localPosition,
-      onPointerUp: _pointerEnd,
-      onPointerCancel: _pointerEnd,
-      child: GestureDetector(
-        key: const ValueKey('image-preview-canvas'),
-        behavior: HitTestBehavior.opaque,
-        dragStartBehavior: DragStartBehavior.down,
-        onTap: widget.onTap,
-        onDoubleTapDown: (details) => _doubleTap = details.localPosition,
-        onDoubleTap: _handleDoubleTap,
-        onScaleStart: (_) => _startScale = _scale,
-        onScaleUpdate: _update,
-        onScaleEnd: _end,
-        child: ColoredBox(
-          key: const ValueKey('image-preview-backdrop'),
-          color: Colors.black.withValues(alpha: 0.90 * (1 - progress * 0.80)),
-          child: Transform.translate(
-            offset: Offset(0, _dragY),
-            child: Transform.scale(
-              scale: 1 - progress * 0.16,
-              child: Stack(children: [_buildImage()]),
-            ),
-          ),
-        ),
-      ),
-    );
   }
 }
 
@@ -1625,7 +1159,7 @@ class _FileAttachmentTile extends ConsumerWidget {
               final messenger = ScaffoldMessenger.maybeOf(context);
               try {
                 final bytes = await api.downloadAttachment(attachment.id);
-                final saved = await _saveAttachment(attachment, bytes);
+                final saved = await saveAttachmentFile(attachment, bytes);
                 if (saved != null && messenger != null && messenger.mounted) {
                   messenger.showSnackBar(const SnackBar(content: Text('附件已保存')));
                 }

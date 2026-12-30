@@ -4,7 +4,8 @@ from typing import Any
 
 from talaria_server.goal_context import days_since_activity, parse_iso
 from talaria_server.db import utc_now
-from talaria_server.services import Services
+from talaria_server.schemas import normalize_feed_media
+from talaria_server.services import FeedAttachmentNotFound, Services
 
 
 VALID_NOTIFY_LEVELS = {"silent", "normal", "important", "urgent"}
@@ -45,6 +46,8 @@ async def publish_feed_tool(
     summary: str = "",
     content_md: str = "",
     openui_dsl: str | None = None,
+    attachment_ids: list[str] | None = None,
+    media: list[dict[str, Any]] | None = None,
     source_tag: str = "agent",
     priority: str = "normal",
     topic: str | None = None,
@@ -54,17 +57,29 @@ async def publish_feed_tool(
         raise ValueError("title must not be blank")
     if topic is not None and not isinstance(topic, str):
         raise ValueError("topic must be a string or omitted")
+    if attachment_ids is not None:
+        if not isinstance(attachment_ids, list) or any(
+            not isinstance(item, str) or not item.strip() for item in attachment_ids
+        ):
+            raise ValueError("attachment_ids must be a list of attachment ID strings")
+    if media is not None:
+        media = normalize_feed_media(media)
     level = _validate_notify_level(notify_level)
-    item, event = await services.publish_feed(
-        title=title.strip(),
-        summary=summary,
-        content_md=content_md,
-        openui_dsl=openui_dsl,
-        source_tag=source_tag,
-        priority=priority,
-        topic=topic.strip() if isinstance(topic, str) and topic.strip() else None,
-        notify_level=level,
-    )
+    try:
+        item, event = await services.publish_feed(
+            title=title.strip(),
+            summary=summary,
+            content_md=content_md,
+            openui_dsl=openui_dsl,
+            media=media,
+            attachment_ids=attachment_ids,
+            source_tag=source_tag,
+            priority=priority,
+            topic=topic.strip() if isinstance(topic, str) and topic.strip() else None,
+            notify_level=level,
+        )
+    except FeedAttachmentNotFound as exc:
+        raise ValueError(f"Unknown attachment: {exc}") from exc
     return {**item, "event_id": event.event_id}
 
 

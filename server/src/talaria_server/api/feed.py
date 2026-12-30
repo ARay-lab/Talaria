@@ -4,7 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request
 from fastapi.responses import JSONResponse
 
 from talaria_server.schemas import FeedCreate, FeedFeedback, FeedPatch
-from talaria_server.services import NotFound, StaleFeedbackConflict
+from talaria_server.services import FeedAttachmentNotFound, NotFound, StaleFeedbackConflict
 
 from .deps import require_auth
 
@@ -29,17 +29,23 @@ async def list_feed(
 @router.post("/api/v1/feed", status_code=201, dependencies=[Depends(require_auth)])
 async def create_feed(payload: FeedCreate, request: Request):
     services = request.app.state.services
-    item, _ = await services.publish_feed(
-        title=payload.title,
-        summary=payload.summary,
-        content_md=payload.content_md,
-        openui_dsl=payload.openui_dsl,
-        media=payload.media,
-        source_tag=payload.source_tag,
-        priority=payload.priority,
-        topic=payload.topic,
-        notify_level=payload.notify_level,
-    )
+    try:
+        item, _ = await services.publish_feed(
+            title=payload.title,
+            summary=payload.summary,
+            content_md=payload.content_md,
+            openui_dsl=payload.openui_dsl,
+            media=payload.media,
+            attachment_ids=payload.attachment_ids,
+            source_tag=payload.source_tag,
+            priority=payload.priority,
+            topic=payload.topic,
+            notify_level=payload.notify_level,
+        )
+    except FeedAttachmentNotFound as exc:
+        raise HTTPException(status_code=422, detail=f"Unknown attachment: {exc}") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     return item
 
 

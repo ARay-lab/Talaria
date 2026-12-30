@@ -48,10 +48,18 @@ Arguments:
 - `summary` (string, default `""`): concise 2–4 line summary shown on the Feed list card.
 - `content_md` (string, default `""`): full Markdown article shown on the Feed detail page.
 - `openui_dsl` (string, optional): lightweight structured card.
+- `attachment_ids` (array of strings, optional): uploaded Talaria attachment IDs to include as Feed images; the server verifies each attachment exists and merges normalized `id/url/filename/mime_type/size/kind` items into `media`.
+- `media` (array of objects, optional): extra image items such as `{"kind": "image", "url": "https://…", "alt": "…"}` or site-relative `/api/v1/attachments/…` entries. URLs must use `http://`, `https://`, or `/api/v1/attachments/…`; `javascript:`, `file:`, `data:` and other schemes are rejected.
 - `source_tag` (string, default `agent`): e.g. `cron`, `briefing`, `digest`, `memory`.
 - `priority` (string, default `normal`): `low`, `normal`, `important`.
-- `topic` (string, optional): stable topic/category label for the item, e.g. `health`, `ai`, `finance`. Use consistent topic names so per-topic feedback stats stay meaningful.
+- `topic` (string, optional): stable topic/category label for the item, e.g. `health`, `ai`, `finance`. Use consistent topic names so per-topic feedback stats stay meaningful; the client uses topic to pick a soft theme badge and per-topic feedback filtering.
 - `notify_level` (string, default `silent`): defaults to `silent` (no push notification, unread badge only). Leave as `silent` for normal Feed items.
+
+Feed writing guidelines:
+- Keep short updates as short posts: the list card reads the summary/body inline and only shows a "全文 ›" link when the body is truncated or `content_md` is clearly longer than `summary`.
+- Put key sentences and references in the body with inline Markdown links such as `[关键词](https://example.com/article)` so the client renders them as accent-colored tappable links. Only use `http://`/`https://` URLs.
+- Always fill a stable `topic` (e.g. `health`, `ai`, `tech`, `life`, `finance`, `homelab`, `reading`, `news`, `sport`) so theme badges and feedback calibrations stay consistent.
+- Attach images when they add value: pass uploaded `attachment_ids` for hosted images, or safe https image URLs via `media`; keep media lightweight and never use them for urgent alerts.
 
 ### `talaria_list_feed_feedback`
 

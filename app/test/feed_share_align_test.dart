@@ -177,7 +177,7 @@ void main() {
     expect(find.text('早间慢读简报'), findsOneWidget);
     expect(find.text('这是一段精炼摘要'), findsOneWidget);
     expect(find.textContaining('仅在详情页完整展开'), findsNothing);
-    expect(find.text('阅读全文'), findsOneWidget);
+    expect(find.text('全文 ›'), findsOneWidget);
     expect(find.text('已收藏'), findsNothing);
     // Filter pills are removed; cards still expose like/dislike icon actions.
     expect(find.text('全部'), findsNothing);
@@ -190,8 +190,10 @@ void main() {
     expect(api.feedbackCalls.last, (1, 'like'));
     expect(container.read(feedControllerProvider).items.first.isLiked, isTrue);
 
-    // Dislike second item -> removed from list immediately.
-    await tester.tap(find.byTooltip('不感兴趣（删除）').last);
+    // Dislike second item via overflow menu -> removed from list immediately.
+    await tester.tap(find.byTooltip('更多').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('不感兴趣（减少同类推荐）'));
     await tester.pumpAndSettle();
     expect(api.feedbackCalls.last, (2, 'dislike'));
     expect(find.text('不太感兴趣的推送'), findsNothing);
@@ -204,7 +206,7 @@ void main() {
     expect(find.textContaining('仅在详情页完整展开'), findsOneWidget);
 
     // Quote to chat from detail page.
-    await tester.tap(find.text('和助手聊聊'));
+    await tester.tap(find.text('讨论'));
     await tester.pumpAndSettle();
     expect(openedChat, isTrue);
     expect(container.read(pendingQuoteProvider)?.feedItemId, 1);
