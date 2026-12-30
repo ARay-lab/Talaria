@@ -106,6 +106,8 @@ Arguments:
 - `count` (integer, default `1`): number of items to generate, 1–5.
 - `focus_hint` (string, optional): the user's requested direction/topic for this refresh.
 - `request_key` (string, optional): idempotency key for retries of the same request.
+  If the current chat turn supplies a key during background generation, pass
+  that exact key. Never reuse a key from an earlier turn.
 
 Explicit chat triggers intentionally skip the normal cooldown and unread
 backlog limits, but they still respect the daily hard cap, request idempotency

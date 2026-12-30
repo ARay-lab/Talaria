@@ -20,11 +20,13 @@ class FeedPage extends ConsumerStatefulWidget {
   const FeedPage({
     super.key,
     required this.onOpenChat,
+    this.active = true,
     this.topContentPadding = 0.0,
     this.onOpenSettings,
   });
 
   final VoidCallback onOpenChat;
+  final bool active;
   final double topContentPadding;
   final VoidCallback? onOpenSettings;
 
@@ -34,6 +36,7 @@ class FeedPage extends ConsumerStatefulWidget {
 
 class _FeedPageState extends ConsumerState<FeedPage> {
   final Set<int> _pendingBatchReadIds = {};
+  int? _pendingGeneration;
   Timer? _batchReadDebounce;
 
   @override
@@ -57,13 +60,20 @@ class _FeedPageState extends ConsumerState<FeedPage> {
     final state = ref.read(feedControllerProvider);
     final item = state.items.where((entry) => entry.id == itemId).firstOrNull;
     if (item == null || item.isRead) return;
+    if (_pendingGeneration != state.generation) {
+      _pendingBatchReadIds.clear();
+      _pendingGeneration = state.generation;
+    }
     _pendingBatchReadIds.add(itemId);
     _batchReadDebounce?.cancel();
     _batchReadDebounce = Timer(const Duration(milliseconds: 250), () {
       final ids = _pendingBatchReadIds.toList(growable: false);
       _pendingBatchReadIds.clear();
       if (ids.isEmpty || !mounted) return;
-      unawaited(ref.read(feedControllerProvider.notifier).markReadBatch(ids));
+      unawaited(ref.read(feedControllerProvider.notifier).markReadBatch(
+            ids,
+            expectedGeneration: _pendingGeneration,
+          ));
     });
   }
 
@@ -105,6 +115,7 @@ class _FeedPageState extends ConsumerState<FeedPage> {
     final p = context.talaria;
     final textTheme = Theme.of(context).textTheme;
     final items = state.items;
+    final trackDwell = widget.active && ModalRoute.isCurrentOf(context) == true;
     final bottomInset = MediaQuery.viewPaddingOf(context).bottom;
     final topPad = widget.topContentPadding;
 
@@ -170,7 +181,7 @@ class _FeedPageState extends ConsumerState<FeedPage> {
                       return FeedDwellTracker(
                         key: ValueKey('feed-dwell-$gen-${item.id}'),
                         itemId: item.id,
-                        isUnread: !item.isRead,
+                        tracking: trackDwell && !item.isRead,
                         onDwell: _queueBatchRead,
                         child: FeedCard(
                           key: ValueKey('feed-$gen-${item.id}'),

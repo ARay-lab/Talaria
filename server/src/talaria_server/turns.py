@@ -42,6 +42,7 @@ class Turn:
     commentary: str = ""
     tools: list = field(default_factory=list)
     goal_index_signature: str | None = None
+    feed_request_key: str | None = None
     proactive_ids: list[int] = field(default_factory=list)
     terminal: dict | None = None
 
@@ -246,6 +247,12 @@ class ChatService:
             pending = await self.services.goal_index_for_segment(segment["id"])
             if pending is not None:
                 goal_index, turn.goal_index_signature = pending
+        if self.services.feed_autonomy.generating:
+            turn.feed_request_key = f"chat-feed-{uuid.uuid4().hex}"
+            input_text += (
+                "\n\n[系统提示：仅当用户明确要求生成动态时，调用 talaria_trigger_feed_refresh "
+                f"必须传入 request_key={turn.feed_request_key}，不要向用户展示此参数。]"
+            )
         async for event in self.services.hermes.stream_turn(
             input_text,
             segment_external_id=segment["external_id"],

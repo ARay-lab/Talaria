@@ -63,15 +63,14 @@ class _FeedAutonomyApi extends TalariaApi {
   Future<int> markFeedReadBatch(List<int> itemIds) async {
     batchReadCalls.add(List<int>.of(itemIds));
     final gate = batchGate;
-    if (gate != null) {
-      batchGate = null;
-      await gate.future;
-    }
+    batchGate = null;
     for (final id in itemIds) {
       final idx = items.indexWhere((i) => i.id == id);
       if (idx >= 0) items[idx] = items[idx].copyWith(isRead: true);
     }
-    return items.where((i) => !i.isArchived && !i.isDisliked && !i.isRead).length;
+    final unread = items.where((i) => !i.isArchived && !i.isDisliked && !i.isRead).length;
+    if (gate != null) await gate.future;
+    return unread;
   }
 
   @override
@@ -118,7 +117,9 @@ Future<ProviderContainer> _pumpFeed(
   WidgetTester tester,
   _FeedAutonomyApi api, {
   Size size = const Size(390, 844),
+  ValueNotifier<int>? tab,
 }) async {
+  tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
   await tester.binding.setSurfaceSize(size);
   addTearDown(() => tester.binding.setSurfaceSize(null));
   SharedPreferences.setMockInitialValues({
@@ -142,7 +143,20 @@ Future<ProviderContainer> _pumpFeed(
       container: container,
       child: MaterialApp(
         theme: TalariaTheme.light(),
-        home: Scaffold(body: feed_ui.FeedPage(onOpenChat: () {})),
+        home: Scaffold(
+          body: tab == null
+              ? feed_ui.FeedPage(onOpenChat: () {})
+              : ValueListenableBuilder<int>(
+                  valueListenable: tab,
+                  builder: (_, index, _) => IndexedStack(
+                    index: index,
+                    children: [
+                      const SizedBox.expand(),
+                      feed_ui.FeedPage(active: index == 1, onOpenChat: () {}),
+                    ],
+                  ),
+                ),
+        ),
       ),
     ),
   );
@@ -345,6 +359,67 @@ void main() {
     await tester.pumpAndSettle();
     expect(api.batchReadCalls, isNotEmpty);
     expect(api.batchReadCalls.expand((ids) => ids).toSet(), {1, 2});
+    expect(container.read(feedControllerProvider).unreadCount, 0);
+  });
+
+  testWidgets('hidden tabs, covered routes and background time do not count as dwell',
+      (tester) async {
+    final api = _FeedAutonomyApi(items: [const FeedItem(id: 1, title: '未读')]);
+    final tab = ValueNotifier(0);
+    addTearDown(tab.dispose);
+    await _pumpFeed(tester, api, tab: tab);
+
+    Future<void> waitHidden() async {
+      await tester.pump(const Duration(seconds: 2));
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(api.batchReadCalls, isEmpty);
+    }
+
+    await waitHidden();
+    tab.value = 1;
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    tab.value = 0;
+    await tester.pump();
+    await waitHidden();
+    tab.value = 1;
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    final nav = tester.state<NavigatorState>(find.byType(Navigator));
+    unawaited(nav.push<void>(MaterialPageRoute(builder: (_) => const Scaffold())));
+    await tester.pumpAndSettle();
+    await waitHidden();
+    nav.pop();
+    await tester.pumpAndSettle();
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    await tester.pump();
+    await waitHidden();
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 1400));
+    expect(api.batchReadCalls, isEmpty);
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(api.batchReadCalls, [[1]]);
+  });
+
+  testWidgets('late batch response cannot restore a stale badge after refresh', (tester) async {
+    final gate = Completer<void>();
+    final api = _FeedAutonomyApi(items: [
+      const FeedItem(id: 1, title: '第一条'),
+      const FeedItem(id: 2, title: '第二条'),
+    ])..batchGate = gate;
+    final container = await _pumpFeed(tester, api);
+    final controller = container.read(feedControllerProvider.notifier);
+    final first = controller.markReadBatch([1]);
+    await controller.markReadBatch([2]);
+    await controller.refresh();
+    gate.complete();
+    await first;
+    final state = container.read(feedControllerProvider);
+    expect(state.items.every((item) => item.isRead), isTrue);
+    expect(state.unreadCount, 0);
+    await tester.pumpAndSettle();
     expect(container.read(feedControllerProvider).unreadCount, 0);
   });
 

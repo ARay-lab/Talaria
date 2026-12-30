@@ -245,7 +245,6 @@ class FeedAutonomyService:
         self._run_lock = asyncio.Lock()
         self._tasks: set[asyncio.Task[Any]] = set()
         self._scheduler_task: asyncio.Task[Any] | None = None
-        self._in_background = False
         self._active_run_id: str | None = None
 
     @property
@@ -737,7 +736,6 @@ class FeedAutonomyService:
         conversation = f"talaria-feed-{local.date().isoformat()}-{uuid.uuid4().hex}"
         session_key = f"{self.settings.hermes_session_key}:feed"
         timeout = max(0.001, float(self.settings.feed_autonomy_timeout_seconds))
-        self._in_background = True
         context_token = _IN_BACKGROUND_CONTEXT.set(True)
         try:
             async with asyncio.timeout(timeout):
@@ -757,7 +755,6 @@ class FeedAutonomyService:
         except Exception as exc:  # noqa: BLE001
             return await self._finish_failed(run_id, exc)
         finally:
-            self._in_background = False
             _IN_BACKGROUND_CONTEXT.reset(context_token)
         candidates = parse_feed_candidates(response_text)
         try:
@@ -1031,6 +1028,25 @@ class FeedAutonomyService:
         return updated or run
 
     # ------------------------------------------------------ chat triggers
+    @property
+    def generating(self) -> bool:
+        return self._active_run_id is not None
+
+    async def check_mcp_trigger(self, request_key: str | None) -> None:
+        # HTTP callbacks do not inherit the generation task's ContextVar.
+        # Only an overlapping foreground turn receives a fresh request key.
+        if not self.generating:
+            return
+        key = (request_key or "").strip()
+        if key and any(
+            getattr(turn, "feed_request_key", None) == key
+            for turn in self.services.chat._active.values()
+        ):
+            return
+        if key and await self.repo.get_autonomous_run_by_request_key(key):
+            return  # Safe retry: trigger_refresh returns the existing run.
+        raise ValueError("后台动态生成期间仅允许使用当前聊天回合的 request_key")
+
     def _validate_trigger_count(self, count: Any) -> int:
         if isinstance(count, bool) or not isinstance(count, int):
             raise ValueError("count 必须为 1-5 的整数")
@@ -1083,8 +1099,6 @@ class FeedAutonomyService:
                     "outcome": existing.get("outcome") or "",
                     "published_count": existing.get("published_count", 0),
                 }
-        if self._in_background:
-            raise ValueError("后台动态生成回合中禁止递归触发")
 
         now = self._now()
         local = await self._local_now(now)

@@ -841,13 +841,13 @@ class FeedDwellTracker extends StatefulWidget {
   const FeedDwellTracker({
     super.key,
     required this.itemId,
-    required this.isUnread,
+    required this.tracking,
     required this.onDwell,
     required this.child,
   });
 
   final int itemId;
-  final bool isUnread;
+  final bool tracking;
   final ValueChanged<int> onDwell;
   final Widget child;
 
@@ -855,7 +855,28 @@ class FeedDwellTracker extends StatefulWidget {
   State<FeedDwellTracker> createState() => _FeedDwellTrackerState();
 }
 
-class _FeedDwellTrackerState extends State<FeedDwellTracker> {
+class _FeedDwellTrackerState extends State<FeedDwellTracker>
+    with WidgetsBindingObserver {
+  bool get _canTrack =>
+      widget.tracking && WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // Paused apps may not render another frame before the timer expires.
+    _timer?.cancel();
+    _timer = null;
+    if (state == AppLifecycleState.resumed) {
+      _scheduleCheck();
+      WidgetsBinding.instance.ensureVisualUpdate();
+    }
+  }
+
   final GlobalKey _boxKey = GlobalKey();
   ScrollPosition? _position;
   Timer? _timer;
@@ -882,17 +903,17 @@ class _FeedDwellTrackerState extends State<FeedDwellTracker> {
       _timer = null;
       _fired = false;
     }
-    if (!widget.isUnread) {
+    if (!widget.tracking) {
+      _fired = false;
       _timer?.cancel();
       _timer = null;
-    } else if (!oldWidget.isUnread) {
-      _fired = false;
+    } else {
       _scheduleCheck();
     }
   }
 
   void _scheduleCheck() {
-    if (!mounted || !widget.isUnread || _checkScheduled) return;
+    if (!mounted || !_canTrack || _fired || _checkScheduled) return;
     _checkScheduled = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _checkScheduled = false;
@@ -901,7 +922,7 @@ class _FeedDwellTrackerState extends State<FeedDwellTracker> {
   }
 
   void _checkVisibility() {
-    if (!mounted || !widget.isUnread) {
+    if (!mounted || !_canTrack) {
       _timer?.cancel();
       _timer = null;
       return;
@@ -926,7 +947,7 @@ class _FeedDwellTrackerState extends State<FeedDwellTracker> {
     if (ratio >= feedDwellMinVisibleFraction) {
       _timer ??= Timer(feedDwellDuration, () {
         _timer = null;
-        if (!mounted || !widget.isUnread || _fired) return;
+        if (!mounted || !_canTrack || _fired) return;
         _fired = true;
         widget.onDwell(widget.itemId);
       });
@@ -938,6 +959,7 @@ class _FeedDwellTrackerState extends State<FeedDwellTracker> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _position?.removeListener(_scheduleCheck);
     _timer?.cancel();
     super.dispose();

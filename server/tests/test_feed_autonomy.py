@@ -2,12 +2,14 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 import aiosqlite
 import httpx
 import pytest
+from mcp.server.mcpserver.exceptions import ToolError
 
 from talaria_server.config import Settings
 from talaria_server.feed_autonomy import (
@@ -15,7 +17,7 @@ from talaria_server.feed_autonomy import (
     normalize_source_url,
     parse_feed_candidates,
 )
-from talaria_server.hermes import HermesClient, HermesError
+from talaria_server.hermes import HermesClient, HermesError, HermesEvent
 from talaria_server.hermes.client import HermesStreamInterrupted
 from talaria_server.mcp.tools import (
     get_feed_preferences_tool,
@@ -589,6 +591,46 @@ async def test_trigger_refresh_count_range_idempotency_nonblocking_and_recursive
     triggers = [item for item in feed if item["origin"] == "chat_trigger"]
     assert len(triggers) == 2
     assert all(item["source_urls"] for item in triggers)
+
+
+@pytest.mark.asyncio
+async def test_foreground_mcp_refresh_queues_during_auto_generation(app, monkeypatch):
+    services = app.state.services
+    fake = _setup_engine(app, '{"items": []}')
+    entered, release = asyncio.Event(), asyncio.Event()
+    name = "talaria_trigger_feed_refresh"
+
+    async def hold(*args):
+        entered.set()
+        await release.wait()
+
+    async def chat(text, **kwargs):
+        key = re.search(r"request_key=(chat-feed-[0-9a-f]+)", text).group(1)
+        for args in ({}, {"request_key": "unrelated"}):
+            with pytest.raises(ToolError):
+                await app.state.mcp.call_tool(name, args)
+        result = await app.state.mcp.call_tool(name, {"request_key": key})
+        assert not result.is_error
+        yield HermesEvent(kind="completed", text="已安排")
+
+    monkeypatch.setattr(services.hermes, "stream_turn", chat)
+    fake.on_call = hold
+    auto = asyncio.create_task(services.feed_autonomy.run_auto())
+    try:
+        await asyncio.wait_for(entered.wait(), 2)
+        submitted = await services.chat.submit("来点动态")
+        turn = services.chat._active[submitted["turn_id"]]
+        await asyncio.wait_for(turn.task, 2)
+        assert turn.state == "completed"
+        assert len(fake.calls) == 1
+        queued = await services.repo.get_autonomous_run_by_request_key(turn.feed_request_key)
+        assert queued["job_type"] == "chat_trigger"
+    finally:
+        release.set()
+        await auto
+        await services.feed_autonomy.wait_for_idle()
+    assert len(fake.calls) == 2
+    assert fake.max_active == 1
 
 
 @pytest.mark.asyncio

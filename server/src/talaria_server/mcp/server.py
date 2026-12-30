@@ -197,6 +197,7 @@ def create_mcp_server(services_ref: dict[str, Services]) -> MCPServer:
         focus_hint: str = "",
         request_key: str | None = None,
     ) -> dict:
+        await services_ref["services"].feed_autonomy.check_mcp_trigger(request_key)
         return await trigger_feed_refresh_tool(
             services_ref["services"],
             count=count,

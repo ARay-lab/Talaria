@@ -1388,6 +1388,9 @@ class FeedController extends Notifier<FeedState> {
         .map((item) => item.id)
         .toList(growable: false);
     if (unreadIds.isEmpty) return;
+    for (final id in unreadIds) {
+      _beginItemMutation(id);
+    }
     final readSet = unreadIds.toSet();
     final nextItems = state.items
         .map((item) => readSet.contains(item.id)
@@ -1402,17 +1405,18 @@ class FeedController extends Notifier<FeedState> {
       serverKey,
     );
     try {
+      // The response count is a snapshot that can arrive after newer writes.
+      // Keep the badge and cache derived from the same visible items.
       final unread = await api.markFeedReadBatch(unreadIds);
-      if (!_current(gen)) return;
-      state = state.copyWith(unreadCount: unread);
-      final currentItems = state.items;
-      _scheduleCache(
-        FeedPage(items: currentItems, unreadCount: unread),
-        gen,
-        serverKey,
-      );
+      if (_current(gen) && unread != state.unreadCount) {
+        _refreshNeededAfterMutations = true;
+      }
     } catch (_) {
-      // Passive batch read is best-effort; a later refresh reconciles server state.
+      // Passive reads are best-effort. Reconcile on the next regular refresh.
+    } finally {
+      for (final id in unreadIds) {
+        _endItemMutation(id, gen);
+      }
     }
   }
 
