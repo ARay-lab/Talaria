@@ -39,7 +39,17 @@ class ImagePreviewItem {
     this.filename = '',
     this.mimeType = 'application/octet-stream',
     this.fallbackName = 'image',
-  });
+  }) : attachmentId = null;
+
+  const ImagePreviewItem.managed({
+    required String attachmentId,
+    required this.semanticLabel,
+    required this.filename,
+    required this.mimeType,
+  })  : attachmentId = attachmentId,
+        image = null,
+        bytes = null,
+        fallbackName = 'image_$attachmentId';
 
   factory ImagePreviewItem.attachment({
     required AttachmentInfo attachment,
@@ -55,19 +65,16 @@ class ImagePreviewItem {
     );
   }
 
-  final ImageProvider image;
+  final String? attachmentId;
+  final ImageProvider? image;
   final String semanticLabel;
   final Uint8List? bytes;
   final String filename;
   final String mimeType;
   final String fallbackName;
-
-  bool get canSave => bytes != null;
 }
 
-Future<Uri?> _savePreviewItem(ImagePreviewItem item) {
-  final bytes = item.bytes;
-  if (bytes == null) return Future.value(null);
+Future<Uri?> _savePreviewItem(ImagePreviewItem item, Uint8List bytes) {
   final name = item.filename.trim().replaceAll(RegExp(r'[\\/:*?"<>|]'), '_');
   return FilePicker.saveFile(
     fileName: name.isEmpty || name == '.' || name == '..' ? item.fallbackName : name,
@@ -101,20 +108,21 @@ Future<void> showImagePreview(
   );
 }
 
-class _ImagePreviewOverlay extends StatefulWidget {
+class _ImagePreviewOverlay extends ConsumerStatefulWidget {
   const _ImagePreviewOverlay({required this.items, required this.initialIndex});
 
   final List<ImagePreviewItem> items;
   final int initialIndex;
 
   @override
-  State<_ImagePreviewOverlay> createState() => _ImagePreviewOverlayState();
+  ConsumerState<_ImagePreviewOverlay> createState() => _ImagePreviewOverlayState();
 }
 
-class _ImagePreviewOverlayState extends State<_ImagePreviewOverlay> {
+class _ImagePreviewOverlayState extends ConsumerState<_ImagePreviewOverlay> {
   late int _index = widget.initialIndex;
   bool _showControls = true;
   bool _saving = false;
+  double _dragStart = 0;
 
   ImagePreviewItem get _current => widget.items[_index];
 
@@ -124,14 +132,13 @@ class _ImagePreviewOverlayState extends State<_ImagePreviewOverlay> {
     setState(() => _index = next);
   }
 
-  Future<void> _saveImage(BuildContext scaffoldContext) async {
+  Future<void> _saveImage(BuildContext scaffoldContext, Uint8List bytes) async {
     if (_saving) return;
     final item = _current;
-    if (!item.canSave) return;
     setState(() => _saving = true);
     final messenger = ScaffoldMessenger.maybeOf(scaffoldContext);
     try {
-      final saved = await _savePreviewItem(item);
+      final saved = await _savePreviewItem(item, bytes);
       if (saved != null && messenger != null && messenger.mounted) {
         messenger.showSnackBar(const SnackBar(content: Text('图片已保存')));
       }
@@ -146,6 +153,10 @@ class _ImagePreviewOverlayState extends State<_ImagePreviewOverlay> {
   Widget build(BuildContext context) {
     final safePadding = MediaQuery.viewPaddingOf(context);
     final item = _current;
+    final id = item.attachmentId;
+    final source = id == null ? null : ref.watch(attachmentBytesProvider(id));
+    final bytes = item.bytes ?? source?.asData?.value;
+    final image = item.image ?? (bytes == null ? null : MemoryImage(bytes));
     return Scaffold(
       resizeToAvoidBottomInset: false,
       backgroundColor: Colors.transparent,
@@ -153,17 +164,35 @@ class _ImagePreviewOverlayState extends State<_ImagePreviewOverlay> {
         builder: (scaffoldCtx) => Stack(
           fit: StackFit.expand,
           children: [
-            LayoutBuilder(
-              builder: (_, constraints) => _ImagePreviewCanvas(
-                viewport: constraints.biggest,
-                padding: safePadding,
-                provider: item.image,
-                semanticLabel: item.semanticLabel,
+            if (image == null)
+              GestureDetector(
                 onTap: () => setState(() => _showControls = !_showControls),
-                onHorizontalSwipe:
-                    widget.items.length > 1 ? _switchBy : null,
+                onHorizontalDragEnd: (details) {
+                  final dx = details.localPosition.dx - _dragStart;
+                  if (dx.abs() >= 72) _switchBy(dx < 0 ? 1 : -1);
+                },
+                onHorizontalDragStart: (details) => _dragStart = details.localPosition.dx,
+                child: ColoredBox(
+                  color: Colors.black,
+                  child: Center(
+                    child: source?.hasError == true
+                        ? const Icon(Icons.broken_image_outlined, color: Colors.white70, size: 42)
+                        : const CircularProgressIndicator(color: Colors.white),
+                  ),
+                ),
+              )
+            else
+              LayoutBuilder(
+                builder: (_, constraints) => _ImagePreviewCanvas(
+                  viewport: constraints.biggest,
+                  padding: safePadding,
+                  provider: image,
+                  semanticLabel: item.semanticLabel,
+                  onTap: () => setState(() => _showControls = !_showControls),
+                  onHorizontalSwipe:
+                      widget.items.length > 1 ? _switchBy : null,
+                ),
               ),
-            ),
             if (widget.items.length > 1)
               Positioned(
                 top: safePadding.top + 18,
@@ -214,7 +243,7 @@ class _ImagePreviewOverlayState extends State<_ImagePreviewOverlay> {
               ),
             ),
             // Bottom-right save/download button (above SafeArea)
-            if (item.canSave)
+            if (bytes != null)
               Positioned(
                 right: safePadding.right + 16,
                 bottom: safePadding.bottom + 18,
@@ -236,7 +265,7 @@ class _ImagePreviewOverlayState extends State<_ImagePreviewOverlay> {
                               ),
                             )
                           : const Icon(Icons.download_rounded, color: Colors.white, size: 22),
-                      onPressed: _saving ? null : () => unawaited(_saveImage(scaffoldCtx)),
+                      onPressed: _saving ? null : () => unawaited(_saveImage(scaffoldCtx, bytes)),
                     ),
                   ),
                 ),

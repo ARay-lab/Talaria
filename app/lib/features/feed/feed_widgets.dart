@@ -250,12 +250,41 @@ List<_FeedInlineToken> _parseFeedInlineTokens(
   }
 
   for (final match in _feedInlinePattern.allMatches(source)) {
+    if (match.start < cursor) continue;
     if (match.start > cursor) {
       addPlain(source.substring(cursor, match.start));
     }
     final linkLabel = match.group(1);
     if (linkLabel != null) {
-      final href = _cleanFeedHref(match.group(2)!);
+      // The first ')' may close a parenthesis inside the destination.
+      final start = match.start + linkLabel.length + 3;
+      var depth = 1;
+      String? titleQuote;
+      var end = start;
+      for (; end < source.length; end++) {
+        final char = source[end];
+        if (char == r'\') {
+          end++;
+        } else if (titleQuote != null) {
+          if (char == titleQuote) titleQuote = null;
+        } else if (depth == 1 &&
+            (char == '"' || char == "'") &&
+            end > start &&
+            source[end - 1].trim().isEmpty) {
+          // Parentheses in a quoted Markdown title are literal text.
+          titleQuote = char;
+        } else if (char == '(') {
+          depth++;
+        } else if (char == ')' && --depth == 0) {
+          break;
+        }
+      }
+      if (depth != 0) {
+        addPlain(match.group(0)!);
+        cursor = match.end;
+        continue;
+      }
+      final href = _cleanFeedHref(source.substring(start, end));
       tokens.add(
         _FeedInlineToken(
           linkLabel,
@@ -265,6 +294,8 @@ List<_FeedInlineToken> _parseFeedInlineTokens(
           strike: strike,
         ),
       );
+      cursor = end + 1;
+      continue;
     } else if (match.group(3) != null || match.group(4) != null) {
       final inner = match.group(3) ?? match.group(4)!;
       tokens.addAll(
@@ -570,10 +601,12 @@ class FeedMediaItem {
 final _attachmentIdPattern = RegExp(r'^[a-zA-Z0-9_-]+$');
 
 String? _extractAttachmentId(Map<String, dynamic> raw) {
-  final direct = raw['id']?.toString().trim() ?? '';
-  if (direct.isNotEmpty && _attachmentIdPattern.hasMatch(direct)) return direct;
   final url = raw['url']?.toString().trim() ?? '';
-  if (url.isEmpty) return null;
+  if (url.isEmpty) {
+    // Older cached attachments may only have an ID.
+    final direct = raw['id']?.toString().trim() ?? '';
+    return _attachmentIdPattern.hasMatch(direct) ? direct : null;
+  }
   final uri = Uri.tryParse(url);
   if (uri == null) return null;
   if (uri.scheme.isNotEmpty || uri.host.isNotEmpty) return null;
@@ -582,16 +615,30 @@ String? _extractAttachmentId(Map<String, dynamic> raw) {
   return _attachmentIdPattern.hasMatch(rest) ? rest : null;
 }
 
+bool _isFeedImage(Map<String, dynamic> raw) {
+  final mime = '${raw['mime_type'] ?? ''}'.trim().toLowerCase();
+  if (mime.isNotEmpty) return mime.startsWith('image/');
+  final kind = '${raw['kind'] ?? ''}'.trim().toLowerCase();
+  // Untyped media have historically been shown in the gallery.
+  return kind.isEmpty || const {'image', 'photo', 'picture'}.contains(kind);
+}
+
+List<AttachmentInfo> extractFeedFileAttachments(List<Map<String, dynamic>> media) {
+  final files = <AttachmentInfo>[];
+  for (final raw in media) {
+    if (_isFeedImage(raw)) continue;
+    final id = _extractAttachmentId(raw);
+    if (id == null) continue;
+    files.add(AttachmentInfo.fromJson({...raw, 'id': id, 'kind': 'file'}));
+  }
+  return files;
+}
+
 List<FeedMediaItem> extractFeedMediaItems(List<Map<String, dynamic>> media) {
   final result = <FeedMediaItem>[];
   for (final raw in media) {
-    final kind = '${raw['kind'] ?? ''}'.trim().toLowerCase();
+    if (!_isFeedImage(raw)) continue;
     final mime = '${raw['mime_type'] ?? ''}'.trim().toLowerCase();
-    if (kind.isNotEmpty && kind != 'image' && kind != 'photo' && kind != 'picture') {
-      continue;
-    }
-    if (mime.isNotEmpty && !mime.startsWith('image/')) continue;
-
     final alt = '${raw['alt'] ?? ''}'.trim();
     final filename = '${raw['filename'] ?? ''}'.trim();
     final label = alt.isNotEmpty ? alt : (filename.isNotEmpty ? filename : '图片');
@@ -727,53 +774,25 @@ class _FeedMediaTile extends ConsumerWidget {
     );
   }
 
-  Future<void> _openPreview(BuildContext context, WidgetRef ref) async {
-    final pending = [
-      for (final current in allItems)
-        (
-          item: current,
-          bytes: current.attachmentId == null
-              ? null
-              : ref.read(attachmentBytesProvider(current.attachmentId!).future),
-        ),
-    ];
-    final previewItems = <ImagePreviewItem>[];
-    var initialIndex = index;
-    for (var i = 0; i < pending.length; i++) {
-      final current = pending[i].item;
-      if (pending[i].bytes != null) {
-        try {
-          final bytes = await pending[i].bytes!;
-          if (!context.mounted) return;
-          previewItems.add(
-            ImagePreviewItem(
-              image: MemoryImage(bytes),
+  Future<void> _openPreview(BuildContext context) {
+    return showImagePreview(
+      context,
+      [
+        for (final current in allItems)
+          if (current.attachmentId != null)
+            ImagePreviewItem.managed(
+              attachmentId: current.attachmentId!,
               semanticLabel: current.label,
-              bytes: bytes,
               filename: current.filename,
               mimeType: current.mimeType,
-              fallbackName: 'image_${current.attachmentId}',
+            )
+          else
+            ImagePreviewItem(
+              image: NetworkImage(current.externalUrl!),
+              semanticLabel: current.label,
             ),
-          );
-        } catch (_) {
-          if (i < index) initialIndex--;
-        }
-      } else if (current.externalUrl != null) {
-        previewItems.add(
-          ImagePreviewItem(
-            image: NetworkImage(current.externalUrl!),
-            semanticLabel: current.label,
-            filename: current.filename,
-            mimeType: current.mimeType.isEmpty ? 'image/*' : current.mimeType,
-          ),
-        );
-      }
-    }
-    if (!context.mounted || previewItems.isEmpty) return;
-    await showImagePreview(
-      context,
-      previewItems,
-      initialIndex: initialIndex.clamp(0, previewItems.length - 1),
+      ],
+      initialIndex: index,
     );
   }
 
@@ -792,7 +811,7 @@ class _FeedMediaTile extends ConsumerWidget {
                 semanticLabel: item.label,
                 errorBuilder: (_, _, _) => _placeholder(context, loading: false),
               ),
-              onTap: () => unawaited(_openPreview(context, ref)),
+              onTap: () => unawaited(_openPreview(context)),
             ),
           );
     }
@@ -807,7 +826,7 @@ class _FeedMediaTile extends ConsumerWidget {
             progress == null ? child : _placeholder(context, loading: true),
         errorBuilder: (_, _, _) => _placeholder(context, loading: false),
       ),
-      onTap: () => unawaited(_openPreview(context, ref)),
+      onTap: () => unawaited(_openPreview(context)),
     );
   }
 }

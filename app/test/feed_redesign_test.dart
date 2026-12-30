@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:ui' as ui;
 
 import 'package:drift/native.dart';
@@ -39,6 +40,7 @@ class _RedesignFeedApi extends TalariaApi {
 
   final List<FeedItem> items;
   final Map<String, Uint8List> mediaBytes;
+  final pendingDownloads = <String, Completer<Uint8List>>{};
   final List<(int, String?)> feedbackCalls = [];
 
   @override
@@ -82,6 +84,8 @@ class _RedesignFeedApi extends TalariaApi {
 
   @override
   Future<List<int>> downloadAttachment(String id) async {
+    final pending = pendingDownloads[id];
+    if (pending != null) return pending.future;
     final bytes = mediaBytes[id];
     if (bytes == null) {
       throw TalariaApiException('附件不存在', statusCode: 404);
@@ -109,6 +113,7 @@ Future<ProviderContainer> _pumpFeed(
   WidgetTester tester,
   _RedesignFeedApi api, {
   Size size = const Size(390, 844),
+  bool settle = true,
 }) async {
   await tester.binding.setSurfaceSize(size);
   addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -139,7 +144,11 @@ Future<ProviderContainer> _pumpFeed(
       ),
     ),
   );
-  await tester.pumpAndSettle();
+  if (settle) {
+    await tester.pumpAndSettle();
+  } else {
+    await tester.pump();
+  }
   return container;
 }
 
@@ -231,6 +240,30 @@ void main() {
     expect(isSafeFeedLinkUrl('javascript:alert(1)'), isFalse);
     expect(isSafeFeedLinkUrl('file:///etc/passwd'), isFalse);
     expect(isSafeFeedLinkUrl('/relative'), isFalse);
+  });
+
+  test('explicit URLs take precedence over unrelated media IDs', () {
+    final items = extractFeedMediaItems([
+      {'id': 'cover', 'url': 'https://example.com/photo.jpg'},
+      {'id': 'other', 'url': '/api/v1/attachments/real'},
+      {'id': 'legacy'},
+      {'id': 'ignored', 'url': 'file:///invalid'},
+    ]);
+    expect(items, hasLength(3));
+    expect(items.first.externalUrl, 'https://example.com/photo.jpg');
+    expect(items.first.attachmentId, isNull);
+    expect(items[1].attachmentId, 'real');
+    expect(items.last.attachmentId, 'legacy');
+  });
+
+  test('file downloads use hosted paths or legacy IDs, never external IDs', () {
+    final files = extractFeedFileAttachments([
+      {'id': 'external', 'kind': 'file', 'url': 'https://example.com/report.pdf'},
+      {'id': 'alias', 'mime_type': 'application/pdf', 'url': '/api/v1/attachments/real'},
+      {'id': 'legacy', 'kind': 'file'},
+      {'id': 'image', 'kind': 'file', 'mime_type': 'image/png'},
+    ]);
+    expect(files.map((file) => file.id), ['real', 'legacy']);
   });
 
   testWidgets('feed cards hide source tags and render topic badges with unread dots',
@@ -326,6 +359,27 @@ void main() {
     expect(browser.calls, ['https://example.com/guide']);
     expect(find.text('动态详情'), findsNothing);
   });
+
+  for (final title in ['', ' "版本 ("', " '版本 )'", r' "引用 \" ( "']) {
+    testWidgets('inline links preserve URL and trailing text with title [$title]', (tester) async {
+      final original = UrlLauncherPlatform.instance;
+      addTearDown(() => UrlLauncherPlatform.instance = original);
+      final browser = _RecordingBrowser();
+      UrlLauncherPlatform.instance = browser;
+      const url = 'https://example.com/guide_(2026)';
+      await _pumpFeed(tester, _RedesignFeedApi([
+        FeedItem(id: 1, title: '链接', summary: '[完整链接]($url$title)。', isRead: true),
+      ]));
+      final richText = tester.widget<RichText>(find.descendant(
+        of: find.byKey(const ValueKey('feed-body-1')),
+        matching: find.byType(RichText),
+      ).first);
+      expect(richText.text.toPlainText(), '完整链接。');
+      await tester.tap(find.textContaining('完整链接', findRichText: true).first);
+      await tester.pumpAndSettle();
+      expect(browser.calls, [url]);
+    });
+  }
 
   testWidgets('unsafe inline links are not clickable and do not launch', (tester) async {
     final original = UrlLauncherPlatform.instance;
@@ -579,6 +633,39 @@ void main() {
     expect(canvas, findsNothing);
   });
 
+  testWidgets('a pending sibling does not block opening or switching back', (tester) async {
+    late Uint8List bytes;
+    await tester.runAsync(() async {
+      bytes = await _makePng(160, 160);
+    });
+    final api = _RedesignFeedApi([
+      const FeedItem(id: 2, title: '慢图', isRead: true, media: [
+        {'id': 'ready', 'kind': 'image'},
+        {'id': 'slow', 'kind': 'image'},
+      ]),
+    ], mediaBytes: {'ready': bytes});
+    final slow = Completer<Uint8List>();
+    api.pendingDownloads['slow'] = slow;
+    await _pumpFeed(tester, api, settle: false);
+    await tester.tap(find.byKey(const ValueKey('feed-media-tile-2-0')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    final canvas = find.byKey(const ValueKey('image-preview-canvas'));
+    expect(canvas, findsOneWidget);
+    expect(find.text('1 / 2'), findsOneWidget);
+    await tester.drag(canvas, const Offset(-220, 0));
+    await tester.pump();
+    expect(find.text('2 / 2'), findsOneWidget);
+    expect(find.byTooltip('保存图片'), findsNothing);
+    await tester.dragFrom(const Offset(60, 400), const Offset(220, 0));
+    await tester.pump();
+    expect(find.text('1 / 2'), findsOneWidget);
+    expect(canvas, findsOneWidget);
+    slow.complete(bytes);
+    await tester.pumpAndSettle();
+    expect(find.text('1 / 2'), findsOneWidget);
+  });
+
   testWidgets('external image media renders a network image with a graceful fallback builder',
       (tester) async {
     final api = _RedesignFeedApi([
@@ -630,6 +717,49 @@ void main() {
     expect((network as NetworkImage).url, 'https://cdn.example.com/photo.jpg');
     expect(image.errorBuilder, isNotNull);
     await tester.pump(const Duration(milliseconds: 200));
+  });
+
+  testWidgets('external image IDs do not create local download buttons', (tester) async {
+    final api = _RedesignFeedApi([
+      const FeedItem(
+        id: 7,
+        title: '外链详情',
+        isRead: true,
+        media: [
+          {'id': 'cover', 'url': 'https://example.com/photo.jpg'},
+        ],
+      ),
+    ]);
+    await _pumpFeed(tester, api, settle: false);
+    await tester.tap(find.text('外链详情'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(find.byKey(const ValueKey('feed-media-gallery-7')), findsOneWidget);
+    expect(find.byTooltip('下载附件'), findsNothing);
+  });
+
+  testWidgets('untyped hosted image and legacy PDF have distinct detail actions', (tester) async {
+    late Uint8List bytes;
+    await tester.runAsync(() async {
+      bytes = await _makePng(100, 100);
+    });
+    final api = _RedesignFeedApi([
+      const FeedItem(
+        id: 7,
+        title: '托管详情',
+        isRead: true,
+        media: [
+          {'id': 'other', 'url': '/api/v1/attachments/real'},
+          {'id': 'pdf', 'kind': 'file', 'filename': 'doc.pdf'},
+        ],
+      ),
+    ], mediaBytes: {'real': bytes});
+    await _pumpFeed(tester, api);
+    await tester.tap(find.text('托管详情'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('feed-media-tile-7-0')), findsOneWidget);
+    expect(find.text('doc.pdf'), findsOneWidget);
+    expect(find.byTooltip('下载附件'), findsOneWidget);
   });
 
   testWidgets('detail page uses topic badge, hides source tags, renders gallery and lighter actions',

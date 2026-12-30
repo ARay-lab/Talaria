@@ -372,11 +372,6 @@ class Services:
         attachment_ids: list[str] | None = None,
     ) -> list[dict[str, Any]]:
         merged = list(normalize_feed_media(media) or [])
-        seen_ids = {
-            str(item.get("id"))
-            for item in merged
-            if isinstance(item.get("id"), str) and item.get("id")
-        }
         seen_urls = {
             str(item.get("url"))
             for item in merged
@@ -385,8 +380,6 @@ class Services:
         for attachment_id in dict.fromkeys(attachment_ids or []):
             if not isinstance(attachment_id, str) or not attachment_id.strip():
                 raise FeedAttachmentNotFound(str(attachment_id))
-            if attachment_id in seen_ids:
-                continue
             meta = await self.repo.get_attachment(attachment_id)
             if meta is None:
                 raise FeedAttachmentNotFound(attachment_id)
@@ -394,7 +387,6 @@ class Services:
             if url in seen_urls:
                 continue
             merged.append(self._feed_attachment_media(meta))
-            seen_ids.add(str(meta["id"]))
             seen_urls.add(url)
         return merged
 

@@ -161,3 +161,26 @@ async def test_mcp_publish_feed_schema_exposes_media_parameters(app):
     properties = schema.get("properties", {})
     assert "attachment_ids" in properties
     assert "media" in properties
+
+
+@pytest.mark.asyncio
+async def test_external_media_id_does_not_replace_attachment_lookup(app, client, auth_headers):
+    external = {"id": "missing", "url": "https://example.com/image.jpg"}
+    payload = {"title": "同名媒体", "media": [external], "attachment_ids": ["missing"]}
+    response = await client.post("/api/v1/feed", headers=auth_headers, json=payload)
+    assert response.status_code == 422
+    assert await app.state.repo.list_feed() == []
+
+    upload = await client.post(
+        "/api/v1/attachments",
+        headers=auth_headers,
+        files={"file": ("cover.png", b"\x89PNG\r\n\x1a\ncover", "image/png")},
+    )
+    attachment_id = upload.json()["id"]
+    external["id"] = attachment_id
+    payload["attachment_ids"] = [attachment_id, attachment_id]
+    response = await client.post("/api/v1/feed", headers=auth_headers, json=payload)
+    assert response.status_code == 201
+    assert [item["url"] for item in response.json()["media"]] == [
+        external["url"], f"/api/v1/attachments/{attachment_id}"
+    ]

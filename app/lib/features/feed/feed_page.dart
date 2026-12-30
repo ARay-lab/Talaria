@@ -488,14 +488,7 @@ class _FeedDetailPageState extends ConsumerState<FeedDetailPage> {
     final showSummaryCallout =
         current.summary.trim().isNotEmpty && current.summary.trim() != current.contentMd.trim();
     final hasMedia = extractFeedMediaItems(current.media).isNotEmpty;
-    final fileAttachments = current.media.where((m) {
-      final id = '${m['id'] ?? ''}'.trim();
-      if (id.isEmpty) return false;
-      final kind = '${m['kind'] ?? ''}'.trim().toLowerCase();
-      final mime = '${m['mime_type'] ?? ''}'.trim().toLowerCase();
-      return kind != 'image' && kind != 'photo' && kind != 'picture' &&
-          !mime.startsWith('image/');
-    }).map(AttachmentInfo.fromJson).toList();
+    final fileAttachments = extractFeedFileAttachments(current.media);
     final openui = current.openuiDsl?.trim() ?? '';
 
     return Scaffold(
