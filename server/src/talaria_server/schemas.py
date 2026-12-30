@@ -121,6 +121,68 @@ class FeedFeedback(BaseModel):
         return self
 
 
+class GoalCreate(BaseModel):
+    title: str
+    description: str = ""
+    parent_id: int | None = Field(default=None, ge=1)
+    allow_proactive: bool = True
+    progress: float | None = None
+    status: Literal["active", "completed"] = "active"
+
+    @field_validator("title")
+    @classmethod
+    def title_not_blank(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("title required")
+        return cleaned
+
+
+class GoalPatch(BaseModel):
+    title: str | None = None
+    description: str | None = None
+    status: Literal["active", "completed"] | None = None
+    allow_proactive: bool | None = None
+    progress: float | None = None
+
+    @field_validator("title")
+    @classmethod
+    def title_not_blank(cls, value: str | None) -> str | None:
+        if value is None:
+            return value
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("title required")
+        return cleaned
+
+
+class GoalLogCreate(BaseModel):
+    content_md: str
+    entry_type: Literal["note", "milestone", "adjustment", "review"] = "note"
+    author: Literal["user", "agent"] = "user"
+
+    @field_validator("content_md")
+    @classmethod
+    def content_not_blank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("content_md required")
+        return value
+
+
+class GoalLogPatch(BaseModel):
+    content_md: str | None = None
+    entry_type: Literal["note", "milestone", "adjustment", "review"] | None = None
+
+    @field_validator("content_md")
+    @classmethod
+    def content_not_blank(cls, value: str | None) -> str | None:
+        if value is None:
+            return value
+        if not value.strip():
+            raise ValueError("content_md required")
+        return value
+
+
 class ShareRequest(RequestIdentity):
     target: Literal["chat", "space"] = "chat"
     text: str = ""

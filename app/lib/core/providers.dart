@@ -71,6 +71,7 @@ class PendingQuote {
     this.content = '',
     this.feedItemId,
     this.messageId,
+    this.goalId,
     this.chatGeneration,
   });
 
@@ -78,6 +79,7 @@ class PendingQuote {
   final String content;
   final int? feedItemId;
   final int? messageId;
+  final int? goalId;
   final int? chatGeneration;
 
   Map<String, dynamic> toRef() => {
@@ -85,6 +87,7 @@ class PendingQuote {
         'content_md': content,
         if (feedItemId != null) 'feed_item_id': feedItemId,
         if (messageId != null) 'message_id': messageId,
+        if (goalId != null) 'goal_id': goalId,
       };
 }
 
@@ -1626,3 +1629,717 @@ class FeedController extends Notifier<FeedState> {
 }
 
 final feedControllerProvider = NotifierProvider<FeedController, FeedState>(FeedController.new);
+
+class GoalsState {
+  const GoalsState({
+    this.generation = 0,
+    this.filter = 'active',
+    this.items = const [],
+    this.activeCount = 0,
+    this.loading = false,
+    this.error,
+    this.details = const {},
+  });
+
+  final int generation;
+  final String filter;
+  final List<GoalItem> items;
+  final int activeCount;
+  final bool loading;
+  final String? error;
+  final Map<int, GoalDetail> details;
+
+  GoalsState copyWith({
+    int? generation,
+    String? filter,
+    List<GoalItem>? items,
+    int? activeCount,
+    bool? loading,
+    String? error,
+    bool clearError = false,
+    Map<int, GoalDetail>? details,
+  }) {
+    return GoalsState(
+      generation: generation ?? this.generation,
+      filter: filter ?? this.filter,
+      items: items ?? this.items,
+      activeCount: activeCount ?? this.activeCount,
+      loading: loading ?? this.loading,
+      error: clearError ? null : (error ?? this.error),
+      details: details ?? this.details,
+    );
+  }
+}
+
+int _goalActivityMs(GoalItem item) {
+  final raw = item.sortedActivityAt;
+  if (raw == null) return 0;
+  return DateTime.tryParse(raw)?.millisecondsSinceEpoch ?? 0;
+}
+
+List<GoalItem> _sortedGoals(List<GoalItem> items) {
+  final sorted = List<GoalItem>.of(items);
+  sorted.sort((a, b) {
+    final byTime = _goalActivityMs(b).compareTo(_goalActivityMs(a));
+    if (byTime != 0) return byTime;
+    return b.id.compareTo(a.id);
+  });
+  return sorted;
+}
+
+class GoalsController extends Notifier<GoalsState> {
+  bool _initialized = false;
+  int _generation = 0;
+  int _refreshSeq = 0;
+  Future<void>? _activeRefresh;
+  final Set<int> _loadingMore = {};
+
+  @override
+  GoalsState build() => const GoalsState();
+
+  bool _current(int gen) => ref.mounted && gen == _generation;
+  TalariaApi? _api() => ref.read(apiProvider);
+  AppDatabase? _db() => ref.read(databaseProvider);
+  String _serverKey() {
+    final api = _api();
+    if (api != null) {
+      return _connectionCacheKey(api.config.baseUrl, api.config.token);
+    }
+    final cfg = ref.read(configProvider);
+    return _connectionCacheKey(cfg.baseUrl, cfg.token);
+  }
+
+  Future<void> waitForIdle() async {
+    while (_activeRefresh != null) {
+      await _activeRefresh;
+    }
+  }
+
+  Future<void> resetAndLoad() async {
+    _initialized = false;
+    _generation++;
+    _refreshSeq = 0;
+    _activeRefresh = null;
+    _loadingMore.clear();
+    state = GoalsState(generation: _generation);
+    await initialize();
+  }
+
+  Future<void> initialize() async {
+    if (_initialized) return;
+    if (!ref.read(configProvider).isConfigured) return;
+    _initialized = true;
+    final gen = _generation;
+    final serverKey = _serverKey();
+    if (state.items.isEmpty && ref.read(cacheEnabledProvider)) {
+      final db = _db();
+      if (db != null) {
+        try {
+          final cached = await db.readCachedGoals(
+            status: state.filter,
+            serverKey: serverKey,
+          );
+          if (_current(gen) &&
+              state.items.isEmpty &&
+              (cached.items.isNotEmpty || cached.activeCount > 0)) {
+            state = state.copyWith(
+              items: cached.items,
+              activeCount: cached.activeCount,
+            );
+          }
+        } catch (_) {}
+      }
+    }
+    if (_current(gen)) await refresh();
+  }
+
+  Future<void> setFilter(String status) async {
+    if (status == state.filter) return;
+    final gen = _generation;
+    final serverKey = _serverKey();
+    var cached = const GoalsList();
+    if (ref.read(cacheEnabledProvider)) {
+      final db = _db();
+      if (db != null) {
+        try {
+          cached = await db.readCachedGoals(status: status, serverKey: serverKey);
+        } catch (_) {}
+      }
+    }
+    if (!_current(gen)) return;
+    state = state.copyWith(
+      filter: status,
+      items: cached.items,
+      activeCount: cached.activeCount > 0 || cached.items.isNotEmpty
+          ? cached.activeCount
+          : state.activeCount,
+      loading: cached.items.isEmpty,
+      clearError: true,
+    );
+    await refresh();
+  }
+
+  Future<void> refresh({bool preserveError = false}) {
+    final future = _runRefresh(preserveError: preserveError);
+    _activeRefresh = future;
+    future.whenComplete(() {
+      if (identical(_activeRefresh, future)) _activeRefresh = null;
+    });
+    return future;
+  }
+
+  Future<void> _runRefresh({required bool preserveError}) async {
+    final api = _api();
+    if (api == null) return;
+    final gen = _generation;
+    final filter = state.filter;
+    final serverKey = _serverKey();
+    final reqSeq = ++_refreshSeq;
+    if (state.items.isEmpty && !state.loading) {
+      state = state.copyWith(loading: true);
+    }
+    try {
+      final result = await api.getGoals(status: filter);
+      if (!_current(gen) || reqSeq < _refreshSeq || state.filter != filter) return;
+      state = state.copyWith(
+        items: result.items,
+        activeCount: result.activeCount,
+        loading: false,
+        clearError: !preserveError,
+      );
+      await _cacheGoals(result, filter, serverKey, gen);
+    } catch (e) {
+      if (_current(gen) && reqSeq == _refreshSeq) {
+        state = state.copyWith(
+          loading: false,
+          error: preserveError && state.error != null ? state.error : '$e',
+        );
+      }
+    }
+  }
+
+  Future<void> _cacheGoals(
+    GoalsList result,
+    String filter,
+    String serverKey,
+    int gen,
+  ) async {
+    if (!_current(gen) || !ref.read(cacheEnabledProvider)) return;
+    final db = _db();
+    if (db == null) return;
+    try {
+      await db.cacheGoals(result, status: filter, serverKey: serverKey);
+    } catch (_) {}
+  }
+
+  Future<void> _cacheDetail(
+    GoalDetail detail,
+    String serverKey,
+    int gen,
+  ) async {
+    if (!_current(gen) || !ref.read(cacheEnabledProvider)) return;
+    final db = _db();
+    if (db == null) return;
+    try {
+      await db.cacheGoalDetail(detail, serverKey: serverKey);
+    } catch (_) {}
+  }
+
+  Future<void> loadDetail(int goalId, {bool refreshDetail = true}) async {
+    final gen = _generation;
+    final serverKey = _serverKey();
+    if (!state.details.containsKey(goalId) &&
+        ref.read(cacheEnabledProvider)) {
+      final db = _db();
+      if (db != null) {
+        try {
+          final cached = await db.readCachedGoalDetail(
+            goalId,
+            serverKey: serverKey,
+          );
+          if (_current(gen) &&
+              cached != null &&
+              !state.details.containsKey(goalId)) {
+            state = state.copyWith(
+              details: {...state.details, goalId: cached},
+            );
+          }
+        } catch (_) {}
+      }
+    }
+    if (!refreshDetail) return;
+    final api = _api();
+    if (api == null) return;
+    try {
+      final detail = await api.getGoal(goalId);
+      if (!_current(gen)) return;
+      final details = Map<int, GoalDetail>.from(state.details)
+        ..[goalId] = detail;
+      var items = state.items;
+      if (detail.goal.parentId == null) {
+        items = _applyGoalToList(items, detail.goal, state.filter);
+      }
+      state = state.copyWith(details: details, items: items, clearError: true);
+      await _cacheDetail(detail, serverKey, gen);
+    } catch (e) {
+      if (_current(gen)) state = state.copyWith(error: '$e');
+    }
+  }
+
+  Future<void> loadMoreLogs(int goalId) async {
+    if (_loadingMore.contains(goalId)) return;
+    final detail = state.details[goalId];
+    if (detail == null || !detail.hasMore) return;
+    final api = _api();
+    if (api == null) return;
+    _loadingMore.add(goalId);
+    final gen = _generation;
+    final serverKey = _serverKey();
+    try {
+      final beforeId = detail.logs.isNotEmpty ? detail.logs.last.id : null;
+      final page = await api.getGoal(goalId, beforeId: beforeId);
+      if (!_current(gen)) return;
+      final current = state.details[goalId];
+      if (current == null) return;
+      final existingIds = current.logs.map((log) => log.id).toSet();
+      final merged = [
+        ...current.logs,
+        ...page.logs.where((log) => !existingIds.contains(log.id)),
+      ];
+      final updated = current.copyWith(
+        goal: page.goal,
+        logs: merged,
+        hasMore: page.hasMore,
+      );
+      state = state.copyWith(
+        details: {...state.details, goalId: updated},
+      );
+      await _cacheDetail(updated, serverKey, gen);
+    } catch (e) {
+      if (_current(gen)) state = state.copyWith(error: '$e');
+    } finally {
+      _loadingMore.remove(goalId);
+    }
+  }
+
+  List<GoalItem> _applyGoalToList(
+    List<GoalItem> items,
+    GoalItem goal,
+    String filter,
+  ) {
+    if (goal.parentId == null) {
+      final next = List<GoalItem>.of(items);
+      final index = next.indexWhere((item) => item.id == goal.id);
+      final matchesFilter = (filter == 'active' && goal.isActive) ||
+          (filter == 'completed' && goal.isCompleted);
+      if (index >= 0) {
+        if (matchesFilter) {
+          next[index] = goal;
+        } else {
+          next.removeAt(index);
+        }
+      } else if (matchesFilter) {
+        next.add(goal);
+      }
+      return _sortedGoals(next);
+    }
+    return items.map((item) {
+      if (item.id != goal.parentId) return item;
+      final subgoals = List<GoalItem>.of(item.subgoals);
+      final index = subgoals.indexWhere((sub) => sub.id == goal.id);
+      if (index >= 0) {
+        subgoals[index] = goal;
+      } else {
+        subgoals.add(goal);
+      }
+      return item.copyWith(subgoals: subgoals);
+    }).toList();
+  }
+
+  Map<int, GoalDetail> _applyGoalToDetails(
+    Map<int, GoalDetail> details,
+    GoalItem goal,
+  ) {
+    final next = Map<int, GoalDetail>.from(details);
+    final own = next[goal.id];
+    if (own != null) {
+      final merged = goal.parentId == null && goal.subgoals.isEmpty
+          ? goal.copyWith(subgoals: own.goal.subgoals)
+          : goal;
+      next[goal.id] = own.copyWith(goal: merged);
+    }
+    if (goal.parentId != null) {
+      final parent = next[goal.parentId];
+      if (parent != null) {
+        final subgoals = List<GoalItem>.of(parent.goal.subgoals);
+        final index = subgoals.indexWhere((sub) => sub.id == goal.id);
+        if (index >= 0) {
+          subgoals[index] = goal;
+        } else {
+          subgoals.add(goal);
+        }
+        next[goal.parentId!] = parent.copyWith(
+          goal: parent.goal.copyWith(subgoals: subgoals),
+        );
+      }
+    }
+    return next;
+  }
+
+  Future<GoalItem> createGoal({
+    required String title,
+    String description = '',
+    int? parentId,
+    bool allowProactive = true,
+  }) async {
+    final api = _api();
+    if (api == null) throw StateError('尚未连接服务器');
+    final goal = await api.createGoal(
+      title: title,
+      description: description,
+      parentId: parentId,
+      allowProactive: allowProactive,
+    );
+    if (!ref.mounted) return goal;
+    if (parentId != null && state.details.containsKey(parentId)) {
+      await loadDetail(parentId);
+    }
+    await refresh(preserveError: true);
+    return goal;
+  }
+
+  Future<GoalItem> updateGoal(
+    int goalId,
+    Map<String, dynamic> changes,
+  ) async {
+    final api = _api();
+    if (api == null) throw StateError('尚未连接服务器');
+    final goal = await api.patchGoal(goalId, changes);
+    if (!ref.mounted) return goal;
+    state = state.copyWith(
+      items: _applyGoalToList(state.items, goal, state.filter),
+      details: _applyGoalToDetails(state.details, goal),
+    );
+    if (state.details.containsKey(goalId)) {
+      await loadDetail(goalId);
+    } else if (goal.parentId != null &&
+        state.details.containsKey(goal.parentId)) {
+      await loadDetail(goal.parentId!);
+    }
+    await refresh(preserveError: true);
+    return goal;
+  }
+
+  Future<void> deleteGoal(int goalId) async {
+    final api = _api();
+    if (api == null) throw StateError('尚未连接服务器');
+    final result = await api.deleteGoal(goalId);
+    if (!ref.mounted) return;
+    state = _applyGoalDeletion(state, {...result, 'goal_id': goalId});
+    _schedulePersistCache();
+    await refresh(preserveError: true);
+  }
+
+  GoalsState _applyGoalDeletion(GoalsState current, Map<String, dynamic> payload) {
+    final rawIds = payload['deleted_goal_ids'];
+    final ids = <int>{};
+    for (final raw in [payload['goal_id'], if (rawIds is List) ...rawIds]) {
+      final id = raw is num ? raw.toInt() : int.tryParse('$raw');
+      if (id != null) ids.add(id);
+    }
+
+    GoalItem prune(GoalItem goal, List<GoalLog> remaining) {
+      final removed = goal.subgoals.where((sub) => ids.contains(sub.id));
+      final lostLatest = ids.contains(goal.latestLog?.goalId);
+      if (removed.isEmpty && !lostLatest) return goal;
+      final count = removed.fold<int>(0, (sum, sub) => sum + sub.logCount);
+      return goal.copyWith(
+        subgoals: goal.subgoals.where((sub) => !ids.contains(sub.id)).toList(),
+        logCount: count > goal.logCount ? 0 : goal.logCount - count,
+        latestLog: lostLatest ? remaining.firstOrNull : null,
+        clearLatestLog: lostLatest && remaining.isEmpty,
+      );
+    }
+
+    final details = <int, GoalDetail>{};
+    for (final entry in current.details.entries) {
+      if (ids.contains(entry.key)) continue;
+      final detail = entry.value;
+      final logs = detail.logs.where((log) => !ids.contains(log.goalId)).toList();
+      details[entry.key] = detail.copyWith(
+        goal: prune(detail.goal, logs),
+        logs: logs,
+      );
+    }
+    final activeCount = payload['active_count'];
+    return current.copyWith(
+      items: [
+        for (final item in current.items)
+          if (!ids.contains(item.id)) prune(item, details[item.id]?.logs ?? const []),
+      ],
+      details: details,
+      activeCount: activeCount is num ? activeCount.toInt() : null,
+    );
+  }
+
+  bool _detailIncludesGoal(GoalDetail detail, int goalId) =>
+      detail.goal.id == goalId ||
+      detail.goal.subgoals.any((sub) => sub.id == goalId);
+
+  GoalItem _appendLogToGoal(GoalItem goal, GoalLog log) {
+    var next = goal.copyWith(
+      logCount: goal.logCount + 1,
+      latestLog: log,
+      lastActivityAt: log.createdAt,
+    );
+    if (goal.id != log.goalId) {
+      final subgoals = goal.subgoals.map((sub) {
+        if (sub.id != log.goalId) return sub;
+        return sub.copyWith(
+          logCount: sub.logCount + 1,
+          latestLog: log,
+          lastActivityAt: log.createdAt,
+        );
+      }).toList(growable: false);
+      next = next.copyWith(subgoals: subgoals);
+    }
+    return next;
+  }
+
+  GoalsState _applyLogCreated(GoalsState current, GoalLog log) {
+    final details = Map<int, GoalDetail>.from(current.details);
+    details.forEach((key, detail) {
+      if (!_detailIncludesGoal(detail, log.goalId)) return;
+      if (detail.logs.any((existing) => existing.id == log.id)) return;
+      details[key] = detail.copyWith(
+        goal: _appendLogToGoal(detail.goal, log),
+        logs: [log, ...detail.logs],
+      );
+    });
+    final items = current.items.map((item) {
+      if (item.id != log.goalId &&
+          !item.subgoals.any((sub) => sub.id == log.goalId)) {
+        return item;
+      }
+      return _appendLogToGoal(item, log);
+    }).toList();
+    return current.copyWith(details: details, items: _sortedGoals(items));
+  }
+
+  GoalsState _applyLogUpdated(GoalsState current, GoalLog log) {
+    final details = Map<int, GoalDetail>.from(current.details);
+    details.forEach((key, detail) {
+      var changed = false;
+      final logs = detail.logs.map((entry) {
+        if (entry.id != log.id) return entry;
+        changed = true;
+        return log;
+      }).toList(growable: false);
+      var goal = detail.goal;
+      if (goal.latestLog?.id == log.id) {
+        goal = goal.copyWith(latestLog: log);
+        changed = true;
+      }
+      if (detail.goal.id != log.goalId &&
+          detail.goal.subgoals.any((sub) => sub.id == log.goalId)) {
+        final subgoals = detail.goal.subgoals.map((sub) {
+          if (sub.id != log.goalId) return sub;
+          return sub.copyWith(latestLog: log);
+        }).toList(growable: false);
+        goal = goal.copyWith(subgoals: subgoals);
+        changed = true;
+      }
+      if (changed) {
+        details[key] = detail.copyWith(goal: goal, logs: logs);
+      }
+    });
+    final items = current.items.map((item) {
+      var changed = false;
+      var latestLog = item.latestLog;
+      if (latestLog?.id == log.id) {
+        latestLog = log;
+        changed = true;
+      }
+      var subgoals = item.subgoals;
+      if (item.subgoals.any((sub) => sub.id == log.goalId)) {
+        subgoals = item.subgoals.map((sub) {
+          if (sub.id != log.goalId || sub.latestLog?.id != log.id) return sub;
+          changed = true;
+          return sub.copyWith(latestLog: log);
+        }).toList(growable: false);
+      }
+      if (!changed) return item;
+      return item.copyWith(latestLog: latestLog, subgoals: subgoals);
+    }).toList();
+    return current.copyWith(details: details, items: items);
+  }
+
+  GoalsState _applyLogDeleted(GoalsState current, int goalId, int logId) {
+    final details = Map<int, GoalDetail>.from(current.details);
+    details.forEach((key, detail) {
+      if (!_detailIncludesGoal(detail, goalId)) return;
+      final hadLog = detail.logs.any((entry) => entry.id == logId);
+      final logs = detail.logs
+          .where((entry) => entry.id != logId)
+          .toList(growable: false);
+      final latestRemoved = detail.goal.latestLog?.id == logId;
+      final goal = detail.goal.copyWith(
+        logCount: hadLog && detail.goal.logCount > 0
+            ? detail.goal.logCount - 1
+            : detail.goal.logCount,
+        clearLatestLog: latestRemoved && logs.isEmpty,
+        latestLog: latestRemoved
+            ? (logs.isNotEmpty ? logs.first : null)
+            : detail.goal.latestLog,
+      );
+      details[key] = detail.copyWith(goal: goal, logs: logs);
+    });
+    final items = current.items.map((item) {
+      final belongs = item.id == goalId ||
+          item.subgoals.any((sub) => sub.id == goalId);
+      if (!belongs) return item;
+      final latestRemoved = item.latestLog?.id == logId;
+      return item.copyWith(
+        logCount: item.logCount > 0 ? item.logCount - 1 : item.logCount,
+        clearLatestLog: latestRemoved,
+      );
+    }).toList();
+    return current.copyWith(details: details, items: items);
+  }
+
+  void _schedulePersistCache() {
+    if (!ref.read(cacheEnabledProvider)) return;
+    final gen = _generation;
+    final serverKey = _serverKey();
+    final filter = state.filter;
+    final result = GoalsList(items: state.items, activeCount: state.activeCount);
+    final details = List<GoalDetail>.of(state.details.values);
+    unawaited(() async {
+      if (!_current(gen) || state.filter != filter) return;
+      final db = _db();
+      if (db == null) return;
+      try {
+        await db.cacheGoals(result, status: filter, serverKey: serverKey);
+        for (final detail in details) {
+          await db.cacheGoalDetail(detail, serverKey: serverKey);
+        }
+      } catch (_) {}
+    }());
+  }
+
+  Future<GoalLog> addGoalLog(
+    int goalId, {
+    required String contentMd,
+    String entryType = 'note',
+  }) async {
+    final api = _api();
+    if (api == null) throw StateError('尚未连接服务器');
+    final log = await api.createGoalLog(
+      goalId,
+      contentMd: contentMd,
+      entryType: entryType,
+    );
+    if (!ref.mounted) return log;
+    state = _applyLogCreated(state, log);
+    _schedulePersistCache();
+    await refresh(preserveError: true);
+    return log;
+  }
+
+  Future<GoalLog> updateGoalLog(
+    int goalId,
+    int logId, {
+    String? contentMd,
+    String? entryType,
+  }) async {
+    final api = _api();
+    if (api == null) throw StateError('尚未连接服务器');
+    final log = await api.patchGoalLog(
+      goalId,
+      logId,
+      contentMd: contentMd,
+      entryType: entryType,
+    );
+    if (!ref.mounted) return log;
+    state = _applyLogUpdated(state, log);
+    _schedulePersistCache();
+    await refresh(preserveError: true);
+    return log;
+  }
+
+  Future<void> deleteGoalLog(int goalId, int logId) async {
+    final api = _api();
+    if (api == null) throw StateError('尚未连接服务器');
+    await api.deleteGoalLog(goalId, logId);
+    if (!ref.mounted) return;
+    state = _applyLogDeleted(state, goalId, logId);
+    _schedulePersistCache();
+    await refresh(preserveError: true);
+  }
+
+  void applyRealtimeEvent(Map<String, dynamic> envelope) {
+    if (!ref.mounted) return;
+    final type = '${envelope['type'] ?? ''}';
+    final rawPayload = envelope['payload'];
+    if (rawPayload is! Map) return;
+    final payload = rawPayload.cast<String, dynamic>();
+    var next = state;
+    final activeCount = payload['active_count'];
+    if (activeCount is num) {
+      next = next.copyWith(activeCount: activeCount.toInt());
+    }
+    switch (type) {
+      case 'goal.created':
+      case 'goal.updated':
+        final rawGoal = payload['goal'];
+        if (rawGoal is Map) {
+          final goal = GoalItem.fromJson(rawGoal.cast<String, dynamic>());
+          next = next.copyWith(
+            items: _applyGoalToList(next.items, goal, next.filter),
+            details: _applyGoalToDetails(next.details, goal),
+          );
+        }
+        break;
+      case 'goal.deleted':
+        next = _applyGoalDeletion(next, payload);
+        break;
+      case 'goal.log_created':
+        final rawLog = payload['log'];
+        if (rawLog is Map) {
+          next = _applyLogCreated(
+            next,
+            GoalLog.fromJson(rawLog.cast<String, dynamic>()),
+          );
+        }
+        break;
+      case 'goal.log_updated':
+        final rawLog = payload['log'];
+        if (rawLog is Map) {
+          next = _applyLogUpdated(
+            next,
+            GoalLog.fromJson(rawLog.cast<String, dynamic>()),
+          );
+        }
+        break;
+      case 'goal.log_deleted':
+        final goalIdRaw = payload['goal_id'];
+        final logIdRaw = payload['log_id'];
+        if (goalIdRaw is num && logIdRaw is num) {
+          next = _applyLogDeleted(
+            next,
+            goalIdRaw.toInt(),
+            logIdRaw.toInt(),
+          );
+        }
+        break;
+      default:
+        return;
+    }
+    state = next;
+    _schedulePersistCache();
+    if (type.startsWith('goal.')) unawaited(refresh(preserveError: true));
+  }
+}
+
+final goalsControllerProvider =
+    NotifierProvider<GoalsController, GoalsState>(GoalsController.new);

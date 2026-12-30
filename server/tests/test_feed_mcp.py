@@ -553,10 +553,16 @@ async def test_phase1_sqlite_database_migrates_cleanly_to_v1_1_schema(tmp_path):
             "description",
             "status",
             "progress",
+            "allow_proactive",
             "created_at",
             "updated_at",
         }
         assert goal_cols["progress"]["notnull"] == 0
+        assert goal_cols["allow_proactive"]["notnull"] == 1
+        log_cols = {
+            row["name"]: row for row in await db.fetchall("PRAGMA table_info(goal_logs)")
+        }
+        assert "entry_type" in log_cols
         migrated_goal = await db.fetchone("SELECT * FROM goals")
         assert migrated_goal["title"] == "控制体重"
         assert migrated_goal["status"] == "active"

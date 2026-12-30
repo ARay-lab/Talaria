@@ -41,6 +41,7 @@ class Turn:
     text: str = ""
     commentary: str = ""
     tools: list = field(default_factory=list)
+    goal_index_signature: str | None = None
     proactive_ids: list[int] = field(default_factory=list)
     terminal: dict | None = None
 
@@ -240,6 +241,11 @@ class ChatService:
             included_proactive_ids = [int(m["id"]) for m in sent_proactive]
         turn.proactive_ids = included_proactive_ids
         input_text = hermes_text if hermes_text is not None else msg["content_md"]
+        goal_index = None
+        if hasattr(self.services, "goal_index_for_segment"):
+            pending = await self.services.goal_index_for_segment(segment["id"])
+            if pending is not None:
+                goal_index, turn.goal_index_signature = pending
         async for event in self.services.hermes.stream_turn(
             input_text,
             segment_external_id=segment["external_id"],
@@ -248,6 +254,7 @@ class ChatService:
             quote=msg["quote_ref"],
             attachments=attachments,
             proactive_context=sent_proactive,
+            goal_index=goal_index,
         ):
             if event.response_id and event.response_id != turn.response_id:
                 turn.response_id = event.response_id
@@ -425,6 +432,8 @@ class ChatService:
             await conn.execute(
                 "UPDATE turns SET status=?, result_id=? WHERE turn_id=?", (state, message["id"], turn.id)
             )
+            if state == "completed" and turn.goal_index_signature:
+                await self.services.mark_goal_index_injected(segment_id, turn.goal_index_signature)
             if state == "completed" and turn.proactive_ids:
                 await self.repo.mark_messages_context_consumed(turn.proactive_ids)
             message["reply_to_turn_id"] = turn.id

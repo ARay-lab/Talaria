@@ -239,15 +239,24 @@ class HermesClient:
         quote: dict[str, Any] | None,
         attachments: list[dict] | None,
         proactive_context: list[dict[str, Any]] | None = None,
+        goal_index: str | None = None,
     ) -> str | list[dict]:
         parts: list[str] = []
         proactive_blocks, _ = self.select_proactive_context(proactive_context)
         if proactive_blocks:
             parts.append("\n\n".join(proactive_blocks))
+        if goal_index and goal_index.strip():
+            parts.append(goal_index.strip())
         if quote:
-            q = quote.get("title") or quote.get("message_id") or quote.get("feed_item_id") or ""
             q_text = quote.get("content_md") or quote.get("summary") or quote.get("text") or ""
-            block = f"[引用的上下文: {q}]"
+            if quote.get("goal_id") is not None:
+                goal_id = quote.get("goal_id")
+                title = str(quote.get("title") or "").strip()
+                label = f"引用目标上下文: #{goal_id}" + (f" {title}" if title else "")
+                block = f"[{label}]"
+            else:
+                q = quote.get("title") or quote.get("message_id") or quote.get("feed_item_id") or ""
+                block = f"[引用的上下文: {q}]"
             if q_text:
                 block += f"\n{q_text}"
             parts.append(block)
@@ -318,12 +327,13 @@ class HermesClient:
         quote: dict[str, Any] | None = None,
         attachments: list[dict] | None = None,
         proactive_context: list[dict[str, Any]] | None = None,
+        goal_index: str | None = None,
         session_key: str | None = None,
     ) -> AsyncIterator[HermesEvent]:
         payload = {
             "model": self.settings.hermes_model,
             "input": await asyncio.to_thread(
-                self._build_input, text, quote, attachments, proactive_context
+                self._build_input, text, quote, attachments, proactive_context, goal_index
             ),
             "stream": True,
             "store": True,

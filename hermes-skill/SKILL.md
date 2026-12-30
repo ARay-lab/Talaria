@@ -67,6 +67,72 @@ Arguments:
 - `limit` (integer, default `20`): maximum number of recent feedback items to return (1–100).
 - `feedback` (string, optional): filter by `"like"` or `"dislike"`, or omit for both.
 
+### `talaria_list_goals`
+
+List the user's long-term goals as a context library (not a todo app). Returns
+each goal's title, description, `allow_proactive`, current small steps
+(`subgoals`), recent timeline logs (`recent_logs`), and `days_since_activity`.
+
+Arguments:
+- `status` (string, default `active`): `active`, `completed`, or `all`.
+- `include_subgoals` (boolean, default `true`): include small steps under each top-level goal.
+- `recent_logs_per_goal` (integer, default `3`): how many recent timeline entries per goal (0–20).
+
+### `talaria_get_goal`
+
+Read one goal's complete profile, subgoals, and reverse-chronological timeline history.
+
+Arguments:
+- `goal_id` (integer, required)
+- `log_limit` (integer, default `30`): maximum timeline entries to return (1–100).
+
+### `talaria_upsert_goal`
+
+Create a goal or small step, split/replace small steps, update the current path
+(`description`), toggle proactive follow-up, or mark a goal `completed` / restore
+it to `active`. Goals support at most two levels: top-level goals have no
+`parent_id`; small steps pass `parent_id` pointing to a top-level goal.
+
+Arguments:
+- `goal_id` (integer, optional): omit to create; pass to update.
+- `parent_id` (integer, optional): parent top-level goal when creating a small step.
+- `title` (string, optional): required when creating.
+- `description` (string, optional): the goal's "why and current strategy" in Markdown.
+- `status` (string, optional): `active` or `completed`.
+- `allow_proactive` (boolean, optional): whether wakeup windows may gently follow up.
+
+### `talaria_append_goal_log`
+
+Append a timeline entry to a goal as `author="agent"`. Use this to archive
+progress the user mentions in normal chat, and to record reviews or path
+adjustments. `entry_type` is one of `note`, `milestone`, `adjustment`, `review`.
+
+Arguments:
+- `goal_id` (integer, required)
+- `content_md` (string, required): Markdown content for the timeline entry.
+- `entry_type` (string, default `note`): `note`, `milestone`, `adjustment`, or `review`.
+
+### Goal collaboration norms
+
+- Goals are a long-term context library shared by the user and Hermes, not a
+  todo/check-in tracker. Keep only `active` and `completed`; never invent overdue
+  or failed states or push progress bars.
+- During ordinary conversation, when the user mentions real progress, a setback,
+  or a new small step related to an active goal, quietly archive it with
+  `talaria_append_goal_log` (author is automatically `agent`) instead of asking
+  the user to log it manually.
+- "The goal stays, the path can change": when strategy or approach shifts, record
+  it as `entry_type="adjustment"` and update the goal's `description` via
+  `talaria_upsert_goal`; use `review` for periodic reflections and `milestone`
+  for a meaningful step achieved.
+- Only follow up proactively on goals with `allow_proactive=true` and within the
+  existing wakeup windows (quiet hours and daily caps are enforced by Talaria).
+  If the user asks for fixed-schedule reminders, agree first and then use
+  Hermes' own scheduling/cron capability—do not add a separate reminder engine to
+  Talaria.
+- Keep content concise and grounded in what the user actually said; never expose
+  private memory or secrets in goal logs.
+
 ## Notification discipline
 
 - `urgent`: only for time-critical issues explicitly requested by the user.
@@ -132,6 +198,10 @@ there is something worth sharing right now.
 - To reach the user, call only `talaria_send_wakeup_message` once with the exact `wakeup_id`
   from the prompt. Never include it in the message text or fall back to `talaria_send_message` if the tool is missing or rejects the call.
   A manual forced test can exceed the daily quota by one message per test.
+- Wakeup prompts may include a concise `待跟进目标近况` section for active goals
+  with `allow_proactive=true` (title, current small steps, latest log summary and
+  days since). Use it as gentle context only: if naturally appropriate, offer a
+  warm follow-up or review; never force it or mechanically chase check-ins.
 - If nothing feels worth interrupting for, simply end without calling any tool.
 - Do not mention the wakeup or trigger itself; write naturally in your usual style.
 

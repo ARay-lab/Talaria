@@ -247,7 +247,12 @@ class Database:
             or "CHECK" not in ddl.upper()
         )
         if not needs_rebuild:
+            if "allow_proactive" not in cols:
+                await conn.execute(
+                    "ALTER TABLE goals ADD COLUMN allow_proactive INTEGER NOT NULL DEFAULT 1"
+                )
             await conn.execute("CREATE INDEX IF NOT EXISTS idx_goals_parent ON goals(parent_id)")
+            await self._migrate_goal_logs(conn)
             return
 
         prev_seq = await self._get_sequence(conn, "goals")
@@ -262,6 +267,7 @@ class Database:
                 description TEXT NOT NULL DEFAULT '',
                 status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','completed')),
                 progress REAL,
+                allow_proactive INTEGER NOT NULL DEFAULT 1,
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             )
@@ -271,10 +277,14 @@ class Database:
         category_expr = "COALESCE(category, 'custom')" if "category" in cols else "'custom'"
         desc_expr = "COALESCE(description, '')" if "description" in cols else "''"
         progress_expr = "progress" if "progress" in cols else "NULL"
+        allow_expr = "COALESCE(allow_proactive, 1)" if "allow_proactive" in cols else "1"
         updated_expr = "COALESCE(updated_at, created_at)" if "updated_at" in cols else "created_at"
         await conn.execute(
             f"""
-            INSERT INTO goals_v2 (id, parent_id, category, title, description, status, progress, created_at, updated_at)
+            INSERT INTO goals_v2 (
+                id, parent_id, category, title, description, status, progress,
+                allow_proactive, created_at, updated_at
+            )
             SELECT
                 id,
                 {parent_expr},
@@ -283,6 +293,7 @@ class Database:
                 {desc_expr},
                 CASE WHEN status IN ('active', 'completed') THEN status ELSE 'active' END,
                 {progress_expr},
+                {allow_expr},
                 created_at,
                 {updated_expr}
             FROM goals
@@ -292,6 +303,32 @@ class Database:
         await conn.execute("ALTER TABLE goals_v2 RENAME TO goals")
         await self._restore_sequence(conn, "goals", prev_seq)
         await conn.execute("CREATE INDEX IF NOT EXISTS idx_goals_parent ON goals(parent_id)")
+        await self._migrate_goal_logs(conn)
+
+    async def _migrate_goal_logs(self, conn: aiosqlite.Connection) -> None:
+        cols = await self._table_columns(conn, "goal_logs")
+        if not cols:
+            await conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS goal_logs (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    goal_id INTEGER NOT NULL REFERENCES goals(id) ON DELETE CASCADE,
+                    content_md TEXT NOT NULL DEFAULT '',
+                    author TEXT NOT NULL DEFAULT 'user' CHECK(author IN ('user','agent')),
+                    entry_type TEXT NOT NULL DEFAULT 'note'
+                        CHECK(entry_type IN ('note','milestone','adjustment','review')),
+                    created_at TEXT NOT NULL
+                )
+                """
+            )
+        elif "entry_type" not in cols:
+            await conn.execute(
+                "ALTER TABLE goal_logs ADD COLUMN entry_type TEXT NOT NULL DEFAULT 'note' "
+                "CHECK(entry_type IN ('note','milestone','adjustment','review'))"
+            )
+        await conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_goal_logs_goal ON goal_logs(goal_id, id)"
+        )
 
     async def _migrate_ideas(self, conn: aiosqlite.Connection) -> None:
         cols = await self._table_columns(conn, "ideas")

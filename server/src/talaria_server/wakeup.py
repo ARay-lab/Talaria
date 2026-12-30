@@ -169,7 +169,11 @@ def in_quiet_hours(local: datetime, quiet_start: str, quiet_end: str) -> bool:
 
 
 def build_wakeup_prompt(
-    local: datetime, custom_prompt: str = "", *, wakeup_id: str | None = None
+    local: datetime,
+    custom_prompt: str = "",
+    *,
+    wakeup_id: str | None = None,
+    goals_context: str | None = None,
 ) -> str:
     weekday = f"周{_WEEKDAYS[local.weekday()]}"
     header = f"[自主查看窗口 · {local.strftime('%Y-%m-%d %H:%M')} {weekday}]"
@@ -184,6 +188,13 @@ def build_wakeup_prompt(
         prompt += (
             f"\n\n本次调用 talaria_send_wakeup_message 必须传入 wakeup_id={wakeup_id}，"
             "请只发一条，不要在消息正文中包含该标识，工具缺失或拒绝时保持静默，不得改用普通消息工具。"
+        )
+    goal_extra = goals_context.strip() if isinstance(goals_context, str) else ""
+    if goal_extra:
+        prompt += (
+            "\n\n待跟进目标近况：\n"
+            f"{goal_extra}\n"
+            "请结合记忆自然判断是否发起温和的跟进或复盘问候；不强制，也不要机械催打卡。"
         )
     extra = custom_prompt.strip() if isinstance(custom_prompt, str) else ""
     if extra:
@@ -543,7 +554,15 @@ class WakeupService:
             await self.repo.save_wakeup_state(state)
 
         conversation = f"talaria-wakeup-{today}-{uuid.uuid4().hex}"
-        prompt = build_wakeup_prompt(local, config.get("custom_prompt", ""), wakeup_id=conversation)
+        goals_context = None
+        if hasattr(self.services, "active_goal_followup_context"):
+            goals_context = await self.services.active_goal_followup_context()
+        prompt = build_wakeup_prompt(
+            local,
+            config.get("custom_prompt", ""),
+            wakeup_id=conversation,
+            goals_context=goals_context or None,
+        )
         session_key = f"{self.settings.hermes_session_key}:wakeup"
         self._active_id = conversation
         self._request_id = client_request_id

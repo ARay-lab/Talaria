@@ -597,6 +597,243 @@ class Repository:
                 return latest, False, True
             return await self.get_feed_item(item_id), True, False
 
+    # --------------------------------------------------------------------- goals
+    @staticmethod
+    def _decode_goal(row: Any) -> dict[str, Any]:
+        data = dict(row)
+        data["allow_proactive"] = bool(data.get("allow_proactive", 1))
+        return data
+
+    @staticmethod
+    def _decode_goal_log(row: Any) -> dict[str, Any]:
+        data = dict(row)
+        title = data.pop("_goal_title", None)
+        if title is not None:
+            data["goal_title"] = title
+        return data
+
+    async def create_goal(
+        self,
+        *,
+        title: str,
+        description: str = "",
+        parent_id: int | None = None,
+        status: str = "active",
+        progress: float | None = None,
+        allow_proactive: bool = True,
+        category: str = "custom",
+    ) -> dict[str, Any]:
+        now = utc_now()
+        async with self.db.transaction() as conn:
+            cur = await conn.execute(
+                "INSERT INTO goals(parent_id, category, title, description, status, progress, "
+                "allow_proactive, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    parent_id,
+                    category,
+                    title,
+                    description,
+                    status,
+                    progress,
+                    int(bool(allow_proactive)),
+                    now,
+                    now,
+                ),
+            )
+            goal_id = int(cur.lastrowid)
+        goal = await self.get_goal(goal_id)
+        assert goal is not None
+        return goal
+
+    async def get_goal(self, goal_id: int) -> dict[str, Any] | None:
+        row = await self.db.fetchone("SELECT * FROM goals WHERE id = ?", (goal_id,))
+        return self._decode_goal(row) if row else None
+
+    async def list_all_goals(self) -> list[dict[str, Any]]:
+        rows = await self.db.fetchall("SELECT * FROM goals ORDER BY id ASC")
+        return [self._decode_goal(row) for row in rows]
+
+    async def list_goal_children(self, parent_id: int) -> list[dict[str, Any]]:
+        rows = await self.db.fetchall(
+            "SELECT * FROM goals WHERE parent_id = ? ORDER BY id ASC", (parent_id,)
+        )
+        return [self._decode_goal(row) for row in rows]
+
+    async def update_goal(self, goal_id: int, changes: dict[str, Any]) -> dict[str, Any] | None:
+        fields: dict[str, Any] = {}
+        for key in ("title", "description", "status", "progress", "parent_id", "category"):
+            if key in changes:
+                fields[key] = changes[key]
+        if "allow_proactive" in changes:
+            fields["allow_proactive"] = int(bool(changes["allow_proactive"]))
+        if not fields:
+            return await self.get_goal(goal_id)
+        fields["updated_at"] = utc_now()
+        assignments = ", ".join(f"{key} = ?" for key in fields)
+        async with self.db.transaction() as conn:
+            cur = await conn.execute(
+                f"UPDATE goals SET {assignments} WHERE id = ?",
+                (*fields.values(), goal_id),
+            )
+            if cur.rowcount == 0:
+                return None
+        return await self.get_goal(goal_id)
+
+    async def touch_goal(self, goal_id: int) -> None:
+        async with self.db.transaction() as conn:
+            await conn.execute(
+                "UPDATE goals SET updated_at = ? WHERE id = ?", (utc_now(), goal_id)
+            )
+
+    async def delete_goal(self, goal_id: int) -> list[int]:
+        async with self.db.transaction() as conn:
+            async with conn.execute("SELECT id FROM goals WHERE id = ?", (goal_id,)) as cur:
+                row = await cur.fetchone()
+            if row is None:
+                return []
+            async with conn.execute(
+                "SELECT id FROM goals WHERE parent_id = ? ORDER BY id ASC", (goal_id,)
+            ) as cur:
+                child_ids = [int(r["id"]) for r in await cur.fetchall()]
+            ids = [goal_id, *child_ids]
+            placeholders = ",".join("?" for _ in ids)
+            await conn.execute(
+                f"DELETE FROM goal_logs WHERE goal_id IN ({placeholders})", tuple(ids)
+            )
+            # Delete children before the parent so ON DELETE SET NULL never leaves orphans.
+            for child_id in child_ids:
+                await conn.execute("DELETE FROM goals WHERE id = ?", (child_id,))
+            await conn.execute("DELETE FROM goals WHERE id = ?", (goal_id,))
+            return ids
+
+    async def add_goal_log(
+        self,
+        goal_id: int,
+        content_md: str,
+        *,
+        author: str = "user",
+        entry_type: str = "note",
+    ) -> dict[str, Any]:
+        now = utc_now()
+        async with self.db.transaction() as conn:
+            cur = await conn.execute(
+                "INSERT INTO goal_logs(goal_id, content_md, author, entry_type, created_at) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (goal_id, content_md, author, entry_type, now),
+            )
+            log_id = int(cur.lastrowid)
+            await conn.execute(
+                "UPDATE goals SET updated_at = ? WHERE id = ?", (now, goal_id)
+            )
+        log = await self.get_goal_log(goal_id, log_id)
+        assert log is not None
+        return log
+
+    async def get_goal_log(self, goal_id: int, log_id: int) -> dict[str, Any] | None:
+        row = await self.db.fetchone(
+            "SELECT gl.*, g.title AS _goal_title FROM goal_logs gl "
+            "JOIN goals g ON g.id = gl.goal_id WHERE gl.id = ? AND gl.goal_id = ?",
+            (log_id, goal_id),
+        )
+        return self._decode_goal_log(row) if row else None
+
+    async def list_goal_logs(
+        self,
+        goal_ids: list[int],
+        *,
+        limit: int = 30,
+        before_id: int | None = None,
+    ) -> list[dict[str, Any]]:
+        if not goal_ids:
+            return []
+        placeholders = ",".join("?" for _ in goal_ids)
+        params: list[Any] = [*goal_ids]
+        before_sql = ""
+        if before_id is not None:
+            before_sql = " AND gl.id < ?"
+            params.append(before_id)
+        params.append(max(1, min(int(limit), 200)))
+        rows = await self.db.fetchall(
+            "SELECT gl.*, g.title AS _goal_title FROM goal_logs gl "
+            f"JOIN goals g ON g.id = gl.goal_id "
+            f"WHERE gl.goal_id IN ({placeholders}){before_sql} "
+            "ORDER BY gl.id DESC LIMIT ?",
+            tuple(params),
+        )
+        return [self._decode_goal_log(row) for row in rows]
+
+    async def count_goal_logs(self, goal_ids: list[int]) -> int:
+        if not goal_ids:
+            return 0
+        placeholders = ",".join("?" for _ in goal_ids)
+        row = await self.db.fetchone(
+            f"SELECT COUNT(*) AS n FROM goal_logs WHERE goal_id IN ({placeholders})",
+            tuple(goal_ids),
+        )
+        return int(row["n"]) if row else 0
+
+    async def goal_log_stats(self) -> dict[int, dict[str, Any]]:
+        rows = await self.db.fetchall(
+            "SELECT goal_id, COUNT(*) AS log_count, MAX(id) AS latest_log_id, "
+            "MAX(created_at) AS last_log_at FROM goal_logs GROUP BY goal_id"
+        )
+        return {
+            int(row["goal_id"]): {
+                "log_count": int(row["log_count"] or 0),
+                "latest_log_id": int(row["latest_log_id"])
+                if row["latest_log_id"] is not None
+                else None,
+                "last_log_at": row["last_log_at"],
+            }
+            for row in rows
+        }
+
+    async def get_goal_logs_by_ids(self, log_ids: list[int]) -> dict[int, dict[str, Any]]:
+        ids = [int(log_id) for log_id in dict.fromkeys(log_ids) if log_id is not None]
+        if not ids:
+            return {}
+        placeholders = ",".join("?" for _ in ids)
+        rows = await self.db.fetchall(
+            "SELECT gl.*, g.title AS _goal_title FROM goal_logs gl "
+            f"JOIN goals g ON g.id = gl.goal_id WHERE gl.id IN ({placeholders})",
+            tuple(ids),
+        )
+        return {int(row["id"]): self._decode_goal_log(row) for row in rows}
+
+    async def update_goal_log(
+        self, goal_id: int, log_id: int, changes: dict[str, Any]
+    ) -> dict[str, Any] | None:
+        fields: dict[str, Any] = {}
+        for key in ("content_md", "entry_type"):
+            if key in changes:
+                fields[key] = changes[key]
+        if not fields:
+            return await self.get_goal_log(goal_id, log_id)
+        assignments = ", ".join(f"{key} = ?" for key in fields)
+        async with self.db.transaction() as conn:
+            cur = await conn.execute(
+                f"UPDATE goal_logs SET {assignments} WHERE id = ? AND goal_id = ?",
+                (*fields.values(), log_id, goal_id),
+            )
+            if cur.rowcount == 0:
+                return None
+            await conn.execute(
+                "UPDATE goals SET updated_at = ? WHERE id = ?", (utc_now(), goal_id)
+            )
+        return await self.get_goal_log(goal_id, log_id)
+
+    async def delete_goal_log(self, goal_id: int, log_id: int) -> bool:
+        async with self.db.transaction() as conn:
+            cur = await conn.execute(
+                "DELETE FROM goal_logs WHERE id = ? AND goal_id = ?", (log_id, goal_id)
+            )
+            if cur.rowcount == 0:
+                return False
+            await conn.execute(
+                "UPDATE goals SET updated_at = ? WHERE id = ?", (utc_now(), goal_id)
+            )
+            return True
+
     # ------------------------------------------------------------- interactions
     async def create_interaction(
         self,

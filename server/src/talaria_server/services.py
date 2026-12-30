@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import mimetypes
@@ -13,6 +14,13 @@ from typing import Any
 from talaria_server.config import Settings
 from talaria_server.db import Event, Repository, utc_now
 from talaria_server.events import EventBus
+from talaria_server.goal_context import (
+    GOAL_INDEX_MAX_CHARS,
+    days_since_activity,
+    format_goal_followups,
+    format_goal_index,
+    parse_iso,
+)
 from talaria_server.hermes import HermesError
 
 from .db.repository import public_attachment
@@ -636,6 +644,636 @@ class Services:
         )
         await self.emit("profile.updated", profile)
         return profile
+
+    # --------------------------------------------------------------------- goals
+    GOAL_STATUSES = ("active", "completed")
+    GOAL_ENTRY_TYPES = ("note", "milestone", "adjustment", "review")
+
+    @staticmethod
+    def _public_goal(goal: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "id": goal["id"],
+            "parent_id": goal.get("parent_id"),
+            "category": goal.get("category", "custom"),
+            "title": goal["title"],
+            "description": goal.get("description") or "",
+            "status": goal.get("status", "active"),
+            "progress": goal.get("progress"),
+            "allow_proactive": bool(goal.get("allow_proactive", True)),
+            "created_at": goal.get("created_at"),
+            "updated_at": goal.get("updated_at"),
+        }
+
+    @staticmethod
+    def _public_goal_log(log: dict[str, Any], *, subgoal_title: str | None = None) -> dict[str, Any]:
+        return {
+            "id": log["id"],
+            "goal_id": log["goal_id"],
+            "content_md": log.get("content_md") or "",
+            "author": log.get("author", "user"),
+            "entry_type": log.get("entry_type", "note"),
+            "created_at": log.get("created_at"),
+            "subgoal_title": subgoal_title,
+        }
+
+    @staticmethod
+    def _max_timestamp(values: list[str | None]) -> str | None:
+        best: str | None = None
+        best_dt = None
+        for value in values:
+            if not value:
+                continue
+            parsed = parse_iso(str(value))
+            if parsed is None:
+                if best is None:
+                    best = str(value)
+                continue
+            if best_dt is None or parsed > best_dt:
+                best_dt = parsed
+                best = str(value)
+        return best
+
+    @staticmethod
+    def _log_sort_key(log: dict[str, Any]) -> tuple[Any, int]:
+        parsed = parse_iso(log.get("created_at"))
+        return (parsed.timestamp() if parsed else 0.0, int(log.get("id") or 0))
+
+    async def _load_goal_tree(self) -> dict[str, Any]:
+        goals = await self.repo.list_all_goals()
+        by_id = {int(goal["id"]): goal for goal in goals}
+        children: dict[int, list[dict[str, Any]]] = {}
+        top_level: list[dict[str, Any]] = []
+        for goal in goals:
+            parent_id = goal.get("parent_id")
+            if parent_id is None or int(parent_id) not in by_id:
+                top_level.append(goal)
+            else:
+                children.setdefault(int(parent_id), []).append(goal)
+        stats = await self.repo.goal_log_stats()
+        latest_ids = [
+            int(entry["latest_log_id"])
+            for entry in stats.values()
+            if entry.get("latest_log_id") is not None
+        ]
+        latest_logs = await self.repo.get_goal_logs_by_ids(latest_ids)
+        return {
+            "goals": goals,
+            "by_id": by_id,
+            "top_level": top_level,
+            "children": children,
+            "stats": stats,
+            "latest_logs": latest_logs,
+        }
+
+    @staticmethod
+    def _goal_scope_ids(
+        goal: dict[str, Any],
+        children: dict[int, list[dict[str, Any]]],
+        *,
+        include_subgoals: bool = True,
+    ) -> list[int]:
+        ids = [int(goal["id"])]
+        if include_subgoals and goal.get("parent_id") is None:
+            ids.extend(int(child["id"]) for child in children.get(int(goal["id"]), []))
+        return ids
+
+    def _goal_last_activity(
+        self,
+        goal: dict[str, Any],
+        children: dict[int, list[dict[str, Any]]],
+        stats: dict[int, dict[str, Any]],
+        *,
+        include_subgoals: bool = True,
+    ) -> str | None:
+        scope = self._goal_scope_ids(goal, children, include_subgoals=include_subgoals)
+        values: list[str | None] = [goal.get("updated_at"), goal.get("created_at")]
+        for child in children.get(int(goal["id"]), []) if include_subgoals else []:
+            values.extend([child.get("updated_at"), child.get("created_at")])
+        for gid in scope:
+            values.append((stats.get(gid) or {}).get("last_log_at"))
+        return self._max_timestamp(values)
+
+    def _goal_summary(
+        self,
+        goal: dict[str, Any],
+        tree: dict[str, Any],
+        *,
+        include_subgoals: bool = True,
+    ) -> dict[str, Any]:
+        children_map = tree["children"]
+        stats = tree["stats"]
+        latest_logs = tree["latest_logs"]
+        child_rows = children_map.get(int(goal["id"]), []) if include_subgoals else []
+        scope_ids = self._goal_scope_ids(goal, children_map, include_subgoals=include_subgoals)
+        subgoal_titles = {int(child["id"]): child["title"] for child in child_rows}
+
+        log_count = 0
+        latest_log: dict[str, Any] | None = None
+        for gid in scope_ids:
+            stat = stats.get(gid) or {}
+            log_count += int(stat.get("log_count") or 0)
+            log_id = stat.get("latest_log_id")
+            if log_id is not None:
+                raw_log = latest_logs.get(int(log_id))
+                if raw_log is None:
+                    continue
+                candidate = self._public_goal_log(
+                    raw_log, subgoal_title=subgoal_titles.get(int(raw_log["goal_id"]))
+                )
+                if latest_log is None or self._log_sort_key(candidate) > self._log_sort_key(latest_log):
+                    latest_log = candidate
+
+        subgoals: list[dict[str, Any]] = []
+        for child in child_rows:
+            child_id = int(child["id"])
+            child_stat = stats.get(child_id) or {}
+            child_latest_raw = None
+            if child_stat.get("latest_log_id") is not None:
+                child_latest_raw = latest_logs.get(int(child_stat["latest_log_id"]))
+            child_latest = (
+                self._public_goal_log(child_latest_raw, subgoal_title=child["title"])
+                if child_latest_raw is not None
+                else None
+            )
+            subgoals.append(
+                {
+                    **self._public_goal(child),
+                    "subgoals": [],
+                    "log_count": int(child_stat.get("log_count") or 0),
+                    "latest_log": child_latest,
+                    "last_activity_at": self._max_timestamp(
+                        [
+                            child.get("updated_at"),
+                            child.get("created_at"),
+                            child_stat.get("last_log_at"),
+                        ]
+                    ),
+                }
+            )
+
+        return {
+            **self._public_goal(goal),
+            "subgoals": subgoals,
+            "latest_log": latest_log,
+            "log_count": log_count,
+            "last_activity_at": self._goal_last_activity(
+                goal, children_map, stats, include_subgoals=include_subgoals
+            ),
+        }
+
+    async def _active_goal_count(self, tree: dict[str, Any] | None = None) -> int:
+        if tree is None:
+            tree = await self._load_goal_tree()
+        return sum(
+            1
+            for goal in tree["top_level"]
+            if goal.get("status", "active") == "active"
+        )
+
+    async def _goal_detail_summary(
+        self, goal_id: int, tree: dict[str, Any] | None = None
+    ) -> dict[str, Any] | None:
+        if tree is None:
+            tree = await self._load_goal_tree()
+        goal = tree["by_id"].get(int(goal_id))
+        if goal is None:
+            return None
+        if goal.get("parent_id") is None:
+            return self._goal_summary(goal, tree, include_subgoals=True)
+        # Subgoal summaries still expose their own aggregated activity.
+        summary = self._goal_summary(goal, tree, include_subgoals=False)
+        return summary
+
+    @staticmethod
+    def _validate_goal_status(status: Any) -> str:
+        if status not in ("active", "completed"):
+            raise ValueError("status 必须为 active 或 completed")
+        return str(status)
+
+    @staticmethod
+    def _validate_entry_type(entry_type: Any) -> str:
+        if entry_type not in ("note", "milestone", "adjustment", "review"):
+            raise ValueError("entry_type 必须为 note、milestone、adjustment 或 review")
+        return str(entry_type)
+
+    @staticmethod
+    def _validate_author(author: Any) -> str:
+        if author not in ("user", "agent"):
+            raise ValueError("author 必须为 user 或 agent")
+        return str(author)
+
+    @staticmethod
+    def _clean_goal_title(title: Any) -> str:
+        if not isinstance(title, str) or not title.strip():
+            raise ValueError("目标标题不能为空")
+        return title.strip()
+
+    async def list_goals(self, status: str = "active") -> dict[str, Any]:
+        if status not in ("active", "completed", "all"):
+            raise ValueError("status 必须为 active、completed 或 all")
+        tree = await self._load_goal_tree()
+        items: list[dict[str, Any]] = []
+        for goal in tree["top_level"]:
+            if status != "all" and goal.get("status", "active") != status:
+                continue
+            items.append(self._goal_summary(goal, tree, include_subgoals=True))
+        items.sort(
+            key=lambda item: (
+                parse_iso(item.get("last_activity_at")) or parse_iso("1970-01-01T00:00:00Z"),
+                int(item["id"]),
+            ),
+            reverse=True,
+        )
+        active_count = await self._active_goal_count(tree)
+        return {"items": items, "count": len(items), "active_count": active_count}
+
+    async def get_goal_detail(
+        self,
+        goal_id: int,
+        *,
+        limit: int = 30,
+        before_id: int | None = None,
+    ) -> dict[str, Any]:
+        tree = await self._load_goal_tree()
+        goal = tree["by_id"].get(int(goal_id))
+        if goal is None:
+            raise NotFound(f"goal {goal_id}")
+        scope_ids = self._goal_scope_ids(goal, tree["children"], include_subgoals=True)
+        child_rows = tree["children"].get(int(goal["id"]), []) if goal.get("parent_id") is None else []
+        titles = {int(child["id"]): child["title"] for child in child_rows}
+        clamped_limit = max(1, min(int(limit), 100))
+        rows = await self.repo.list_goal_logs(
+            scope_ids, limit=clamped_limit + 1, before_id=before_id
+        )
+        has_more = len(rows) > clamped_limit
+        logs = [
+            self._public_goal_log(row, subgoal_title=titles.get(int(row["goal_id"])))
+            for row in rows[:clamped_limit]
+        ]
+        return {
+            **self._goal_summary(goal, tree),
+            "logs": logs,
+            "has_more": has_more,
+        }
+
+    async def create_goal(
+        self,
+        *,
+        title: str,
+        description: str = "",
+        parent_id: int | None = None,
+        status: str = "active",
+        progress: float | None = None,
+        allow_proactive: bool = True,
+    ) -> dict[str, Any]:
+        cleaned_title = self._clean_goal_title(title)
+        validated_status = self._validate_goal_status(status)
+        if parent_id is not None:
+            parent = await self.repo.get_goal(int(parent_id))
+            if parent is None:
+                raise NotFound(f"parent goal {parent_id}")
+            if parent.get("parent_id") is not None:
+                raise ValueError("目标最多支持两层：不能给子目标再创建子目标")
+        numeric_progress = None if progress is None else float(progress)
+        async with self.repo.db.transaction():
+            goal = await self.repo.create_goal(
+                title=cleaned_title,
+                description=description or "",
+                parent_id=int(parent_id) if parent_id is not None else None,
+                status=validated_status,
+                progress=numeric_progress,
+                allow_proactive=bool(allow_proactive),
+            )
+            tree = await self._load_goal_tree()
+            summary = await self._goal_detail_summary(goal["id"], tree)
+            assert summary is not None
+            active_count = await self._active_goal_count(tree)
+            event = await self.repo.append_event(
+                "goal.created",
+                {
+                    "goal": summary,
+                    "goal_id": goal["id"],
+                    "parent_id": goal.get("parent_id"),
+                    "active_count": active_count,
+                },
+            )
+        await self.bus.publish(event)
+        return summary
+
+    async def update_goal(self, goal_id: int, changes: dict[str, Any]) -> dict[str, Any]:
+        cleaned: dict[str, Any] = {}
+        if "title" in changes:
+            cleaned["title"] = self._clean_goal_title(changes["title"])
+        if "description" in changes:
+            value = changes["description"]
+            cleaned["description"] = "" if value is None else str(value)
+        if "status" in changes:
+            cleaned["status"] = self._validate_goal_status(changes["status"])
+        if "progress" in changes:
+            value = changes["progress"]
+            cleaned["progress"] = None if value is None else float(value)
+        if "allow_proactive" in changes:
+            cleaned["allow_proactive"] = bool(changes["allow_proactive"])
+        if "parent_id" in changes:
+            new_parent = changes["parent_id"]
+            cleaned["parent_id"] = int(new_parent) if new_parent is not None else None
+
+        async with self.repo.db.transaction():
+            existing = await self.repo.get_goal(int(goal_id))
+            if existing is None:
+                raise NotFound(f"goal {goal_id}")
+            if "parent_id" in cleaned and cleaned["parent_id"] != existing.get("parent_id"):
+                new_parent_id = cleaned["parent_id"]
+                if new_parent_id is not None:
+                    if new_parent_id == int(goal_id):
+                        raise ValueError("目标不能成为自己的子目标")
+                    parent = await self.repo.get_goal(new_parent_id)
+                    if parent is None:
+                        raise NotFound(f"parent goal {new_parent_id}")
+                    if parent.get("parent_id") is not None:
+                        raise ValueError("目标最多支持两层：父目标必须为顶层目标")
+                    children = await self.repo.list_goal_children(int(goal_id))
+                    if children:
+                        raise ValueError("已有子目标的目标不能移动为子目标")
+            updated = await self.repo.update_goal(int(goal_id), cleaned)
+            if updated is None:
+                raise NotFound(f"goal {goal_id}")
+            tree = await self._load_goal_tree()
+            summary = await self._goal_detail_summary(goal_id, tree)
+            assert summary is not None
+            active_count = await self._active_goal_count(tree)
+            event = None
+            if cleaned:
+                event = await self.repo.append_event(
+                    "goal.updated",
+                    {
+                        "goal": summary,
+                        "goal_id": int(goal_id),
+                        "parent_id": updated.get("parent_id"),
+                        "changes": cleaned,
+                        "active_count": active_count,
+                    },
+                )
+        if event is not None:
+            await self.bus.publish(event)
+        return summary
+
+    async def delete_goal(self, goal_id: int) -> dict[str, Any]:
+        async with self.repo.db.transaction():
+            existing = await self.repo.get_goal(int(goal_id))
+            if existing is None:
+                raise NotFound(f"goal {goal_id}")
+            deleted_ids = await self.repo.delete_goal(int(goal_id))
+            if not deleted_ids:
+                raise NotFound(f"goal {goal_id}")
+            tree = await self._load_goal_tree()
+            active_count = await self._active_goal_count(tree)
+            event = await self.repo.append_event(
+                "goal.deleted",
+                {
+                    "goal_id": int(goal_id),
+                    "deleted_goal_ids": deleted_ids,
+                    "parent_id": existing.get("parent_id"),
+                    "active_count": active_count,
+                },
+            )
+        await self.bus.publish(event)
+        return {
+            "deleted": True,
+            "goal_id": int(goal_id),
+            "deleted_goal_ids": deleted_ids,
+            "active_count": active_count,
+        }
+
+    async def add_goal_log(
+        self,
+        goal_id: int,
+        *,
+        content_md: str,
+        entry_type: str = "note",
+        author: str = "user",
+    ) -> dict[str, Any]:
+        if not isinstance(content_md, str) or not content_md.strip():
+            raise ValueError("动态内容不能为空")
+        validated_entry = self._validate_entry_type(entry_type)
+        validated_author = self._validate_author(author)
+        async with self.repo.db.transaction():
+            goal = await self.repo.get_goal(int(goal_id))
+            if goal is None:
+                raise NotFound(f"goal {goal_id}")
+            log = await self.repo.add_goal_log(
+                int(goal_id),
+                content_md.strip(),
+                author=validated_author,
+                entry_type=validated_entry,
+            )
+            subgoal_title = goal["title"] if goal.get("parent_id") is not None else None
+            public_log = self._public_goal_log(log, subgoal_title=subgoal_title)
+            tree = await self._load_goal_tree()
+            active_count = await self._active_goal_count(tree)
+            event = await self.repo.append_event(
+                "goal.log_created",
+                {
+                    "goal_id": int(goal_id),
+                    "log_id": log["id"],
+                    "log": public_log,
+                    "active_count": active_count,
+                },
+            )
+        await self.bus.publish(event)
+        return public_log
+
+    async def update_goal_log(
+        self,
+        goal_id: int,
+        log_id: int,
+        changes: dict[str, Any],
+    ) -> dict[str, Any]:
+        cleaned: dict[str, Any] = {}
+        if "content_md" in changes:
+            value = changes["content_md"]
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError("动态内容不能为空")
+            cleaned["content_md"] = value.strip()
+        if "entry_type" in changes:
+            cleaned["entry_type"] = self._validate_entry_type(changes["entry_type"])
+        async with self.repo.db.transaction():
+            goal = await self.repo.get_goal(int(goal_id))
+            if goal is None:
+                raise NotFound(f"goal {goal_id}")
+            existing = await self.repo.get_goal_log(int(goal_id), int(log_id))
+            if existing is None:
+                raise NotFound(f"goal log {log_id}")
+            updated = await self.repo.update_goal_log(int(goal_id), int(log_id), cleaned)
+            if updated is None:
+                raise NotFound(f"goal log {log_id}")
+            subgoal_title = goal["title"] if goal.get("parent_id") is not None else None
+            public_log = self._public_goal_log(updated, subgoal_title=subgoal_title)
+            tree = await self._load_goal_tree()
+            active_count = await self._active_goal_count(tree)
+            event = None
+            if cleaned:
+                event = await self.repo.append_event(
+                    "goal.log_updated",
+                    {
+                        "goal_id": int(goal_id),
+                        "log_id": int(log_id),
+                        "log": public_log,
+                        "changes": cleaned,
+                        "active_count": active_count,
+                    },
+                )
+        if event is not None:
+            await self.bus.publish(event)
+        return public_log
+
+    async def delete_goal_log(self, goal_id: int, log_id: int) -> dict[str, Any]:
+        async with self.repo.db.transaction():
+            goal = await self.repo.get_goal(int(goal_id))
+            if goal is None:
+                raise NotFound(f"goal {goal_id}")
+            existing = await self.repo.get_goal_log(int(goal_id), int(log_id))
+            if existing is None:
+                raise NotFound(f"goal log {log_id}")
+            deleted = await self.repo.delete_goal_log(int(goal_id), int(log_id))
+            if not deleted:
+                raise NotFound(f"goal log {log_id}")
+            subgoal_title = goal["title"] if goal.get("parent_id") is not None else None
+            public_log = self._public_goal_log(existing, subgoal_title=subgoal_title)
+            tree = await self._load_goal_tree()
+            active_count = await self._active_goal_count(tree)
+            event = await self.repo.append_event(
+                "goal.log_deleted",
+                {
+                    "goal_id": int(goal_id),
+                    "log_id": int(log_id),
+                    "log": public_log,
+                    "active_count": active_count,
+                },
+            )
+        await self.bus.publish(event)
+        return {
+            "deleted": True,
+            "goal_id": int(goal_id),
+            "log_id": int(log_id),
+            "active_count": active_count,
+        }
+
+    async def goal_overview(
+        self,
+        status: str = "active",
+        *,
+        include_subgoals: bool = True,
+        recent_logs_per_goal: int = 3,
+        proactive_only: bool = False,
+    ) -> list[dict[str, Any]]:
+        if status not in ("active", "completed", "all"):
+            raise ValueError("status 必须为 active、completed 或 all")
+        tree = await self._load_goal_tree()
+        if proactive_only:
+            # Filter before computing the latest log and last activity for each parent.
+            tree["children"] = {
+                gid: [child for child in children if child["allow_proactive"]]
+                for gid, children in tree["children"].items()
+            }
+            tree["top_level"] = [g for g in tree["top_level"] if g["allow_proactive"]]
+        per_goal = max(0, min(int(recent_logs_per_goal), 20))
+        now = parse_iso(utc_now())
+        results: list[dict[str, Any]] = []
+        for goal in tree["top_level"]:
+            if status != "all" and goal.get("status", "active") != status:
+                continue
+            summary = self._goal_summary(goal, tree, include_subgoals=include_subgoals)
+            scope_ids = self._goal_scope_ids(
+                goal, tree["children"], include_subgoals=include_subgoals
+            )
+            child_rows = (
+                tree["children"].get(int(goal["id"]), []) if include_subgoals else []
+            )
+            titles = {int(child["id"]): child["title"] for child in child_rows}
+            recent_logs: list[dict[str, Any]] = []
+            if per_goal > 0:
+                rows = await self.repo.list_goal_logs(scope_ids, limit=per_goal)
+                recent_logs = [
+                    self._public_goal_log(row, subgoal_title=titles.get(int(row["goal_id"])))
+                    for row in rows
+                ]
+            latest_log = recent_logs[0] if recent_logs else summary.get("latest_log")
+            summary["latest_log"] = latest_log
+            summary["recent_logs"] = recent_logs
+            summary["days_since_activity"] = days_since_activity(
+                summary.get("last_activity_at"), now
+            )
+            results.append(summary)
+        results.sort(
+            key=lambda item: (
+                parse_iso(item.get("last_activity_at")) or parse_iso("1970-01-01T00:00:00Z"),
+                int(item["id"]),
+            ),
+            reverse=True,
+        )
+        return results
+
+    async def active_goal_followup_context(self) -> str:
+        proactive = await self.goal_overview(
+            status="active", include_subgoals=True, recent_logs_per_goal=1, proactive_only=True
+        )
+        if not proactive:
+            return ""
+        now = parse_iso(utc_now())
+        assert now is not None
+        return format_goal_followups(proactive, now)
+
+    @staticmethod
+    def _goal_signature(overview: list[dict[str, Any]]) -> str:
+        payload = []
+        for goal in overview:
+            payload.append(
+                [
+                    goal.get("id"),
+                    goal.get("parent_id"),
+                    goal.get("title"),
+                    goal.get("description"),
+                    goal.get("status"),
+                    bool(goal.get("allow_proactive")),
+                    goal.get("updated_at"),
+                    goal.get("log_count"),
+                    (goal.get("latest_log") or {}).get("id"),
+                    (goal.get("latest_log") or {}).get("content_md"),
+                    [
+                        [
+                            sub.get("id"),
+                            sub.get("title"),
+                            sub.get("status"),
+                            sub.get("updated_at"),
+                            sub.get("log_count"),
+                        ]
+                        for sub in (goal.get("subgoals") or [])
+                    ],
+                ]
+            )
+        encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True)
+        return hashlib.sha1(encoded.encode("utf-8")).hexdigest()
+
+    async def goal_index_for_segment(self, segment_id: int) -> tuple[str, str] | None:
+        """Return the index and its snapshot signature for a pending turn."""
+        overview = await self.goal_overview(
+            status="active", include_subgoals=True, recent_logs_per_goal=0
+        )
+        if not overview:
+            return None
+        signature = self._goal_signature(overview)
+        key = f"goal_index_injected::{int(segment_id)}"
+        previous = await self.repo.get_app_setting(key)
+        if previous == signature:
+            return None
+        text = format_goal_index(overview, max_chars=GOAL_INDEX_MAX_CHARS)
+        if not text:
+            return None
+        return text, signature
+
+    async def mark_goal_index_injected(self, segment_id: int, signature: str) -> None:
+        await self.repo.set_app_setting(f"goal_index_injected::{int(segment_id)}", signature)
 
 
 def sse_event(payload: dict[str, Any]) -> str:

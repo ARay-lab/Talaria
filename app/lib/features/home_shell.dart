@@ -23,6 +23,7 @@ import '../core/ui_primitives.dart';
 import 'chat/chat_page.dart';
 import 'chat/message_bubble.dart';
 import 'feed/feed_page.dart' as feed_page;
+import 'goals/goals_page.dart';
 import 'settings/settings_page.dart';
 import 'share/share_intake_sheet.dart';
 
@@ -54,7 +55,8 @@ class _HomeShellState extends ConsumerState<HomeShell> {
       if (!mounted) return;
       final chat = ref.read(chatControllerProvider.notifier);
       final feed = ref.read(feedControllerProvider.notifier);
-      await Future.wait([chat.initialize(), feed.initialize()]);
+      final goals = ref.read(goalsControllerProvider.notifier);
+      await Future.wait([chat.initialize(), feed.initialize(), goals.initialize()]);
       if (!mounted) return;
       _connectRealtime(ref.read(configProvider));
       await _checkPendingShare();
@@ -112,6 +114,8 @@ class _HomeShellState extends ConsumerState<HomeShell> {
       ref.read(chatControllerProvider.notifier).applyRealtimeEvent(envelope);
     } else if (type.startsWith('feed.')) {
       unawaited(ref.read(feedControllerProvider.notifier).refresh(preserveError: true));
+    } else if (type.startsWith('goal.')) {
+      ref.read(goalsControllerProvider.notifier).applyRealtimeEvent(envelope);
     } else if (type == 'profile.updated') {
       ref.invalidate(profileProvider);
     } else if (type == 'server.health') {
@@ -477,6 +481,9 @@ class _HomeShellState extends ConsumerState<HomeShell> {
     final config = ref.watch(configProvider);
     final chat = ref.watch(chatControllerProvider);
     final feed = ref.watch(feedControllerProvider);
+    final activeGoalCount = ref.watch(
+      goalsControllerProvider.select((state) => state.activeCount),
+    );
     final profile = ref.watch(profileProvider).value;
     final p = context.talaria;
 
@@ -499,6 +506,7 @@ class _HomeShellState extends ConsumerState<HomeShell> {
           }),
         );
         unawaited(ref.read(feedControllerProvider.notifier).resetAndLoad());
+        unawaited(ref.read(goalsControllerProvider.notifier).resetAndLoad());
       } else {
         unawaited(
           NativeBridge.syncConfig(
@@ -516,6 +524,7 @@ class _HomeShellState extends ConsumerState<HomeShell> {
     final hasActiveHint = chat.command.isNotEmpty || chat.activity.isNotEmpty || chat.streaming;
     final chatTopPadding = statusBarHeight + (hasActiveHint ? 118.0 : 102.0);
     final feedTopPadding = statusBarHeight + 66.0;
+    final goalsTopPadding = statusBarHeight + 66.0;
     const statusBarFadeExtra = 14.0;
     final statusBarScrimHeight = statusBarHeight + statusBarFadeExtra;
     final connectionStatus = ref.watch(serverConnectionStatusProvider);
@@ -540,7 +549,14 @@ class _HomeShellState extends ConsumerState<HomeShell> {
             setState(() => _drawerOpen = opened);
           }
         },
-        drawer: _buildDrawer(context, config, unread, connectionStatus, health),
+        drawer: _buildDrawer(
+          context,
+          config,
+          unread,
+          activeGoalCount,
+          connectionStatus,
+          health,
+        ),
         body: Stack(
           children: [
             Positioned.fill(
@@ -602,6 +618,13 @@ class _HomeShellState extends ConsumerState<HomeShell> {
                       },
                       onOpenSettings: () => unawaited(_openSettings()),
                     ),
+                    GoalsPage(
+                      topContentPadding: goalsTopPadding,
+                      onOpenChat: () {
+                        _dismissKeyboard();
+                        setState(() => _index = 0);
+                      },
+                    ),
                   ],
                 ),
               ),
@@ -656,6 +679,15 @@ class _HomeShellState extends ConsumerState<HomeShell> {
                 onTapAssistant: _openAssistantStatusSheet,
                 onChatMenu: _onChatMenu,
                 onRefreshFeed: () => ref.read(feedControllerProvider.notifier).refresh(),
+                onCreateGoal: () => unawaited(
+                  showGoalCreateSheet(
+                    context,
+                    onOpenChat: () {
+                      _dismissKeyboard();
+                      setState(() => _index = 0);
+                    },
+                  ),
+                ),
               ),
             ),
           ],
@@ -668,6 +700,7 @@ class _HomeShellState extends ConsumerState<HomeShell> {
     BuildContext context,
     AppConfig config,
     int unread,
+    int activeGoalCount,
     ServerConnectionStatus connectionStatus,
     ServerHealthStatus health,
   ) {
@@ -739,6 +772,14 @@ class _HomeShellState extends ConsumerState<HomeShell> {
                     onTap: () => go(1),
                   ),
                   _DrawerItem(
+                    icon: Icons.flag_rounded,
+                    inactiveIcon: Icons.flag_outlined,
+                    label: '目标',
+                    badge: activeGoalCount,
+                    selected: _index == 2,
+                    onTap: () => go(2),
+                  ),
+                  _DrawerItem(
                     icon: Icons.inbox_rounded,
                     inactiveIcon: Icons.inbox_outlined,
                     label: '空间收件箱',
@@ -753,13 +794,6 @@ class _HomeShellState extends ConsumerState<HomeShell> {
                     icon: Icons.lightbulb_outline_rounded,
                     inactiveIcon: Icons.lightbulb_outline_rounded,
                     label: '点子',
-                    subtitle: '即将推出',
-                    enabled: false,
-                  ),
-                  const _DrawerItem(
-                    icon: Icons.flag_outlined,
-                    inactiveIcon: Icons.flag_outlined,
-                    label: '目标',
                     subtitle: '即将推出',
                     enabled: false,
                   ),
@@ -841,6 +875,7 @@ class _FloatingTopBar extends StatelessWidget {
     required this.onTapAssistant,
     required this.onChatMenu,
     required this.onRefreshFeed,
+    required this.onCreateGoal,
   });
 
   final int index;
@@ -854,6 +889,7 @@ class _FloatingTopBar extends StatelessWidget {
   final VoidCallback onTapAssistant;
   final ValueChanged<String> onChatMenu;
   final VoidCallback onRefreshFeed;
+  final VoidCallback onCreateGoal;
 
   static const double _avatarSize = 58.0;
   static const double _buttonHitSize = 48.0;
@@ -896,8 +932,12 @@ class _FloatingTopBar extends StatelessWidget {
                       avatarSize: _avatarSize,
                       onTap: onTapAssistant,
                     ),
-                  _ => Text(
+                  1 => Text(
                       '动态',
+                      style: textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
+                    ),
+                  _ => Text(
+                      '目标',
                       style: textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
                     ),
                 },
@@ -910,11 +950,17 @@ class _FloatingTopBar extends StatelessWidget {
                       hasCompact: hasCompact,
                       onSelected: onChatMenu,
                     )
-                  : FloatingCircleButton(
-                      tooltip: '刷新动态',
-                      onPressed: onRefreshFeed,
-                      icon: const Icon(Icons.refresh_rounded),
-                    ),
+                  : index == 1
+                      ? FloatingCircleButton(
+                          tooltip: '刷新动态',
+                          onPressed: onRefreshFeed,
+                          icon: const Icon(Icons.refresh_rounded),
+                        )
+                      : FloatingCircleButton(
+                          tooltip: '新建目标',
+                          onPressed: onCreateGoal,
+                          icon: const Icon(Icons.add_rounded),
+                        ),
             ),
           ],
         ),
