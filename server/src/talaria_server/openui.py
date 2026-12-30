@@ -12,6 +12,7 @@ from .interactions import (
     _Call,
     _Ref,
     _StatementParser,
+    _resolve,
     _scan_statements,
     parse_openui_metadata,
 )
@@ -71,14 +72,22 @@ def _parse_block_defs(raw: str) -> tuple[str, dict[str, Any]] | None:
 
     defs = try_parse(cleaned)
     if "root" in defs:
-        return cleaned, defs
+        try:
+            root = _resolve(defs["root"], defs)
+        except RecursionError:
+            return None
+        return (cleaned, defs) if isinstance(root, _Call) else None
+    # A malformed explicit root must not promote a detached action to root.
+    if re.search(r"(?m)^\s*root\s*=", cleaned):
+        return None
     if not defs and _BARE_CALL_PREFIX_RE.match(cleaned):
         wrapped = f"root = {cleaned}"
         wrapped_defs = try_parse(wrapped)
-        if "root" in wrapped_defs:
+        if isinstance(wrapped_defs.get("root"), _Call):
             return wrapped, wrapped_defs
     if defs:
-        # Dart resolves only an explicit root. Preserve a single named card.
+        # Dart resolves only an explicit root. Preserve a named card, including
+        # any component definitions it references.
         name = next(iter(defs))
         if isinstance(defs[name], _Call):
             return f"root = {name}\n{cleaned}", {"root": _Ref(name), **defs}

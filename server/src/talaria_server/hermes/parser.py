@@ -94,8 +94,10 @@ def _error_message(payload: dict[str, Any], fallback: str = "Hermes request fail
 
 
 class HermesParserState:
-    def __init__(self) -> None:
+    def __init__(self, run_id: str | None = None) -> None:
+        self.run_id = run_id
         self.last_seq = -1
+        self.replay_safe = True
         self.tool_names: dict[str, str] = {}
         self.commentary_ids: set[str] = set()
         self.emitted_commentary: set[str] = set()
@@ -130,7 +132,7 @@ def _parse_expires_at(value: Any) -> str | None:
     return None
 
 
-def _normalize_approval_request(
+def normalize_approval_request(
     payload: dict[str, Any], state: HermesParserState
 ) -> dict[str, Any]:
     request_id = str(payload.get("request_id") or payload.get("prompt_id") or "").strip()
@@ -237,7 +239,8 @@ def _normalize_approval_resolved(payload: dict[str, Any]) -> dict[str, Any]:
 
 
 def _dispatch_frame(
-    event_name: str | None, data_lines: list[str], state: HermesParserState
+    event_name: str | None, data_lines: list[str], state: HermesParserState,
+    event_id: int | None = None,
 ) -> list[HermesEvent]:
     if not data_lines:
         return []
@@ -251,8 +254,14 @@ def _dispatch_frame(
     if not isinstance(payload, dict):
         return []
 
+    # Reject foreign frames before advancing either the replay cursor or
+    # tool metadata. Older gateways may only provide the SSE id field.
+    if state.run_id and payload.get("run_id", state.run_id) != state.run_id:
+        return []
     seq = payload.get("seq")
-    if "run_id" in payload and isinstance(seq, int) and not isinstance(seq, bool):
+    if type(seq) is not int:
+        seq = event_id
+    if (state.run_id or "run_id" in payload) and seq is not None:
         if seq <= state.last_seq:
             return []
         state.last_seq = seq
@@ -260,8 +269,11 @@ def _dispatch_frame(
     run_id = payload.get("run_id") if isinstance(payload.get("run_id"), str) else None
     events: list[HermesEvent] = []
 
+    if frame_type == "replay.truncated":
+        return [HermesEvent(kind="replay_truncated", response_id=run_id)]
+
     if frame_type == "approval.request":
-        approval = _normalize_approval_request(payload, state)
+        approval = normalize_approval_request(payload, state)
         return [
             HermesEvent(
                 kind="approval_required",
@@ -272,6 +284,12 @@ def _dispatch_frame(
 
     if frame_type in {"approval.responded", "approval.settled", "approval.resolved"}:
         approval = _normalize_approval_resolved(payload)
+        if not approval["request_id"]:
+            # Only the legacy FIFO endpoint permits an untargeted response.
+            count = payload.get("resolved", 1)
+            if frame_type != "approval.responded" or type(count) is not int or count < 1:
+                return []
+            approval["resolved_count"] = count
         return [
             HermesEvent(
                 kind="approval_resolved",
@@ -283,17 +301,22 @@ def _dispatch_frame(
     if frame_type == "message.delta":
         delta = payload.get("delta")
         if isinstance(delta, str) and delta:
+            if seq is None:
+                state.replay_safe = False
             return [HermesEvent(kind="delta", text=delta, response_id=run_id)]
         return []
 
     if frame_type == "reasoning.available":
         return [HermesEvent(kind="reasoning", text=str(payload.get("text") or ""))]
 
-    if frame_type == "message.interim":
+    if frame_type == "message.interim" and not payload.get("already_streamed"):
         text = str(payload.get("text") or "").strip()
         if text:
             return [HermesEvent(kind="commentary", text=text, response_id=run_id)]
         return []
+
+    if seq is None and frame_type in {"tool.started", "tool.completed"}:
+        state.replay_safe = False
 
     if frame_type == "tool.started":
         name = str(payload.get("tool") or payload.get("name") or "tool")
@@ -540,23 +563,28 @@ async def iter_hermes_events(
 
     state = state or HermesParserState()
     event_name: str | None = None
+    event_id: int | None = None
     data_lines: list[str] = []
 
     async for raw_line in lines:
         line = raw_line.rstrip("\r\n")
         if line == "":
-            for event in _dispatch_frame(event_name, data_lines, state):
+            for event in _dispatch_frame(event_name, data_lines, state, event_id):
                 yield event
             event_name = None
+            event_id = None
             data_lines = []
             continue
         if line.startswith(":"):
             continue  # SSE comment / keepalive
         if line.startswith("event:"):
             event_name = line[6:].strip()
+        elif line.startswith("id:"):
+            value = line[3:].strip()
+            event_id = int(value) if value.isdecimal() and len(value) <= 20 else None
         elif line.startswith("data:"):
             data_lines.append(line[5:].lstrip())
 
     if data_lines:
-        for event in _dispatch_frame(event_name, data_lines, state):
+        for event in _dispatch_frame(event_name, data_lines, state, event_id):
             yield event

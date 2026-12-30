@@ -116,7 +116,7 @@ OpenUIActionDockItem? resolvePendingOpenUIDockItem(ChatState chat) {
     if (chat.cards.contains(cardId) || chat.dismissedDockCards.contains(cardId)) {
       return null;
     }
-    if (chat.turns.any((turnId) => turnId > msg.id) || chat.queuedMessages.isNotEmpty) {
+    if (chat.turns.isNotEmpty || chat.queuedMessages.isNotEmpty) {
       return null;
     }
     return OpenUIActionDockItem(
@@ -496,23 +496,12 @@ class _OpenUIDockBodyState extends ConsumerState<_OpenUIDockBody> {
     if (resolvePendingComposerDockItem(chat)?.id != widget.item.id) return;
     setState(() => _submitting = true);
     try {
-      final api = ref.read(apiProvider);
-      if (api == null || !api.turns) {
-        throw StateError('请升级服务端');
-      }
-      final result = await api
-          .postInteraction(
-            cardId: widget.item.id,
-            actionId: actionId,
-            payload: _buildPayload(extra),
-            messageId: widget.item.messageId > 0 ? widget.item.messageId : null,
-          )
-          .timeout(const Duration(seconds: 20));
-      if (!mounted || chat.generation != ref.read(chatControllerProvider).generation ||
-          !identical(api, ref.read(apiProvider))) {
-        return;
-      }
-      ref.read(chatControllerProvider.notifier).accept(result);
+      await ref.read(chatControllerProvider.notifier).submitDockCard(
+        cardId: widget.item.id,
+        messageId: widget.item.messageId,
+        actionId: actionId,
+        payload: _buildPayload(extra),
+      );
     } catch (error) {
       if (mounted) {
         final message = switch (error) {

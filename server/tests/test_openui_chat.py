@@ -340,3 +340,21 @@ async def test_interrupted_turn_never_persists_partial_dsl_or_active_actions(app
     assert "保留正文" in status["result"]["content_md"]
     assert "ActionButtons" not in status["result"]["content_md"]
     assert status["result"]["openui_dsl"] is None
+
+
+def test_inline_comments_and_spaced_calls_keep_referenced_controls():
+    result = extract_inline_openui(
+        '```openui\nroot = Card ([title, actions]) // main\n'
+        'title = Title("询问") # heading\nactions = ActionButtons ([Action("a", "选项")])\n```'
+    )
+    assert result.card_title == "询问"
+    assert parse_openui_metadata(result.openui_dsl).actions == {"a": "选项"}
+
+
+@pytest.mark.parametrize("root", ["missing", "root", "Card([]) trailing", "null", ""])
+def test_bad_root_never_promotes_an_unreferenced_action(root):
+    result = extract_inline_openui(
+        f'```openui\nroot = {root}\nactions = ActionButtons([Action("a", "执行")])\n```'
+    )
+    assert result.openui_dsl is None
+    assert result.content_md == "[卡片内容不完整]"

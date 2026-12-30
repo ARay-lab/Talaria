@@ -579,9 +579,15 @@ ResolvedMessageContent splitMessageOpenUI(Message message) {
       }
     }
 
+    if (segments.isEmpty && combinedInteractive == null) {
+      // A malformed structured block should not erase a legacy text fallback.
+      segments.add(ResolvedMessageSegment.markdown(
+        message.contentMd.trim().isEmpty ? '[卡片内容不完整]' : message.contentMd,
+      ));
+    }
     return ResolvedMessageContent(
       segments: segments,
-      hasMarkdownText: hasMarkdown,
+      hasMarkdownText: segments.any((s) => s.isMarkdown),
       hasDisplayOpenUI: hasDisplayOpenUI,
       interactive: combinedInteractive,
     );
@@ -604,11 +610,14 @@ ResolvedMessageContent splitMessageOpenUI(Message message) {
       hasDisplayOpenUI = true;
     }
     interactive = split.interactive;
+    if (segments.isEmpty && interactive == null) {
+      segments.add(const ResolvedMessageSegment.markdown('[卡片内容不完整]'));
+    }
   }
 
   return ResolvedMessageContent(
     segments: segments,
-    hasMarkdownText: hasMarkdown,
+    hasMarkdownText: segments.any((s) => s.isMarkdown),
     hasDisplayOpenUI: hasDisplayOpenUI,
     interactive: interactive,
   );
@@ -628,7 +637,8 @@ bool _isOpenUIInfoString(String info, String fenceChar) {
 /// Splits in-flight streaming assistant text so raw ```openui source never
 /// flashes in the streaming bubble.
 List<ResolvedMessageSegment> splitStreamingContent(String raw) {
-  if (!raw.contains('```') && !raw.contains('~~~')) {
+  if (!raw.contains('```') && !raw.contains('~~~') &&
+      !raw.endsWith('`') && !raw.endsWith('~')) {
     final trimmed = raw.trim();
     return trimmed.isEmpty ? const [] : [ResolvedMessageSegment.markdown(raw)];
   }
@@ -659,7 +669,7 @@ List<ResolvedMessageSegment> splitStreamingContent(String raw) {
       if (streaming) segments.add(const ResolvedMessageSegment.loadingCard());
       return;
     }
-    final source = RegExp(r'^[A-Za-z_]\w*\(').hasMatch(dsl) ? 'root = $dsl' : dsl;
+    final source = RegExp(r'^[A-Za-z_]\w*\s*\(').hasMatch(dsl) ? 'root = $dsl' : dsl;
     final doc = streaming ? parseOpenUIStreaming(source) : parseOpenUI(source);
     final split = splitOpenUIDocument(
       doc,
@@ -676,6 +686,9 @@ List<ResolvedMessageSegment> splitStreamingContent(String raw) {
     final rawLine = lines[index];
     final line = rawLine.endsWith('\r') ? rawLine.substring(0, rawLine.length - 1) : rawLine;
     if (!inFence) {
+      if (index == lines.length - 1 && RegExp(r'^ {0,3}(`{1,2}|~{1,2})$').hasMatch(line)) {
+        break;
+      }
       final match = _openFenceRegExp.firstMatch(line);
       if (match != null) {
         final token = match.group(1)!;

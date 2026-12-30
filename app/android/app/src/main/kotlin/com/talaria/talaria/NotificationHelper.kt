@@ -445,8 +445,9 @@ object NotificationHelper {
             .setPriority(NotificationCompat.PRIORITY_HIGH)
         if (avatar != null) builder.setLargeIcon(avatar)
         launchIntent(context, notificationId, targetId, false)?.let { builder.setContentIntent(it) }
-        if (approvalTag != null && approvalDeadlineMs != null) {
-            val remaining = approvalDeadlineMs - System.currentTimeMillis()
+        if (approvalTag != null) {
+            builder.setOnlyAlertOnce(true)
+            val remaining = approvalDeadlineMs?.minus(System.currentTimeMillis()) ?: 300_000L
             if (remaining <= 0) return
             builder.setTimeoutAfter(remaining)
         }

@@ -490,6 +490,65 @@ void main() {
   });
 
   group('Approval recovery across reconnect and background resume', () {
+    test('stale resume response cannot clear a newer realtime approval', () async {
+      final response = Completer<http.Response>();
+      const cfg = AppConfig(serverUrl: 'http://example.local', token: 'tok');
+      final api = TalariaApi(cfg, client: MockClient((_) => response.future));
+      final container = ProviderContainer(overrides: [
+        apiProvider.overrideWithValue(api),
+        chatControllerProvider.overrideWith(() => _SeededChatController(
+          const ChatState(turns: [42]),
+        )),
+      ]);
+      addTearDown(container.dispose);
+      final chat = container.read(chatControllerProvider.notifier);
+      final loading = chat.refreshOnResume();
+      chat.applyRealtimeEvent({
+        'type': 'turn.approval_required',
+        'payload': {'turn_id': 42, 'approval': _approvalJson(id: 'new')},
+      });
+      response.complete(http.Response(
+        '{"turn_id":42,"status":"running","pending_approval":null}', 200,
+      ));
+      await loading;
+      expect(container.read(chatControllerProvider).pendingApproval?.approvalId, 'new');
+    });
+
+    test('card submission remains single and accepts its receipt under an approval', () async {
+      final response = Completer<http.Response>();
+      var posts = 0;
+      const cfg = AppConfig(serverUrl: 'http://example.local', token: 'tok');
+      final api = TalariaApi(cfg, client: MockClient((_) {
+        posts++;
+        return response.future;
+      }))..turns = true;
+      final container = ProviderContainer(overrides: [
+        apiProvider.overrideWithValue(api),
+        chatControllerProvider.overrideWith(() => _SeededChatController(
+          const ChatState(turns: [42]),
+        )),
+      ]);
+      addTearDown(container.dispose);
+      final chat = container.read(chatControllerProvider.notifier);
+      Future<void> submit() => chat.submitDockCard(
+        cardId: 'message-20', messageId: 20, actionId: 'go', payload: {},
+      );
+      final first = submit();
+      await submit();
+      chat.dismissDockCard('message-20');
+      chat.applyRealtimeEvent({
+        'type': 'turn.approval_required',
+        'payload': {'turn_id': 42, 'approval': _approvalJson()},
+      });
+      response.complete(http.Response('{"card_id":"message-20"}', 201));
+      await first;
+      final state = container.read(chatControllerProvider);
+      expect(posts, 1);
+      expect(state.cards, contains('message-20'));
+      expect(state.dismissedDockCards, isEmpty);
+      expect(state.pendingApproval?.approvalId, 'req_1');
+    });
+
     test('late decisions and taps stay bound to the displayed request', () async {
       final previous = ToolApprovalRequest.fromJson(_approvalJson(id: 'old'));
       final next = _approvalJson(id: 'new');

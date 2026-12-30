@@ -11,7 +11,7 @@ import httpx
 
 from talaria_server.config import Settings
 
-from .parser import HermesEvent, HermesParserState, iter_hermes_events
+from .parser import HermesEvent, HermesParserState, iter_hermes_events, normalize_approval_request
 
 
 logger = logging.getLogger(__name__)
@@ -22,7 +22,7 @@ class HermesError(RuntimeError):
 
 
 class HermesApprovalConflict(HermesError):
-    """Hermes reported the approval is no longer pending or active (HTTP 409)."""
+    """Hermes reported the approval is no longer pending or active (HTTP 404/409)."""
 
 
 class HermesStreamInterrupted(HermesError):
@@ -405,6 +405,24 @@ class HermesClient:
         self._supports_runs_cache = supported
         return supported
 
+    async def _pending_run_prompts(
+        self, run_id: str, state: HermesParserState
+    ) -> AsyncIterator[HermesEvent]:
+        """Restore prompts lost from the retained prefix of an SSE replay."""
+        snapshot = await self.get_response(run_id)
+        if (not isinstance(snapshot, dict) or snapshot.get("run_id", run_id) != run_id
+                or snapshot.get("status") != "waiting_for_approval"):
+            return
+        controls = snapshot.get("pending_controls")
+        if not isinstance(controls, list):
+            controls = [snapshot.get("approval")]
+        for prompt in controls:
+            if not isinstance(prompt, dict) or prompt.get("kind", "approval") != "approval":
+                continue
+            approval = normalize_approval_request({**prompt, "run_id": run_id}, state)
+            if approval["request_id"]:
+                yield HermesEvent(kind="approval_required", response_id=run_id, approval=approval)
+
     async def _stream_interactive_run(
         self,
         text: str,
@@ -481,8 +499,10 @@ class HermesClient:
             max(360.0, float(self.settings.hermes_timeout_seconds)),
             connect=10.0,
         )
-        state = HermesParserState()
-        for attempt in range(3):
+        state = HermesParserState(run_id)
+        attempt = 0
+        while attempt < 3:
+            previous_seq = state.last_seq
             if attempt:
                 await asyncio.sleep(0.25 * attempt)
             stream_headers = {"Accept": "text/event-stream"}
@@ -497,14 +517,22 @@ class HermesClient:
                     async for event in iter_hermes_events(response.aiter_lines(), state=state):
                         if event.response_id and event.response_id != run_id:
                             continue
+                        if event.kind == "replay_truncated":
+                            async for prompt in self._pending_run_prompts(run_id, state):
+                                yield prompt
+                            continue
                         yield event
                         if event.kind in {"completed", "failed", "cancelled"}:
                             return
             except httpx.HTTPStatusError as exc:
                 if exc.response.status_code < 500:
                     break
-            except httpx.HTTPError:
+            except (httpx.HTTPError, ValueError):
                 pass
+            if not state.replay_safe:
+                # Reopening an unsequenced stream would append duplicate text.
+                break
+            attempt = 1 if state.last_seq > previous_seq else attempt + 1
         # ChatService reconciles a lost terminal event via GET /v1/runs/{id}.
 
     async def stream_turn(
@@ -596,7 +624,7 @@ class HermesClient:
             )
         except httpx.HTTPError as exc:
             raise HermesError("未确认 Hermes 审批结果，请刷新后核对") from exc
-        if response.status_code == 409:
+        if response.status_code in {404, 409}:
             raise HermesApprovalConflict(
                 _extract_error(response.content, response.status_code)
             )
@@ -614,8 +642,11 @@ class HermesClient:
         if data.get("status") == "already_resolved" or data.get("resolved") == 0:
             raise HermesApprovalConflict("Approval was already resolved")
         if (
-            (data.get("status") != "resolved" and data.get("resolved") != 1)
-            or data.get("prompt_id", data.get("request_id", request_id)) != request_id
+            data.get("status", "resolved") != "resolved"
+            or data.get("resolved", 1) != 1
+            or not ("status" in data or "resolved" in data)
+            or data.get("prompt_id", request_id) != request_id
+            or data.get("request_id", request_id) != request_id
             or data.get("run_id", run_id) != run_id
             or data.get("choice", choice) != choice
         ):

@@ -117,6 +117,7 @@ class Turn:
     hermes_text: str | None = None
     pending_approval: dict[str, Any] | None = None
     approval_timers: dict[str, asyncio.Task] = field(default_factory=dict)
+    approval_posts: dict[str, asyncio.Task] = field(default_factory=dict)
 
     def push(self, kind, **data):
         self.seq += 1
@@ -164,15 +165,17 @@ class ChatService:
         self._dispatcher: asyncio.Task | None = None
         self._cancel_tasks: set[asyncio.Task] = set()
         self._bg_tasks: set[asyncio.Task] = set()
-        self._approval_locks: weakref.WeakValueDictionary[int, asyncio.Lock] = weakref.WeakValueDictionary()
+        self._approval_locks: weakref.WeakValueDictionary[tuple[int, str], asyncio.Lock] = weakref.WeakValueDictionary()
         self.admission = asyncio.Lock()
         self.admission_count = 0
 
-    def _approval_lock(self, turn_id: int) -> asyncio.Lock:
-        lock = self._approval_locks.get(turn_id)
+    def _approval_lock(self, turn_id: int, request_id: str) -> asyncio.Lock:
+        # Only the matching SSE receipt must wait for the HTTP decision.
+        key = (turn_id, request_id)
+        lock = self._approval_locks.get(key)
         if lock is None:
             lock = asyncio.Lock()
-            self._approval_locks[turn_id] = lock
+            self._approval_locks[key] = lock
         return lock
 
     def _spawn_bg(self, coro) -> asyncio.Task:
@@ -220,8 +223,10 @@ class ChatService:
     ) -> dict[str, Any] | None:
         request_id = str(raw.get("request_id") or "").strip()
         run_id = str(raw.get("run_id") or turn.response_id or "").strip()
-        if not request_id or not run_id:
-            raise ValueError("Hermes 审批缺少请求或运行编号")
+        if not request_id or not run_id or (turn.response_id and run_id != turn.response_id):
+            if turn.response_id and hasattr(self.services.hermes, "stop_run"):
+                await self.services.hermes.stop_run(turn.response_id)
+            raise ValueError("Hermes 审批请求或运行编号无效")
         if run_id and not turn.response_id:
             turn.response_id = run_id
             async with self.repo.db.transaction() as conn:
@@ -244,7 +249,7 @@ class ChatService:
         else:
             expires_at = parsed_expires.isoformat(timespec="milliseconds")
 
-        async with self._approval_lock(turn.id):
+        async with self._approval_lock(turn.id, request_id):
             existing = await self.repo.db.fetchone(
                 "SELECT * FROM turn_approvals WHERE turn_id=? AND request_id=?",
                 (turn.id, request_id),
@@ -329,22 +334,13 @@ class ChatService:
     async def _settle_approval(
         self,
         turn_id: int,
-        request_id: str | None,
+        request_id: str,
         *,
         status: str,
         decision: str | None = None,
         reason: str | None = None,
     ) -> dict[str, Any] | None:
-        async with self._approval_lock(turn_id):
-            if not request_id:
-                # Legacy /approval without request_id consumes the FIFO head.
-                row = await self.repo.db.fetchone(
-                    "SELECT request_id FROM turn_approvals WHERE turn_id=? AND status='pending' "
-                    "ORDER BY id LIMIT 1", (turn_id,),
-                )
-                if not row:
-                    return None
-                request_id = row["request_id"]
+        async with self._approval_lock(turn_id, request_id):
             if status == "resolved" and decision is None:
                 # Authority approval.settled also fires on timeout, with no choice.
                 row = await self.repo.db.fetchone(
@@ -415,7 +411,7 @@ class ChatService:
             raise ValueError("decision 必须为 allow_once、allow_session 或 deny")
         if not request_id:
             raise ValueError("请提供审批请求编号")
-        async with self._approval_lock(tid):
+        async with self._approval_lock(tid, request_id):
             turn_row = await self.repo.db.fetchone("SELECT * FROM turns WHERE turn_id=?", (tid,))
             if turn_row is None:
                 raise TurnNotFound(tid)
@@ -434,16 +430,24 @@ class ChatService:
                     or turn_row["status"] != "running" or turn_row["result_id"] is not None
                     or turn.response_id != row["run_id"]):
                 raise Conflict("回合已结束，无法审批")
+            post = asyncio.create_task(self.services.hermes.submit_approval(
+                str(row["run_id"]), decision=decision, request_id=request_id,
+                execution_generation=row["execution_generation"],
+            ))
+            turn.approval_posts[request_id] = post
             try:
-                await self.services.hermes.submit_approval(
-                    str(row["run_id"]), decision=decision, request_id=request_id,
-                    execution_generation=row["execution_generation"],
-                )
+                await post
+            except asyncio.CancelledError:
+                if turn.stop.is_set() and not asyncio.current_task().cancelling():
+                    raise Conflict("回合已停止，审批结果未确认") from None
+                raise
             except HermesApprovalConflict as exc:
                 await self._settle_locked(
                     tid, request_id, status="expired", reason="upstream_not_pending"
                 )
                 raise Conflict("审批已失效或已在其他端处理") from exc
+            finally:
+                turn.approval_posts.pop(request_id, None)
             approval = await self._settle_locked(tid, request_id, status="resolved", decision=decision)
             return {"turn_id": tid, "approval": approval, "pending_approval": turn.pending_approval}
 
@@ -751,13 +755,21 @@ class ChatService:
                     if info.get("expired")
                     else ("cancelled" if info.get("cancelled") else "resolved")
                 )
-                await self._settle_approval(
-                    turn.id,
-                    info.get("request_id") or None,
-                    status=settled_status,
-                    decision=info.get("decision"),
-                    reason=info.get("reason"),
-                )
+                if info.get("request_id"):
+                    ids = [info["request_id"]]
+                else:
+                    # Snapshot FIFO membership before waiting for any competing
+                    # POST. A batch response must not consume later prompts.
+                    pending = await self.repo.db.fetchall(
+                        "SELECT request_id FROM turn_approvals WHERE turn_id=? "
+                        "AND status='pending' ORDER BY id", (turn.id,),
+                    )
+                    ids = [row["request_id"] for row in pending[:info.get("resolved_count", 1)]]
+                for request_id in ids:
+                    await self._settle_approval(
+                        turn.id, request_id, status=settled_status,
+                        decision=info.get("decision"), reason=info.get("reason"),
+                    )
             elif event.kind == "tool_started":
                 call_id = event.tool_call_id or f"tool-{len(tool_trace) + 1}"
                 item = {
@@ -936,6 +948,9 @@ class ChatService:
             logger.exception("turn=%s persistence failed", turn.id)
             turn.push("message.failed", error="保存回复失败，请刷新核对")
         finally:
+            for timer in turn.approval_timers.values():
+                timer.cancel()
+            turn.approval_timers.clear()
             self._active.pop(turn.id, None)
             self._resolve_turn_future(turn)
             logger.info(
@@ -1183,6 +1198,8 @@ class ChatService:
         if turn.committing or turn.state in TERMINAL or turn.stop.is_set():
             return False
         turn.stop.set()
+        for post in turn.approval_posts.values():
+            post.cancel()
         logger.info("turn=%s explicit stop", turn.id)
         if turn.upstream and not turn.upstream.done():
             turn.upstream.cancel()
@@ -1203,15 +1220,22 @@ class ChatService:
         cancel_tasks = list(self._cancel_tasks)
         for task in cancel_tasks:
             task.cancel()
+        # Let already-issued /stop requests finish before closing Hermes.
         bg_tasks = list(self._bg_tasks)
-        for task in bg_tasks:
-            task.cancel()
+        closing = []
         upstreams: list[asyncio.Task] = []
         for turn in list(self._active.values()):
             if not isinstance(turn, Turn):
                 continue
+            if turn.state == "running":
+                closing.append((turn, turn.stop.is_set()))
+                turn.stop.set()
+                for post in turn.approval_posts.values():
+                    post.cancel()
+                    upstreams.append(post)
             for timer in turn.approval_timers.values():
                 timer.cancel()
+            turn.approval_timers.clear()
             if turn.upstream is not None and not turn.upstream.done():
                 turn.upstream.cancel()
                 upstreams.append(turn.upstream)
@@ -1227,3 +1251,14 @@ class ChatService:
             await asyncio.gather(*bg_tasks, return_exceptions=True)
         if upstreams:
             await asyncio.gather(*upstreams, return_exceptions=True)
+        for turn, already_stopping in closing:
+            # Read committed state too, in case the dispatcher was interrupted
+            # between committing approval_required and updating the Turn.
+            if not await self._latest_pending_approval(turn.id):
+                continue
+            await self._settle_all_pending_approvals(
+                turn.id, status="cancelled", reason="server_shutdown"
+            )
+            turn.pending_approval = None
+            if not already_stopping and turn.response_id and hasattr(self.services.hermes, "stop_run"):
+                await self.services.hermes.stop_run(turn.response_id)

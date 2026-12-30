@@ -151,6 +151,22 @@ object BackgroundPolicy {
         return resolvedAvatarUrl == base || resolvedAvatarUrl.startsWith("$base/")
     }
 
+    // Python may serialize seconds with no fraction or with microseconds.
+    // SimpleDateFormat interprets SSS as a millisecond number, not a fraction.
+    private val approvalTime = Regex(
+        """(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,9}))?(Z|[+-]\d{2}:\d{2})"""
+    )
+
+    private fun approvalDeadline(value: String): Long? {
+        val (seconds, fraction, zone) = approvalTime.matchEntire(value)?.destructured ?: return null
+        val millis = fraction.take(3).padEnd(3, '0')
+        return runCatching {
+            java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSSXXX", java.util.Locale.US)
+                .apply { isLenient = false }
+                .parse("$seconds.$millis$zone")?.time
+        }.getOrNull()
+    }
+
     /**
      * Parses a server WSS envelope `{event_id, type, notify, payload}`.
      * Heartbeats/pongs, malformed frames and unknown frames yield null so the
@@ -172,15 +188,12 @@ object BackgroundPolicy {
                 if (msgId > 0L) msgId else payload?.optLong("turn_id", 0L) ?: 0L
             }
             val approval = payload?.optJSONObject("approval")
-            val requestId = approval?.optString("approval_id").orEmpty()
-                .ifBlank { approval?.optString("request_id").orEmpty() }
+            val requestId = (approval?.opt("approval_id") as? String).orEmpty().trim()
+                .ifBlank { (approval?.opt("request_id") as? String).orEmpty().trim() }
             val deadline = approval?.optString("expires_at").orEmpty()
             ParsedEvent(
                 approvalTag = if (type.startsWith("turn.approval_")) "approval:$targetId:$requestId" else null,
-                approvalDeadlineMs = if (deadline.isBlank()) null else runCatching {
-                    java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSSXXX", java.util.Locale.US)
-                        .parse(deadline)?.time
-                }.getOrNull(),
+                approvalDeadlineMs = approvalDeadline(deadline),
                 targetId = targetId,
                 eventId = eventId,
                 type = type,

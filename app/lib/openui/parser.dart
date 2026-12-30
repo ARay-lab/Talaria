@@ -201,12 +201,8 @@ class OpenUIParser {
     for (var i = 0; i < source.length; i++) {
       final c = source[i];
       if (inComment) {
-        if (c == '\n') {
-          inComment = false;
-          line++;
-          lineHasContent = false;
-        }
-        continue;
+        if (c != '\n') continue;
+        inComment = false; // Process the statement delimiter below.
       }
       if (quote != null) {
         buffer.write(c);
@@ -375,6 +371,7 @@ class _StatementParser {
         case 'null':
           return const OpenUINull();
       }
+      _skipWs();
       if (!_eof && _current == '(') return _parseCall(ident);
       return OpenUIReference(ident);
     }

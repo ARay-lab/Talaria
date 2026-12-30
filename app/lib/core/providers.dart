@@ -319,7 +319,35 @@ class ChatController extends Notifier<ChatState> {
 
   void clearError() => state = state.copyWith(clearError: true);
 
+  final _postingCards = <(int, String)>{};
+
+  Future<void> submitDockCard({
+    required String cardId,
+    required int messageId,
+    required String actionId,
+    required Map<String, dynamic> payload,
+  }) async {
+    final api = _api();
+    if (api == null || !api.turns) throw StateError('请升级服务端');
+    final gen = _generation;
+    final key = (gen, cardId);
+    if (!_postingCards.add(key)) return;
+    try {
+      final result = await api.postInteraction(
+        cardId: cardId,
+        actionId: actionId,
+        payload: payload,
+        messageId: messageId > 0 ? messageId : null,
+      ).timeout(const Duration(seconds: 20));
+      // An approval can temporarily replace and dispose the OpenUI widget.
+      if (_current(gen) && identical(api, _api())) accept(result);
+    } finally {
+      _postingCards.remove(key);
+    }
+  }
+
   void dismissDockCard(String cardId) {
+    if (_postingCards.contains((_generation, cardId))) return;
     final trimmed = cardId.trim();
     if (trimmed.isEmpty || state.dismissedDockCards.contains(trimmed)) return;
     final next = {...state.dismissedDockCards, trimmed};
@@ -947,7 +975,7 @@ class ChatController extends Notifier<ChatState> {
       return true;
     } on TalariaApiException catch (e) {
       if (!stillSubmitting()) return false;
-      if (e.statusCode == 409) {
+      if (e.statusCode == 404 || e.statusCode == 409) {
         _markApprovalExpiredLocally(approval.approvalId, reason: 'conflict');
         state = state.copyWith(
           submittingApproval: false,
@@ -955,7 +983,7 @@ class ChatController extends Notifier<ChatState> {
           error: e.message,
         );
         try {
-          final latest = await api.turn(approval.turnId);
+          final latest = await _queryTurn(api, approval.turnId);
           if (_current(gen)) accept(latest);
         } catch (_) {}
         return false;
@@ -978,6 +1006,17 @@ class ChatController extends Notifier<ChatState> {
     }
   }
 
+  Future<Map<String, dynamic>> _queryTurn(TalariaApi api, int id) async {
+    final before = state.pendingApproval;
+    final snapshot = await api.turn(id);
+    if (ref.mounted && !identical(before, state.pendingApproval)) {
+      // A live event overtook this HTTP response. Keep terminal/message
+      // updates but do not let an older null or prompt replace the Dock.
+      return Map<String, dynamic>.of(snapshot)..remove('pending_approval');
+    }
+    return snapshot;
+  }
+
   Future<void> refreshOnResume() async {
     expirePendingApprovalIfNeeded();
     final api = _api();
@@ -986,7 +1025,7 @@ class ChatController extends Notifier<ChatState> {
     final activeId = state.turns.firstOrNull;
     if (activeId != null) {
       try {
-        final latest = await api.turn(activeId);
+        final latest = await _queryTurn(api, activeId);
         if (_current(gen)) accept(latest);
       } catch (_) {}
     }
@@ -1280,7 +1319,7 @@ class ChatController extends Notifier<ChatState> {
       if (!current()) return;
       state = state.copyWith(activity: '正在恢复');
       try {
-        final result = await api.turn(id);
+        final result = await _queryTurn(api, id);
         if (!current()) return;
         accept(result);
         if (!current()) return;
@@ -1378,7 +1417,7 @@ class ChatController extends Notifier<ChatState> {
         // WS may acknowledge a request even when its HTTP response was lost.
         final known = _acceptedRequests[requestId];
         if (known != null) {
-          final acknowledged = await api.turn(known);
+          final acknowledged = await _queryTurn(api, known);
           if (!_current(gen)) return false;
           accept(acknowledged);
           return true;
@@ -1399,7 +1438,7 @@ class ChatController extends Notifier<ChatState> {
         if (!_current(gen)) return false;
         if (replacedId != null && data['turn_id'] != replacedId && !_ended.contains(replacedId)) {
           try {
-            final stopped = await api.turn(replacedId);
+            final stopped = await _queryTurn(api, replacedId);
             if (!_current(gen)) return false;
             accept(stopped);
           } catch (_) {
@@ -1475,7 +1514,7 @@ class ChatController extends Notifier<ChatState> {
         await api.stopTurn(id);
         if (!_current(gen)) return;
         if (!_ended.contains(id)) {
-          final status = await api.turn(id);
+          final status = await _queryTurn(api, id);
           if (_current(gen)) {
             accept(status);
             if (state.activity == '正在停止' && state.turns.firstOrNull == id) _subscribe();
@@ -1579,7 +1618,7 @@ class ChatController extends Notifier<ChatState> {
             previousActive != turnId &&
             !_ended.contains(previousActive)) {
           try {
-            final prev = await api.turn(previousActive);
+            final prev = await _queryTurn(api, previousActive);
             if (!_current(gen)) return false;
             accept(prev);
           } catch (_) {}
@@ -1602,7 +1641,7 @@ class ChatController extends Notifier<ChatState> {
           previousActive != turnId &&
           !_ended.contains(previousActive)) {
         try {
-          final prev = await api.turn(previousActive);
+          final prev = await _queryTurn(api, previousActive);
           if (_current(gen)) {
             final prevStatus = prev['status'];
             if (['failed', 'cancelled', 'completed'].contains(prevStatus)) {

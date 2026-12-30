@@ -833,6 +833,11 @@ class StreamingBubble extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = context.talaria;
+    final visibleCommentary = splitStreamingContent(commentary)
+        .where((segment) => segment.isMarkdown)
+        .map((segment) => segment.markdown!)
+        .join('\n')
+        .trim();
     final streamingSegments = splitStreamingContent(text);
     final hasBody = streamingSegments.isNotEmpty;
 
@@ -854,7 +859,7 @@ class StreamingBubble extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           mainAxisSize: MainAxisSize.min,
           children: [
-            if (commentary.trim().isNotEmpty)
+            if (visibleCommentary.isNotEmpty)
               SelectionContainer.disabled(
                 child: Padding(
                   padding: const EdgeInsets.only(bottom: 8),
@@ -864,7 +869,7 @@ class StreamingBubble extends StatelessWidget {
                       const SizedBox(width: 8),
                       Expanded(
                         child: Text(
-                          commentary.trim(),
+                          visibleCommentary,
                           maxLines: 2,
                           overflow: TextOverflow.ellipsis,
                           style: Theme.of(context).textTheme.labelSmall?.copyWith(
@@ -913,7 +918,7 @@ class StreamingBubble extends StatelessWidget {
                     ),
                   ),
               ]
-            else if (commentary.trim().isEmpty)
+            else if (visibleCommentary.isEmpty)
               SelectionContainer.disabled(
                 child: Row(
                   children: [

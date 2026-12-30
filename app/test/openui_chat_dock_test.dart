@@ -13,6 +13,7 @@ import 'package:talaria/core/models.dart';
 import 'package:talaria/core/providers.dart';
 import 'package:talaria/core/theme.dart';
 import 'package:talaria/features/chat/chat_page.dart';
+import 'package:talaria/features/chat/composer_action_dock.dart';
 import 'package:talaria/features/chat/interaction_receipt.dart';
 import 'package:talaria/features/chat/message_bubble.dart';
 import 'package:talaria/openui/parser.dart';
@@ -60,10 +61,35 @@ Widget _wrapApp(Widget child, {List<Override> overrides = const [], ThemeMode mo
 void main() {
   group('OpenUI splitter', () {
     test('partial tags stay hidden, bare calls render, outer examples stay intact', () {
-      expect(splitStreamingContent('前文\n```open').single.markdown, '前文');
+      for (final prefix in ['`', '``', '~~', '```open', '~~~openui-l']) {
+        expect(splitStreamingContent('前文\n$prefix').single.markdown, '前文');
+      }
       expect(splitStreamingContent('~~~openui\nMetric("CPU", "1")\n~~~').single.isOpenUI, isTrue);
       const example = '````md\n```openui\nroot = Card([])\n```\n````';
       expect(splitStreamingContent(example).single.markdown, example);
+    });
+
+    test('legacy fields, inline comments and missing roots degrade safely', () {
+      final legacy = Message.fromJson({
+        'id': 4, 'segment_id': 1, 'role': 'assistant', 'content_md': '原文',
+        'openui_dsl': 'root = Card ([title, actions]) // main\n'
+            'title = Title("提示") # header\nactions = ActionButtons ([Action("go", "操作")])',
+      });
+      expect(splitMessageOpenUI(legacy).interactive?.actions.single.id, 'go');
+      expect(resolvePendingOpenUIDockItem(ChatState(messages: [legacy], turns: const [2])), isNull);
+      const broken = Message(
+        id: 5, segmentId: 1, role: 'assistant', contentMd: '备用文本',
+        contentBlocks: [MessageContentBlock(type: 'openui', dsl: 'root = missing')],
+      );
+      expect(splitMessageOpenUI(broken).segments.single.markdown, '备用文本');
+    });
+
+    testWidgets('commentary never exposes an unfinished OpenUI block', (tester) async {
+      await tester.pumpWidget(_wrapApp(const StreamingBubble(
+        text: '正文', commentary: '正在查询\n```openui\nroot = Card([', tools: [],
+      )));
+      expect(find.text('正在查询'), findsOneWidget);
+      expect(find.textContaining('root ='), findsNothing);
     });
 
     test('empty blocks fall back to legacy message and interactive groups need options', () {
