@@ -466,6 +466,48 @@ void main() {
     );
   });
 
+  for (final realtime in [false, true]) {
+    test('subgoal deletion cleans parent timeline (realtime: $realtime)', () async {
+      final detail = _sampleDetail();
+      final api = GoalsTestApi(topLevel: [detail.goal], details: {1: detail});
+      addTearDown(api.close);
+      final container = await _makeContainer(api);
+      addTearDown(container.dispose);
+      final controller = container.read(goalsControllerProvider.notifier);
+      await controller.initialize();
+      await controller.loadDetail(1);
+      api.topLevel = [
+        detail.goal.copyWith(
+          subgoals: [detail.goal.subgoals.first],
+          latestLog: detail.logs.last,
+          logCount: 1,
+        ),
+      ];
+      void notifyDeleted() => controller.applyRealtimeEvent({
+            'type': 'goal.deleted',
+            'payload': {
+              'goal_id': 3,
+              'parent_id': 1,
+              'deleted_goal_ids': [3],
+            },
+          });
+      if (realtime) {
+        notifyDeleted();
+      } else {
+        await controller.deleteGoal(3);
+      }
+      for (var attempt = 0; attempt < 2; attempt++) {
+        if (attempt == 1) notifyDeleted();
+        await controller.waitForIdle();
+        final parent = container.read(goalsControllerProvider).details[1]!;
+        expect(parent.goal.subgoals.map((s) => s.id), [2]);
+        expect(parent.logs.map((log) => log.id), [10]);
+        expect(parent.goal.latestLog?.id, 10);
+        expect(parent.goal.logCount, 1);
+      }
+    });
+  }
+
   test('GoalsController applies goal timeline realtime events to list and detail',
       () async {
     final api = GoalsTestApi(

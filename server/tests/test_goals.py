@@ -132,6 +132,7 @@ async def test_goals_crud_hierarchy_aggregation_logs_and_events(app, client, aut
     data = detail.json()
     assert data["id"] == goal_id
     assert data["log_count"] == 3
+    assert data["latest_log"] == card["latest_log"]
     assert data["has_more"] is True
     assert [entry["id"] for entry in data["logs"]] == [log3_id, log2.json()["id"]]
     assert data["logs"][0]["subgoal_title"] is None
@@ -143,6 +144,7 @@ async def test_goals_crud_hierarchy_aggregation_logs_and_events(app, client, aut
     )
     page2_data = page2.json()
     assert page2_data["has_more"] is False
+    assert page2_data["latest_log"] == card["latest_log"]
     assert [entry["id"] for entry in page2_data["logs"]] == [log1.json()["id"]]
 
     # Subgoal detail shows only its own logs.
@@ -535,6 +537,10 @@ async def test_wakeup_goal_context_filters_allow_proactive_and_is_gentle(app):
     await services.add_goal_log(
         active["id"], content_md="昨晚 11 点前睡着了", author="user"
     )
+    muted_child = await services.create_goal(
+        title="静音小步子", parent_id=active["id"], allow_proactive=False
+    )
+    await services.add_goal_log(muted_child["id"], content_md="静音动态")
     muted = await services.create_goal(
         title="静音跟进目标", allow_proactive=False
     )
@@ -552,6 +558,8 @@ async def test_wakeup_goal_context_filters_allow_proactive_and_is_gentle(app):
     assert "昨晚 11 点前睡着了" in prompt
     assert "天前" in prompt
     assert "温和" in prompt and "机械" in prompt
+    assert "静音小步子" not in prompt
+    assert "静音动态" not in prompt
     assert "静音跟进目标" not in prompt
     assert "不应出现" not in prompt
     assert "已完成目标" not in prompt
@@ -572,3 +580,29 @@ def test_build_wakeup_prompt_with_goal_context_is_optional_and_before_custom():
     assert "早睡计划" in with_goals
     assert "温和" in with_goals
     assert with_goals.rstrip().endswith("补充指引：\n顺便看看天气")
+
+
+@pytest.mark.asyncio
+async def test_failed_turn_retries_goal_index_until_success(app, client, auth_headers):
+    services = app.state.services
+    await services.create_goal(title="保持阅读")
+    indices = []
+
+    class FlakyHermes:
+        async def stream_turn(self, text, **kwargs):
+            indices.append(kwargs["goal_index"])
+            if len(indices) == 1:
+                raise ConnectionError("offline")
+            yield HermesEvent(kind="completed", text="好的", response_id="r-ok")
+
+        async def close(self):
+            pass
+
+    services.hermes = FlakyHermes()
+    for text in ("第一次", "重试", "继续"):
+        response = await client.post("/api/v1/turns", headers=auth_headers, json={"text": text})
+        assert response.status_code == 202
+        await _wait_turn(services, response.json()["turn_id"])
+
+    assert "保持阅读" in indices[0]
+    assert indices == [indices[0], indices[0], None]

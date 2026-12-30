@@ -2035,28 +2035,51 @@ class GoalsController extends Notifier<GoalsState> {
     if (api == null) throw StateError('尚未连接服务器');
     final result = await api.deleteGoal(goalId);
     if (!ref.mounted) return;
-    final rawIds = result['deleted_goal_ids'];
-    final deletedIds = <int>{goalId};
-    if (rawIds is List) {
-      for (final raw in rawIds) {
-        final id = raw is num ? raw.toInt() : int.tryParse('$raw');
-        if (id != null) deletedIds.add(id);
-      }
-    }
-    final details = Map<int, GoalDetail>.from(state.details)
-      ..removeWhere((key, _) => deletedIds.contains(key));
-    final items = state.items
-        .where((item) => !deletedIds.contains(item.id))
-        .toList(growable: false);
-    final activeCount = result['active_count'] is num
-        ? (result['active_count'] as num).toInt()
-        : state.activeCount;
-    state = state.copyWith(
-      items: items,
-      details: details,
-      activeCount: activeCount,
-    );
+    state = _applyGoalDeletion(state, {...result, 'goal_id': goalId});
+    _schedulePersistCache();
     await refresh(preserveError: true);
+  }
+
+  GoalsState _applyGoalDeletion(GoalsState current, Map<String, dynamic> payload) {
+    final rawIds = payload['deleted_goal_ids'];
+    final ids = <int>{};
+    for (final raw in [payload['goal_id'], if (rawIds is List) ...rawIds]) {
+      final id = raw is num ? raw.toInt() : int.tryParse('$raw');
+      if (id != null) ids.add(id);
+    }
+
+    GoalItem prune(GoalItem goal, List<GoalLog> remaining) {
+      final removed = goal.subgoals.where((sub) => ids.contains(sub.id));
+      final lostLatest = ids.contains(goal.latestLog?.goalId);
+      if (removed.isEmpty && !lostLatest) return goal;
+      final count = removed.fold<int>(0, (sum, sub) => sum + sub.logCount);
+      return goal.copyWith(
+        subgoals: goal.subgoals.where((sub) => !ids.contains(sub.id)).toList(),
+        logCount: count > goal.logCount ? 0 : goal.logCount - count,
+        latestLog: lostLatest ? remaining.firstOrNull : null,
+        clearLatestLog: lostLatest && remaining.isEmpty,
+      );
+    }
+
+    final details = <int, GoalDetail>{};
+    for (final entry in current.details.entries) {
+      if (ids.contains(entry.key)) continue;
+      final detail = entry.value;
+      final logs = detail.logs.where((log) => !ids.contains(log.goalId)).toList();
+      details[entry.key] = detail.copyWith(
+        goal: prune(detail.goal, logs),
+        logs: logs,
+      );
+    }
+    final activeCount = payload['active_count'];
+    return current.copyWith(
+      items: [
+        for (final item in current.items)
+          if (!ids.contains(item.id)) prune(item, details[item.id]?.logs ?? const []),
+      ],
+      details: details,
+      activeCount: activeCount is num ? activeCount.toInt() : null,
+    );
   }
 
   bool _detailIncludesGoal(GoalDetail detail, int goalId) =>
@@ -2278,23 +2301,7 @@ class GoalsController extends Notifier<GoalsState> {
         }
         break;
       case 'goal.deleted':
-        final deletedIds = <int>{};
-        final rawGoalId = payload['goal_id'];
-        if (rawGoalId is num) deletedIds.add(rawGoalId.toInt());
-        final rawIds = payload['deleted_goal_ids'];
-        if (rawIds is List) {
-          for (final raw in rawIds) {
-            final id = raw is num ? raw.toInt() : int.tryParse('$raw');
-            if (id != null) deletedIds.add(id);
-          }
-        }
-        next = next.copyWith(
-          items: next.items
-              .where((item) => !deletedIds.contains(item.id))
-              .toList(growable: false),
-          details: Map<int, GoalDetail>.from(next.details)
-            ..removeWhere((key, _) => deletedIds.contains(key)),
-        );
+        next = _applyGoalDeletion(next, payload);
         break;
       case 'goal.log_created':
         final rawLog = payload['log'];

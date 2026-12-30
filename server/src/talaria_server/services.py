@@ -910,22 +910,10 @@ class Services:
             self._public_goal_log(row, subgoal_title=titles.get(int(row["goal_id"])))
             for row in rows[:clamped_limit]
         ]
-        total_count = await self.repo.count_goal_logs(scope_ids)
-        subgoals: list[dict[str, Any]] = []
-        if goal.get("parent_id") is None:
-            for child in child_rows:
-                child_summary = self._goal_summary(child, tree, include_subgoals=False)
-                child_summary.pop("subgoals", None)
-                subgoals.append(child_summary)
         return {
-            **self._public_goal(goal),
-            "subgoals": subgoals,
+            **self._goal_summary(goal, tree),
             "logs": logs,
-            "log_count": total_count,
             "has_more": has_more,
-            "last_activity_at": self._goal_last_activity(
-                goal, tree["children"], tree["stats"], include_subgoals=True
-            ),
         }
 
     async def create_goal(
@@ -1177,10 +1165,18 @@ class Services:
         *,
         include_subgoals: bool = True,
         recent_logs_per_goal: int = 3,
+        proactive_only: bool = False,
     ) -> list[dict[str, Any]]:
         if status not in ("active", "completed", "all"):
             raise ValueError("status 必须为 active、completed 或 all")
         tree = await self._load_goal_tree()
+        if proactive_only:
+            # Filter before computing the latest log and last activity for each parent.
+            tree["children"] = {
+                gid: [child for child in children if child["allow_proactive"]]
+                for gid, children in tree["children"].items()
+            }
+            tree["top_level"] = [g for g in tree["top_level"] if g["allow_proactive"]]
         per_goal = max(0, min(int(recent_logs_per_goal), 20))
         now = parse_iso(utc_now())
         results: list[dict[str, Any]] = []
@@ -1219,10 +1215,9 @@ class Services:
         return results
 
     async def active_goal_followup_context(self) -> str:
-        overview = await self.goal_overview(
-            status="active", include_subgoals=True, recent_logs_per_goal=1
+        proactive = await self.goal_overview(
+            status="active", include_subgoals=True, recent_logs_per_goal=1, proactive_only=True
         )
-        proactive = [goal for goal in overview if goal.get("allow_proactive")]
         if not proactive:
             return ""
         now = parse_iso(utc_now())
@@ -1260,7 +1255,8 @@ class Services:
         encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True)
         return hashlib.sha1(encoded.encode("utf-8")).hexdigest()
 
-    async def goal_index_for_segment(self, segment_id: int) -> str | None:
+    async def goal_index_for_segment(self, segment_id: int) -> tuple[str, str] | None:
+        """Return the index and its snapshot signature for a pending turn."""
         overview = await self.goal_overview(
             status="active", include_subgoals=True, recent_logs_per_goal=0
         )
@@ -1274,8 +1270,10 @@ class Services:
         text = format_goal_index(overview, max_chars=GOAL_INDEX_MAX_CHARS)
         if not text:
             return None
-        await self.repo.set_app_setting(key, signature)
-        return text
+        return text, signature
+
+    async def mark_goal_index_injected(self, segment_id: int, signature: str) -> None:
+        await self.repo.set_app_setting(f"goal_index_injected::{int(segment_id)}", signature)
 
 
 def sse_event(payload: dict[str, Any]) -> str:
