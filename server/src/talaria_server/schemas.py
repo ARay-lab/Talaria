@@ -2,11 +2,49 @@ from __future__ import annotations
 
 import re
 from typing import Any, Literal
+from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 _HHMM_RE = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
+_ATTACHMENT_PATH_PREFIX = "/api/v1/attachments/"
+
+
+def normalize_feed_media(media: list[dict[str, Any]] | None) -> list[dict[str, Any]] | None:
+    """Validate and copy Feed media items with safe URL schemes only."""
+    if media is None:
+        return None
+    if not isinstance(media, list):
+        raise ValueError("media must be a list")
+    normalized: list[dict[str, Any]] = []
+    for index, raw in enumerate(media):
+        if not isinstance(raw, dict):
+            raise ValueError(f"media[{index}] must be an object")
+        item = dict(raw)
+        url = item.get("url")
+        if not isinstance(url, str) or not url.strip():
+            raise ValueError(f"media[{index}].url is required")
+        url = url.strip()
+        parsed = urlsplit(url)
+        if url.startswith("/") and not url.startswith("//"):
+            if (
+                parsed.scheme
+                or parsed.netloc
+                or not parsed.path.startswith(_ATTACHMENT_PATH_PREFIX)
+                or len(parsed.path) <= len(_ATTACHMENT_PATH_PREFIX)
+                or ".." in parsed.path.split("/")
+            ):
+                raise ValueError(
+                    "media url must use http://, https://, or /api/v1/attachments/ paths"
+                )
+        elif parsed.scheme.lower() not in {"http", "https"} or not parsed.netloc:
+            raise ValueError(
+                "media url must use http://, https://, or /api/v1/attachments/ paths"
+            )
+        item["url"] = url
+        normalized.append(item)
+    return normalized
 
 
 class RequestIdentity(BaseModel):
@@ -69,7 +107,8 @@ class FeedCreate(BaseModel):
     summary: str = ""
     content_md: str = ""
     openui_dsl: str | None = None
-    media: list[dict[str, Any]] = Field(default_factory=list)
+    media: list[dict[str, Any]] | None = None
+    attachment_ids: list[str] | None = None
     source_tag: str = "agent"
     priority: Literal["low", "normal", "important"] = "normal"
     topic: str | None = None
@@ -81,6 +120,11 @@ class FeedCreate(BaseModel):
         if not value.strip():
             raise ValueError("title required")
         return value.strip()
+
+    @field_validator("media")
+    @classmethod
+    def safe_media_urls(cls, value: list[dict[str, Any]] | None) -> list[dict[str, Any]] | None:
+        return normalize_feed_media(value)
 
     @field_validator("topic")
     @classmethod

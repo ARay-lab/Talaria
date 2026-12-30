@@ -25,6 +25,7 @@ from talaria_server.hermes import HermesError
 
 from .db.repository import public_attachment
 from .interactions import build_interaction_receipt
+from .schemas import normalize_feed_media
 from .turns import ChatService, Conflict
 from .wakeup import WakeupService
 
@@ -34,6 +35,10 @@ HERMES_HEALTH_POLL_SECONDS = 25.0
 
 
 class NotFound(LookupError):
+    pass
+
+
+class FeedAttachmentNotFound(LookupError):
     pass
 
 
@@ -349,6 +354,50 @@ class Services:
             raise ValueError("头像必须为 PNG、JPEG、GIF 或 WebP 图片")
         return await self.save_attachment(filename, mime, data)
 
+    @staticmethod
+    def _feed_attachment_media(meta: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "id": meta["id"],
+            "url": f"/api/v1/attachments/{meta['id']}",
+            "filename": meta["filename"],
+            "mime_type": meta["mime_type"],
+            "size": meta["size"],
+            "kind": meta["kind"],
+        }
+
+    async def resolve_feed_media(
+        self,
+        *,
+        media: list[dict[str, Any]] | None = None,
+        attachment_ids: list[str] | None = None,
+    ) -> list[dict[str, Any]]:
+        merged = list(normalize_feed_media(media) or [])
+        seen_ids = {
+            str(item.get("id"))
+            for item in merged
+            if isinstance(item.get("id"), str) and item.get("id")
+        }
+        seen_urls = {
+            str(item.get("url"))
+            for item in merged
+            if isinstance(item.get("url"), str) and item.get("url")
+        }
+        for attachment_id in dict.fromkeys(attachment_ids or []):
+            if not isinstance(attachment_id, str) or not attachment_id.strip():
+                raise FeedAttachmentNotFound(str(attachment_id))
+            if attachment_id in seen_ids:
+                continue
+            meta = await self.repo.get_attachment(attachment_id)
+            if meta is None:
+                raise FeedAttachmentNotFound(attachment_id)
+            url = f"/api/v1/attachments/{meta['id']}"
+            if url in seen_urls:
+                continue
+            merged.append(self._feed_attachment_media(meta))
+            seen_ids.add(str(meta["id"]))
+            seen_urls.add(url)
+        return merged
+
     async def publish_feed(
         self,
         *,
@@ -357,6 +406,7 @@ class Services:
         content_md: str = "",
         openui_dsl: str | None = None,
         media: list[dict[str, Any]] | None = None,
+        attachment_ids: list[str] | None = None,
         source_tag: str = "agent",
         priority: str = "normal",
         topic: str | None = None,
@@ -365,12 +415,16 @@ class Services:
         cleaned_topic = topic.strip() if isinstance(topic, str) else None
         if cleaned_topic == "":
             cleaned_topic = None
+        resolved_media = await self.resolve_feed_media(
+            media=media,
+            attachment_ids=attachment_ids,
+        )
         item = await self.repo.create_feed_item(
             title=title,
             summary=summary,
             content_md=content_md,
             openui_dsl=openui_dsl,
-            media=media or [],
+            media=resolved_media,
             source_tag=source_tag,
             priority=priority,
             topic=cleaned_topic,

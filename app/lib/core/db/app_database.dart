@@ -234,6 +234,14 @@ class AppDatabase extends _$AppDatabase {
             if (f.feedbackRev > 0) f.id.toString(): f.feedbackRev,
         }),
       );
+      await setMeta(
+        'feed_topics',
+        _jsonEncode({
+          for (final f in visible)
+            if (f.topic != null && f.topic!.trim().isNotEmpty)
+              f.id.toString(): f.topic!.trim(),
+        }),
+      );
       if (unreadCount != null) {
         await setMeta('unread_feed_count', '$unreadCount');
       }
@@ -252,6 +260,7 @@ class AppDatabase extends _$AppDatabase {
       final media = _decodeJson(await getMeta('feed_media') ?? '{}', {}) as Map;
       final feedbackMap = _decodeJson(await getMeta('feed_feedback') ?? '{}', {}) as Map;
       final feedbackRevMap = _decodeJson(await getMeta('feed_feedback_rev') ?? '{}', {}) as Map;
+      final topicMap = _decodeJson(await getMeta('feed_topics') ?? '{}', {}) as Map;
       final rawUnread = await getMeta('unread_feed_count');
       final query = select(cachedFeeds)..orderBy([(t) => OrderingTerm.desc(t.id)]);
       if (!includeArchived) {
@@ -263,6 +272,7 @@ class AppDatabase extends _$AppDatabase {
             (r) {
               final fb = feedbackMap[r.id.toString()]?.toString();
               final rev = (feedbackRevMap[r.id.toString()] as num?)?.toInt() ?? 0;
+              final topicRaw = topicMap[r.id.toString()]?.toString().trim();
               return FeedItem(
                 id: r.id,
                 title: r.title,
@@ -272,6 +282,7 @@ class AppDatabase extends _$AppDatabase {
                 media: (media[r.id.toString()] as List? ?? []).cast<Map<String, dynamic>>(),
                 sourceTag: r.sourceTag,
                 priority: r.priority,
+                topic: topicRaw == null || topicRaw.isEmpty ? null : topicRaw,
                 isRead: r.isRead,
                 isStarred: r.isStarred,
                 feedback: (fb == 'like' || fb == 'dislike') ? fb : null,

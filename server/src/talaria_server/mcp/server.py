@@ -86,7 +86,9 @@ def create_mcp_server(services_ref: dict[str, Services]) -> MCPServer:
             "Publish a quiet asynchronous card to Talaria's Feed timeline (scheduled "
             "briefings, personalized short articles, and non-urgent summaries). "
             "Optionally set topic (a consistent category such as 'health' or 'ai') "
-            "so per-topic like/dislike feedback can be tracked. "
+            "so per-topic like/dislike feedback can be tracked. Attach uploaded "
+            "images by passing attachment_ids, or external/site media items via media "
+            "(only http(s) URLs or /api/v1/attachments/... paths are allowed). "
             "Defaults to notify_level='silent' (unread badge only, no push alert); "
             "always use talaria_send_message instead for urgent alerts, threshold "
             "breaches, or time-sensitive reminders."
@@ -97,6 +99,8 @@ def create_mcp_server(services_ref: dict[str, Services]) -> MCPServer:
         summary: str = "",
         content_md: str = "",
         openui_dsl: str | None = None,
+        attachment_ids: list[str] | None = None,
+        media: list[dict] | None = None,
         source_tag: str = "agent",
         priority: str = "normal",
         topic: str | None = None,
@@ -108,6 +112,8 @@ def create_mcp_server(services_ref: dict[str, Services]) -> MCPServer:
             summary=summary,
             content_md=content_md,
             openui_dsl=openui_dsl,
+            attachment_ids=attachment_ids,
+            media=media,
             source_tag=source_tag,
             priority=priority,
             topic=topic,
