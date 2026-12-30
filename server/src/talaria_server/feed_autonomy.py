@@ -586,6 +586,9 @@ class FeedAutonomyService:
                 "- 每条外部资讯动态都必须在 sources 中提供真实、可点击的 http/https 原文链接，"
                 "供客户端点击卡片直接跳转原文；正文中的链接也使用行内 Markdown 蓝链，"
                 "例如 [关键词](https://example.com/article)，只使用 http/https 链接，禁止编造链接。",
+                "- 单主题资讯分享优先聚焦 1 个最核心的主原文放入 sources；如果是综合多篇资料的短帖，"
+                "按重要度把所有参考原文都列入 sources，并在正文里保留行内 Markdown 蓝链，"
+                "方便客户端对单源直跳、多源展示来源清单。",
                 "- topic 必须使用稳定英文主题标签（如 ai、tech、health、life、finance、homelab、reading、news、sport），"
                 "不要输出 muted_topics 中的主题。",
                 "- 如果检索结果自带高质量配图 URL，请顺手填入 media（例如 "

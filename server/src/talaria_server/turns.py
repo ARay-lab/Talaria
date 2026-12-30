@@ -7,7 +7,9 @@ import logging
 import time
 import uuid
 from collections import deque
+from contextlib import suppress
 from dataclasses import dataclass, field
+from typing import Any
 
 import httpx
 
@@ -27,6 +29,10 @@ class Conflict(ValueError):
     pass
 
 
+class TurnNotFound(LookupError):
+    pass
+
+
 @dataclass
 class Turn:
     id: int
@@ -35,7 +41,8 @@ class Turn:
     frames: deque = field(default_factory=lambda: deque(maxlen=256))
     changed: asyncio.Event = field(default_factory=asyncio.Event)
     stop: asyncio.Event = field(default_factory=asyncio.Event)
-    task: asyncio.Task | None = None
+    # Completion future kept for callers/tests that await ``turn.task``.
+    task: asyncio.Future | None = None
     upstream: asyncio.Task | None = None
     response_id: str | None = None
     seq: int = 0
@@ -46,6 +53,11 @@ class Turn:
     feed_request_key: str | None = None
     proactive_ids: list[int] = field(default_factory=list)
     terminal: dict | None = None
+    queue_order: int | None = None
+    msg: dict[str, Any] | None = None
+    segment: dict[str, Any] | None = None
+    attachments: list[dict[str, Any]] = field(default_factory=list)
+    hermes_text: str | None = None
 
     def push(self, kind, **data):
         self.seq += 1
@@ -86,9 +98,70 @@ class ChatService:
         self.services = services
         self.repo = services.repo
         self._active: dict[int, Turn] = {}
+        self._queue: list[Turn] = []
+        self._queue_lock = asyncio.Lock()
+        self._queue_changed = asyncio.Event()
+        self._dispatcher: asyncio.Task | None = None
+        self._cancel_tasks: set[asyncio.Task] = set()
         self.admission = asyncio.Lock()
         self.admission_count = 0
-        self.execution = asyncio.Lock()
+
+    def _ensure_dispatcher(self) -> None:
+        if self._dispatcher is None or self._dispatcher.done():
+            self._dispatcher = asyncio.create_task(
+                self._dispatch_loop(), name="talaria-turn-dispatcher"
+            )
+
+    async def pending_turns(self) -> list[dict[str, Any]]:
+        rows = await self.repo.db.fetchall(
+            "SELECT turn_id, status, request_id, COALESCE(queue_order, turn_id) AS queue_order "
+            "FROM turns WHERE result_id IS NULL "
+            "ORDER BY CASE status WHEN 'running' THEN 0 ELSE 1 END, "
+            "COALESCE(queue_order, turn_id) ASC, turn_id ASC"
+        )
+        return [
+            {
+                "turn_id": int(row["turn_id"]),
+                "status": row["status"],
+                "request_id": row["request_id"],
+                "queue_order": int(
+                    row["queue_order"] if row["queue_order"] is not None else row["turn_id"]
+                ),
+            }
+            for row in rows
+        ]
+
+    def _current_running_turn_id(self) -> int | None:
+        for turn in self._active.values():
+            if isinstance(turn, Turn) and turn.state == "running":
+                return turn.id
+        return None
+
+    def _queue_base(self, queued: list[Turn]) -> int:
+        queued_ids = {turn.id for turn in queued}
+        running_orders = [
+            int(turn.queue_order or 0)
+            for turn in self._active.values()
+            if isinstance(turn, Turn)
+            and turn.state == "running"
+            and turn.id not in queued_ids
+        ]
+        return max(running_orders, default=0)
+
+    @staticmethod
+    async def _write_queue_orders(conn: Any, queued: list[Turn], *, base: int = 0) -> None:
+        for offset, turn in enumerate(queued, start=1):
+            order = base + offset
+            turn.queue_order = order
+            await conn.execute(
+                "UPDATE turns SET queue_order=? WHERE turn_id=?", (order, turn.id)
+            )
+
+    @staticmethod
+    def _resolve_turn_future(turn: Turn) -> None:
+        future = turn.task
+        if isinstance(future, asyncio.Future) and not future.done():
+            future.set_result(None)
 
     async def resolve_attachments(self, ids):
         files = []
@@ -149,8 +222,12 @@ class ChatService:
                 previous = self._active.get(interrupt_turn_id)
                 if previous:
                     await self.stop_active(interrupt_turn_id)
-                    _, pending = await asyncio.wait([previous.task], timeout=5)
-                    if pending or not (await self.status(interrupt_turn_id))["result_id"]:
+                    if isinstance(previous, Turn) and previous.task is not None:
+                        _, pending = await asyncio.wait([previous.task], timeout=5)
+                    else:
+                        pending = set()
+                    status = await self.status(interrupt_turn_id)
+                    if pending or status is None or not status.get("result_id"):
                         raise Conflict("尚未确认停止，请稍后再试")
             events = []
             async with self.repo.db.transaction() as conn:
@@ -172,9 +249,28 @@ class ChatService:
                     source_type=source_type,
                 )
                 turn = Turn(msg["id"], segment["id"])
+                turn.msg = msg
+                turn.segment = segment
+                turn.attachments = list(attachments or [])
+                turn.hermes_text = hermes_text
+                turn.task = asyncio.get_running_loop().create_future()
+                order_cur = await conn.execute(
+                    "SELECT COALESCE(MAX(queue_order), 0) + 1 AS next_order FROM turns"
+                )
+                order_row = await order_cur.fetchone()
+                queue_order = int(order_row["next_order"])
+                turn.queue_order = queue_order
                 await conn.execute(
-                    "INSERT INTO turns(turn_id,request_id,status,interaction_id,card_id) VALUES(?,?,?,?,?)",
-                    (turn.id, key, turn.state, action["id"] if action else None, card),
+                    "INSERT INTO turns(turn_id,request_id,status,interaction_id,card_id,queue_order) "
+                    "VALUES(?,?,?,?,?,?)",
+                    (
+                        turn.id,
+                        key,
+                        turn.state,
+                        action["id"] if action else None,
+                        card,
+                        queue_order,
+                    ),
                 )
                 events.append(
                     await self.repo.append_event(
@@ -192,11 +288,12 @@ class ChatService:
             self.admission_count += 1
             self._active[turn.id] = turn
             turn.push("message.user", message=msg, request_id=key)
-            turn.task = asyncio.create_task(
-                self._run(turn, msg, segment, attachments or [], hermes_text=hermes_text)
-            )
             for event in events:
                 await self.services.bus.publish(event)
+            async with self._queue_lock:
+                self._queue.append(turn)
+            self._ensure_dispatcher()
+            self._queue_changed.set()
             return dict(
                 turn_id=turn.id,
                 message=msg,
@@ -359,54 +456,188 @@ class ChatService:
             reason = "上游读取超时" if isinstance(exc, httpx.ReadTimeout) else "Hermes 连接异常"
             return await self._recover(turn, reason)
 
-    async def _run(self, turn, msg, segment, attachments, *, hermes_text=None):
+    async def _next_queued_turn(self) -> Turn | None:
+        async with self._queue_lock:
+            while self._queue:
+                turn = self._queue.pop(0)
+                if turn.state == "queued" and not turn.stop.is_set():
+                    # Mark the transition atomically under the queue lock so a
+                    # concurrent stop/reorder cannot treat it as still queued.
+                    turn.state = "running"
+                    return turn
+            return None
+
+    async def _dispatch_loop(self) -> None:
+        while True:
+            turn = await self._next_queued_turn()
+            if turn is None:
+                self._queue_changed.clear()
+                async with self._queue_lock:
+                    if self._queue:
+                        continue
+                await self._queue_changed.wait()
+                continue
+            await self._run(turn)
+
+    async def _run(self, turn: Turn) -> None:
         start = time.monotonic()
         try:
-            async with self.execution:
-                outcome = ("cancelled", "")
-                started = False
+            outcome = ("cancelled", "")
+            started = False
+            if not turn.stop.is_set():
+                started = True
+                turn.state = "running"
+                async with self.repo.db.transaction() as conn:
+                    await conn.execute(
+                        "UPDATE turns SET status='running' WHERE turn_id=?", (turn.id,)
+                    )
+                await self.services.emit("chat.started", {"turn_id": turn.id})
                 if not turn.stop.is_set():
-                    started = True
-                    turn.state = "running"
-                    async with self.repo.db.transaction() as conn:
-                        await conn.execute(
-                            "UPDATE turns SET status='running' WHERE turn_id=?", (turn.id,)
+                    assert turn.msg is not None and turn.segment is not None
+                    turn.upstream = asyncio.create_task(
+                        self._consume_or_recover(
+                            turn,
+                            turn.msg,
+                            turn.segment,
+                            turn.attachments,
+                            hermes_text=turn.hermes_text,
                         )
-                    await self.services.emit("chat.started", {"turn_id": turn.id})
-                    if not turn.stop.is_set():
-                        turn.upstream = asyncio.create_task(
-                            self._consume_or_recover(
-                                turn, msg, segment, attachments, hermes_text=hermes_text
-                            )
-                        )
-                        try:
-                            outcome = await turn.upstream
-                        except asyncio.CancelledError:
-                            if not turn.stop.is_set():
-                                raise
-                        except OSError:
-                            outcome = ("failed", "附件读取失败，请重新上传")
-                        except (ValueError, RuntimeError) as e:
-                            outcome = ("failed", str(e) or type(e).__name__)
-                        except Exception:
-                            logger.exception("turn=%s unexpected upstream failure", turn.id)
-                            outcome = ("failed", "助手执行异常，请检查服务日志")
-                # An accepted stop wins even if the lookup ignored cancellation.
-                if turn.stop.is_set():
-                    outcome = ("cancelled", "")
-                await self._finish(
-                    turn,
-                    segment["id"],
-                    *outcome,
-                    queued_cancel=(outcome[0] == "cancelled" and not started),
-                )
+                    )
+                    try:
+                        outcome = await turn.upstream
+                    except asyncio.CancelledError:
+                        if not turn.stop.is_set():
+                            raise
+                    except OSError:
+                        outcome = ("failed", "附件读取失败，请重新上传")
+                    except (ValueError, RuntimeError) as e:
+                        outcome = ("failed", str(e) or type(e).__name__)
+                    except Exception:
+                        logger.exception("turn=%s unexpected upstream failure", turn.id)
+                        outcome = ("failed", "助手执行异常，请检查服务日志")
+            # An accepted stop wins even if the lookup ignored cancellation.
+            if turn.stop.is_set():
+                outcome = ("cancelled", "")
+            await self._finish(
+                turn,
+                turn.segment_id,
+                *outcome,
+                queued_cancel=(outcome[0] == "cancelled" and not started),
+            )
         except Exception:
             logger.exception("turn=%s persistence failed", turn.id)
             turn.push("message.failed", error="保存回复失败，请刷新核对")
         finally:
-            if turn.task is asyncio.current_task():
-                self._active.pop(turn.id, None)
-            logger.info("turn=%s status=%s elapsed=%.2f", turn.id, turn.state, time.monotonic() - start)
+            self._active.pop(turn.id, None)
+            self._resolve_turn_future(turn)
+            logger.info(
+                "turn=%s status=%s elapsed=%.2f",
+                turn.id,
+                turn.state,
+                time.monotonic() - start,
+            )
+
+    async def reorder_turns(self, turn_ids: list[int]) -> dict[str, Any]:
+        requested = list(dict.fromkeys(int(tid) for tid in turn_ids))
+        async with self.admission:
+            async with self._queue_lock:
+                queued = [
+                    turn
+                    for turn in self._queue
+                    if turn.state == "queued" and not turn.stop.is_set()
+                ]
+                by_id = {turn.id: turn for turn in queued}
+                selected: list[Turn] = []
+                selected_ids: set[int] = set()
+                for tid in requested:
+                    turn = by_id.get(tid)
+                    if turn is not None and tid not in selected_ids:
+                        selected.append(turn)
+                        selected_ids.add(tid)
+                rest = [turn for turn in queued if turn.id not in selected_ids]
+                new_queue = selected + rest
+                self._queue = new_queue
+                base = self._queue_base(new_queue)
+                active_id = self._current_running_turn_id()
+                async with self.repo.db.transaction() as conn:
+                    await self._write_queue_orders(conn, new_queue, base=base)
+                queued_ids = [turn.id for turn in new_queue]
+                payload = {
+                    "active_turn_id": active_id,
+                    "queued_turn_ids": queued_ids,
+                }
+            await self.services.emit("chat.queue_reordered", payload)
+            self._queue_changed.set()
+        pending = await self.pending_turns()
+        return {
+            "active_turn_id": active_id,
+            "queued_turn_ids": queued_ids,
+            "pending": pending,
+        }
+
+    async def send_now(self, turn_id: int) -> dict[str, Any]:
+        tid = int(turn_id)
+        async with self.admission:
+            turn = self._active.get(tid)
+            if not isinstance(turn, Turn):
+                record = await self.status(tid)
+                if record is None:
+                    raise TurnNotFound(tid)
+                if record.get("status") in TERMINAL:
+                    raise Conflict("回合已结束")
+                raise Conflict("回合当前不可操作")
+            if turn.state in TERMINAL:
+                raise Conflict("回合已结束")
+            running_result: dict[str, Any] | None = None
+            async with self._queue_lock:
+                if turn.state in TERMINAL:
+                    raise Conflict("回合已结束")
+                if turn.state != "queued" or turn.stop.is_set():
+                    if turn.state == "running":
+                        queued_ids = [
+                            queued.id
+                            for queued in self._queue
+                            if queued.state == "queued" and not queued.stop.is_set()
+                        ]
+                        running_result = {
+                            "turn_id": tid,
+                            "interrupted_turn_id": None,
+                            "queued_turn_ids": queued_ids,
+                            "status": "running",
+                        }
+                    else:
+                        raise Conflict("回合已停止")
+                if running_result is None:
+                    remaining = [
+                        queued
+                        for queued in self._queue
+                        if queued is not turn
+                        and queued.state == "queued"
+                        and not queued.stop.is_set()
+                    ]
+                    new_queue = [turn, *remaining]
+                    self._queue = new_queue
+                    base = self._queue_base(new_queue)
+                    active_id = self._current_running_turn_id()
+                    async with self.repo.db.transaction() as conn:
+                        await self._write_queue_orders(conn, new_queue, base=base)
+                    queued_ids = [queued.id for queued in new_queue]
+                    payload = {
+                        "active_turn_id": active_id,
+                        "queued_turn_ids": queued_ids,
+                    }
+            if running_result is not None:
+                return running_result
+            await self.services.emit("chat.queue_reordered", payload)
+            self._queue_changed.set()
+            if active_id is not None and active_id != tid:
+                await self.stop_active(active_id)
+            return {
+                "turn_id": tid,
+                "interrupted_turn_id": active_id,
+                "queued_turn_ids": queued_ids,
+                "status": "promoted",
+            }
 
     async def _finish(self, turn, segment_id, state, value, *, queued_cancel=False):
         if turn.stop.is_set() and state != "cancelled":
@@ -474,14 +705,16 @@ class ChatService:
                 raise Conflict("存在多个回合，请指定回合编号")
             turn_id = next(iter(self._active), None)
         turn = self._active.get(turn_id)
-        if not turn or turn.state in TERMINAL or turn.stop.is_set():
+        if not isinstance(turn, Turn) or turn.state in TERMINAL or turn.stop.is_set():
             return False
         turn.stop.set()
         logger.info("turn=%s explicit stop", turn.id)
         if turn.state == "queued":
-            # An item waiting on the execution lock should disappear immediately.
-            turn.task.cancel()
-            turn.task = asyncio.create_task(self._cancel_waiting(turn))
+            async with self._queue_lock:
+                self._queue = [item for item in self._queue if item is not turn]
+            task = asyncio.create_task(self._cancel_waiting(turn))
+            self._cancel_tasks.add(task)
+            task.add_done_callback(self._cancel_tasks.discard)
         elif turn.upstream and not turn.upstream.done():
             turn.upstream.cancel()
         return True
@@ -491,9 +724,30 @@ class ChatService:
             await self._finish(turn, turn.segment_id, "cancelled", "", queued_cancel=True)
         finally:
             self._active.pop(turn.id, None)
+            self._resolve_turn_future(turn)
 
     async def close(self):
-        tasks = [turn.task for turn in self._active.values()]
-        for task in tasks:
+        dispatcher = self._dispatcher
+        self._dispatcher = None
+        if dispatcher is not None and not dispatcher.done():
+            dispatcher.cancel()
+        cancel_tasks = list(self._cancel_tasks)
+        for task in cancel_tasks:
             task.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
+        upstreams: list[asyncio.Task] = []
+        for turn in list(self._active.values()):
+            if not isinstance(turn, Turn):
+                continue
+            if turn.upstream is not None and not turn.upstream.done():
+                turn.upstream.cancel()
+                upstreams.append(turn.upstream)
+            self._resolve_turn_future(turn)
+        self._queue.clear()
+        self._active.clear()
+        if dispatcher is not None:
+            with suppress(asyncio.CancelledError, Exception):
+                await dispatcher
+        if cancel_tasks:
+            await asyncio.gather(*cancel_tasks, return_exceptions=True)
+        if upstreams:
+            await asyncio.gather(*upstreams, return_exceptions=True)

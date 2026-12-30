@@ -125,6 +125,14 @@ class Database:
         if "interaction_json" not in msg_cols:
             await conn.execute("ALTER TABLE messages ADD COLUMN interaction_json TEXT")
 
+        turn_cols = await self._table_columns(conn, "turns")
+        if "queue_order" not in turn_cols:
+            await conn.execute("ALTER TABLE turns ADD COLUMN queue_order INTEGER")
+        await conn.execute("UPDATE turns SET queue_order = turn_id WHERE queue_order IS NULL")
+        await conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_turns_queue ON turns(status, queue_order)"
+        )
+
         feed_cols = await self._table_columns(conn, "feed_items")
         if "topic" not in feed_cols:
             await conn.execute("ALTER TABLE feed_items ADD COLUMN topic TEXT")

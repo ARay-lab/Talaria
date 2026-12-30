@@ -64,7 +64,7 @@ Arguments:
 
 Feed writing guidelines:
 - Write each Feed item as a short post: 2–4 concise natural sentences in `summary` that stand on their own; never bury the key point in a long `content_md` that requires opening a secondary page.
-- For every external information/news item, fill `source_urls` with real, clickable `http://`/`https://` original links so the card can jump straight to the source. Also use inline Markdown links such as `[关键词](https://example.com/article)` when helpful; only use `http://`/`https://` URLs and never fabricate links.
+- For every external information/news item, fill `source_urls` with real, clickable `http://`/`https://` original links so the card can jump straight to the source. For a single-topic item, prioritize the one core original article in `sources`; for a multi-source roundup, list all reference originals in order of importance and keep inline Markdown links such as `[关键词](https://example.com/article)` in the body so the client can jump directly for one source or show a source list for multiple. Only use `http://`/`https://` URLs and never fabricate links.
 - Always fill a stable `topic` (e.g. `health`, `ai`, `tech`, `life`, `finance`, `homelab`, `reading`, `news`, `sport`) so theme badges and feedback calibrations stay consistent.
 - Attach images when they add value: if search results already provide a high-quality image URL, include it via `media` (or pass uploaded `attachment_ids` for hosted images); otherwise leave `media` empty and Talaria server will try to extract a suitable cover image from `source_urls` and mirror it locally. Keep media lightweight and never use it for urgent alerts.
 

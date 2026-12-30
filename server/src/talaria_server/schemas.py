@@ -175,6 +175,26 @@ class MessageCreate(RequestIdentity):
         return self
 
 
+class TurnReorder(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    turn_ids: list[int] = Field(default_factory=list, max_length=500)
+
+    @field_validator("turn_ids", mode="before")
+    @classmethod
+    def valid_turn_ids(cls, value: Any) -> list[int]:
+        if value is None:
+            return []
+        if not isinstance(value, (list, tuple)):
+            raise ValueError("turn_ids must be a list of positive integers")
+        result: list[int] = []
+        for raw in value:
+            if isinstance(raw, bool) or not isinstance(raw, int) or raw <= 0:
+                raise ValueError("turn_ids must be a list of positive integers")
+            if raw not in result:
+                result.append(raw)
+        return result
+
+
 class CommandExec(BaseModel):
     command: str
 

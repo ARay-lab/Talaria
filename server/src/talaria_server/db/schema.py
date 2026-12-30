@@ -30,7 +30,8 @@ CREATE TABLE IF NOT EXISTS turns (
     response_id TEXT,
     result_id INTEGER REFERENCES messages(id),
     interaction_id INTEGER REFERENCES interactions(id),
-    card_id TEXT UNIQUE
+    card_id TEXT UNIQUE,
+    queue_order INTEGER
 );
 CREATE INDEX IF NOT EXISTS idx_turns_status ON turns(status);
 CREATE TABLE IF NOT EXISTS segment_keys (
