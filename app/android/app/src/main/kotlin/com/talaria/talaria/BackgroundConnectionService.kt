@@ -460,36 +460,51 @@ class BackgroundConnectionService : Service() {
         try {
             val event = BackgroundPolicy.parseEnvelope(raw) ?: return
             Log.d(TAG, "received event=" + event.eventId + " cursor=$lastEventId type=" + event.type)
-            if (event.eventId > 0) {
-                if (event.eventId <= lastEventId) return
-                lastEventId = event.eventId
-                store.saveEvent(event.eventId, raw)
-                ServicePrefs.setLastEventId(this, event.eventId)
-            }
-            val level = event.notifyLevel ?: return
-            val mode = ServicePrefs.notificationMode(this)
-            val foreground = ServicePrefs.isAppForeground()
-            val interactive = getSystemService(android.os.PowerManager::class.java).isInteractive
-            val locked = getSystemService(android.app.KeyguardManager::class.java).isKeyguardLocked
-            val channel = BackgroundPolicy.channelFor(event.type, level) ?: return
-            val manager = getSystemService(android.app.NotificationManager::class.java)
-            val importance = if (android.os.Build.VERSION.SDK_INT >= 26) manager.getNotificationChannel(channel)?.importance else null
-            val enabled = androidx.core.app.NotificationManagerCompat.from(this).areNotificationsEnabled()
-            Log.d(TAG, "event=" + event.eventId + " mode=$mode foreground=$foreground interactive=$interactive locked=$locked enabled=$enabled channel=$channel importance=$importance")
-            if (!enabled || importance == 0 || !BackgroundPolicy.shouldNotify(mode, foreground, interactive, locked)) return
-            if (BackgroundPolicy.channelFor(event.type, level) != null) {
-                NotificationHelper.showEventNotification(
-                    this,
-                    event.eventId,
-                    event.targetId,
-                    event.type,
-                    level,
-                    event.notifyTitle,
-                    event.notifyBody,
-                )
+            if (event.eventId > 0 && event.eventId <= lastEventId) return
+            // A process restart must not skip a cancellation after persisting
+            // its cursor. Replaying notify/cancel with the same tag is safe.
+            try {
+                showOrCancelNotification(event)
+            } finally {
+                if (event.eventId > 0) {
+                    store.saveEvent(event.eventId, raw)
+                    ServicePrefs.setLastEventId(this, event.eventId)
+                    lastEventId = event.eventId
+                }
             }
         } catch (e: Exception) {
             Log.w(TAG, "bad event: ${e.message}")
+        }
+    }
+
+    private fun showOrCancelNotification(event: ParsedEvent) {
+        if (event.type == "turn.approval_resolved") {
+            NotificationHelper.cancelApprovalNotification(this, event.targetId, event.approvalTag)
+            return
+        }
+        val level = event.notifyLevel ?: return
+        val mode = ServicePrefs.notificationMode(this)
+        val foreground = ServicePrefs.isAppForeground()
+        val interactive = getSystemService(android.os.PowerManager::class.java).isInteractive
+        val locked = getSystemService(android.app.KeyguardManager::class.java).isKeyguardLocked
+        val channel = BackgroundPolicy.channelFor(event.type, level) ?: return
+        val manager = getSystemService(android.app.NotificationManager::class.java)
+        val importance = if (android.os.Build.VERSION.SDK_INT >= 26) manager.getNotificationChannel(channel)?.importance else null
+        val enabled = androidx.core.app.NotificationManagerCompat.from(this).areNotificationsEnabled()
+        Log.d(TAG, "event=" + event.eventId + " mode=$mode foreground=$foreground interactive=$interactive locked=$locked enabled=$enabled channel=$channel importance=$importance")
+        if (!enabled || importance == 0 || !BackgroundPolicy.shouldNotify(mode, foreground, interactive, locked)) return
+        if (BackgroundPolicy.channelFor(event.type, level) != null) {
+            NotificationHelper.showEventNotification(
+                this,
+                event.eventId,
+                event.targetId,
+                event.type,
+                level,
+                event.notifyTitle,
+                event.notifyBody,
+                event.approvalTag,
+                event.approvalDeadlineMs,
+            )
         }
     }
 

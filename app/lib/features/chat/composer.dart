@@ -12,6 +12,7 @@ import '../../core/config.dart';
 import '../../core/models.dart';
 import '../../core/providers.dart';
 import '../../core/theme.dart';
+import 'composer_action_dock.dart';
 
 class Composer extends ConsumerStatefulWidget {
   const Composer({
@@ -374,15 +375,26 @@ class _ComposerState extends ConsumerState<Composer> with WidgetsBindingObserver
           ),
         );
 
+    final pendingDockItem = _expanded && chat.pendingApproval == null
+        ? null : resolvePendingComposerDockItem(chat);
+
     return _HeightReporter(
-      enabled: !_expanded,
+      enabled: !_expanded || pendingDockItem != null,
       onHeightChanged: widget.onDockedHeightChanged,
       child: SafeArea(
         top: false,
         minimum: const EdgeInsets.fromLTRB(14, 6, 14, 12),
         child: LayoutBuilder(
           builder: (context, constraints) {
+            final dockBodyMaxHeight = constraints.maxHeight.isFinite
+                ? (constraints.maxHeight * 0.42).clamp(110.0, 280.0)
+                : 260.0;
             final extras = <Widget>[
+            ComposerActionDock(
+              key: ValueKey(chat.generation),
+              item: pendingDockItem,
+              maxBodyHeight: dockBodyMaxHeight,
+            ),
             if (queuedTurnIds.isNotEmpty)
               Padding(
                 padding: const EdgeInsets.only(bottom: 8),
@@ -769,7 +781,13 @@ class _ComposerState extends ConsumerState<Composer> with WidgetsBindingObserver
               onPressed: _toggleExpanded,
             );
             final reservedExpandHeight = useTwoRow ? expandBarHeight : 0.0;
-            final extrasHeight = extras.isEmpty
+            final hasVisibleExtras = pendingDockItem != null ||
+                queuedTurnIds.isNotEmpty ||
+                chat.command.isNotEmpty ||
+                quote != null ||
+                _attachments.isNotEmpty ||
+                suggestions.isNotEmpty;
+            final extrasHeight = !hasVisibleExtras
                 ? 0.0
                 : (constraints.maxHeight - minEditorHeight - reservedExpandHeight)
                     .clamp(0.0, 56.0);

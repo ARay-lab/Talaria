@@ -75,10 +75,10 @@ def _scan_statements(source: str) -> list[str]:
     while i < n:
         c = source[i]
         if in_comment:
-            if c == "\n":
-                in_comment = False
-            i += 1
-            continue
+            if c != "\n":
+                i += 1
+                continue
+            in_comment = False  # Process the statement delimiter below.
         if quote is not None:
             buf.append(c)
             if escaped:
@@ -170,6 +170,9 @@ class _StatementParser:
             raise ValueError("expected '='")
         self.pos += 1
         value = self._parse_value()
+        self._skip_ws()
+        if not self._eof:
+            raise ValueError("unexpected trailing input")
         return name, value
 
     def _parse_value(self) -> Any:
@@ -193,6 +196,7 @@ class _StatementParser:
                 return False
             if ident == "null":
                 return None
+            self._skip_ws()
             if not self._eof and self._cur == "(":
                 return self._parse_call(ident)
             return _Ref(ident)

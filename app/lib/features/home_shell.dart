@@ -34,7 +34,7 @@ class HomeShell extends ConsumerStatefulWidget {
   ConsumerState<HomeShell> createState() => _HomeShellState();
 }
 
-class _HomeShellState extends ConsumerState<HomeShell> {
+class _HomeShellState extends ConsumerState<HomeShell> with WidgetsBindingObserver {
   final _scaffoldKey = GlobalKey<ScaffoldState>();
   int _index = 0;
   TalariaRealtime? _realtime;
@@ -49,6 +49,7 @@ class _HomeShellState extends ConsumerState<HomeShell> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     NativeBridge.setShareHandler(_handleNativeShare, onNotification: _notification);
     unawaited(NativeBridge.setNotificationMode(ref.read(displayPrefs)['notify']));
     WidgetsBinding.instance.addPostFrameCallback((_) async {
@@ -66,9 +67,19 @@ class _HomeShellState extends ConsumerState<HomeShell> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     NativeBridge.setShareHandler(null);
     _disposeRealtime();
     super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed &&
+        mounted &&
+        ref.read(configProvider).isConfigured) {
+      unawaited(ref.read(chatControllerProvider.notifier).refreshOnResume());
+    }
   }
 
   void _disposeRealtime() {
@@ -121,7 +132,7 @@ class _HomeShellState extends ConsumerState<HomeShell> {
   void _onRealtimeEvent(Map<String, dynamic> envelope) {
     if (!mounted) return;
     final type = '${envelope['type'] ?? ''}';
-    if (type.startsWith('chat.')) {
+    if (type.startsWith('chat.') || type.startsWith('turn.')) {
       ref.read(chatControllerProvider.notifier).applyRealtimeEvent(envelope);
     } else if (type.startsWith('feed.')) {
       unawaited(ref.read(feedControllerProvider.notifier).refresh(preserveError: true));

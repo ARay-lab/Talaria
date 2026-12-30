@@ -137,6 +137,35 @@ class AttachmentInfo {
       };
 }
 
+class MessageContentBlock {
+  const MessageContentBlock({
+    required this.type,
+    this.content = '',
+    this.dsl = '',
+  });
+
+  final String type;
+  final String content;
+  final String dsl;
+
+  bool get isMarkdown => type == 'markdown';
+  bool get isOpenUI => type == 'openui';
+
+  factory MessageContentBlock.fromJson(Map<String, dynamic> json) {
+    return MessageContentBlock(
+      type: '${json['type'] ?? 'markdown'}',
+      content: '${json['content'] ?? ''}',
+      dsl: '${json['dsl'] ?? ''}',
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'type': type,
+        if (content.isNotEmpty) 'content': content,
+        if (dsl.isNotEmpty) 'dsl': dsl,
+      };
+}
+
 class Message {
   const Message({
     required this.id,
@@ -144,6 +173,7 @@ class Message {
     required this.role,
     required this.contentMd,
     this.openuiDsl,
+    this.contentBlocks = const [],
     this.toolTrace = const [],
     this.quoteRef,
     this.attachments = const [],
@@ -159,6 +189,7 @@ class Message {
   final String role;
   final String contentMd;
   final String? openuiDsl;
+  final List<MessageContentBlock> contentBlocks;
   final List<ToolTraceEntry> toolTrace;
   final Map<String, dynamic>? quoteRef;
   final List<AttachmentInfo> attachments;
@@ -174,6 +205,7 @@ class Message {
 
   factory Message.fromJson(Map<String, dynamic> json) {
     final rawTrace = _asMapList(json['tool_trace'] ?? json['tool_trace_json']);
+    final rawBlocks = _asMapList(json['content_blocks'] ?? json['content_blocks_json']);
     final rawReplyTo = json['reply_to_turn_id'];
     final replyTo = rawReplyTo == null ? null : _asInt(rawReplyTo, 0);
     final rawInteraction = json['interaction'] ?? json['interaction_json'];
@@ -184,6 +216,7 @@ class Message {
       role: '${json['role'] ?? 'assistant'}',
       contentMd: '${json['content_md'] ?? ''}',
       openuiDsl: json['openui_dsl']?.toString(),
+      contentBlocks: rawBlocks.map(MessageContentBlock.fromJson).toList(),
       toolTrace: rawTrace.map(ToolTraceEntry.fromJson).toList(),
       quoteRef: json['quote_ref'] == null ? null : _asMap(json['quote_ref']),
       attachments:
@@ -203,6 +236,8 @@ class Message {
         'role': role,
         'content_md': contentMd,
         'openui_dsl': openuiDsl,
+        if (contentBlocks.isNotEmpty)
+          'content_blocks': contentBlocks.map((b) => b.toJson()).toList(),
         'tool_trace': toolTrace.map((t) => t.toJson()).toList(),
         'quote_ref': quoteRef,
         'attachments': attachments.map((a) => a.toJson()).toList(),
@@ -1101,6 +1136,182 @@ class GoalDetail {
       goal: goal ?? this.goal,
       logs: logs ?? this.logs,
       hasMore: hasMore ?? this.hasMore,
+    );
+  }
+}
+
+class ToolApprovalRequest {
+  const ToolApprovalRequest({
+    required this.approvalId,
+    required this.requestId,
+    required this.turnId,
+    this.runId = '',
+    this.toolName = 'dangerous_tool',
+    this.command = '',
+    this.description = '',
+    this.why = '',
+    this.patternKey = '',
+    this.allowSession = true,
+    this.allowedDecisions = const ['deny', 'allow_once', 'allow_session'],
+    this.status = 'pending',
+    this.decision,
+    this.reason,
+    this.timeoutSeconds,
+    this.expiresAt,
+    this.createdAt = '',
+    this.resolvedAt,
+  });
+
+  final String approvalId;
+  final String requestId;
+  final int turnId;
+  final String runId;
+  final String toolName;
+  final String command;
+  final String description;
+  final String why;
+  final String patternKey;
+  final bool allowSession;
+  final List<String> allowedDecisions;
+  final String status;
+  final String? decision;
+  final String? reason;
+  final int? timeoutSeconds;
+  final String? expiresAt;
+  final String createdAt;
+  final String? resolvedAt;
+
+  bool get isPending => status == 'pending';
+  bool get isResolved => status == 'resolved';
+  bool get isCancelled => status == 'cancelled';
+
+  DateTime? get expiresAtDateTime =>
+      expiresAt == null ? null : DateTime.tryParse(expiresAt!)?.toUtc();
+
+  bool isPastExpiry([DateTime? now]) {
+    final deadline = expiresAtDateTime;
+    if (deadline == null) return false;
+    final current = (now ?? DateTime.now()).toUtc();
+    return !current.isBefore(deadline);
+  }
+
+  bool get isExpired => status == 'expired' || (isPending && isPastExpiry());
+
+  Duration? remainingDuration([DateTime? now]) {
+    final deadline = expiresAtDateTime;
+    if (deadline == null) return null;
+    final diff = deadline.difference((now ?? DateTime.now()).toUtc());
+    return diff.isNegative ? Duration.zero : diff;
+  }
+
+  bool get canDeny =>
+      allowedDecisions.isEmpty || allowedDecisions.contains('deny');
+
+  bool get canAllowOnce =>
+      allowedDecisions.isEmpty || allowedDecisions.contains('allow_once');
+
+  bool get canAllowSession =>
+      allowSession &&
+      (allowedDecisions.isEmpty || allowedDecisions.contains('allow_session'));
+
+  String get decisionLabel => switch (decision) {
+        'allow_once' => '已允许本次',
+        'allow_session' => '本会话已允许',
+        'deny' => '已拒绝',
+        _ => switch (status) {
+            'expired' => '已超时失效',
+            'cancelled' => '已取消',
+            'resolved' => '已处理',
+            _ => '等待审批',
+          },
+      };
+
+  factory ToolApprovalRequest.fromJson(
+    Map<String, dynamic> json, {
+    int? fallbackTurnId,
+  }) {
+    final reqId =
+        '${json['request_id'] ?? json['approval_id'] ?? ''}'.trim();
+    final apprId =
+        '${json['approval_id'] ?? json['request_id'] ?? ''}'.trim();
+    final rawAllowed = _asStringList(json['allowed_decisions']);
+    final allowSession = json.containsKey('allow_session')
+        ? _asBool(json['allow_session'])
+        : (rawAllowed.isEmpty || rawAllowed.contains('allow_session'));
+    final allowed = rawAllowed.isNotEmpty
+        ? rawAllowed
+        : <String>['deny', 'allow_once', if (allowSession) 'allow_session'];
+    final rawTimeout = json['timeout_seconds'];
+    final parsedTimeout = rawTimeout == null ? null : _asInt(rawTimeout, 0);
+    return ToolApprovalRequest(
+      approvalId: apprId.isNotEmpty ? apprId : reqId,
+      requestId: reqId.isNotEmpty ? reqId : apprId,
+      turnId: _asInt(json['turn_id'], fallbackTurnId ?? 0),
+      runId: '${json['run_id'] ?? ''}',
+      toolName: _parseOptionalString(json['tool_name']) ?? 'dangerous_tool',
+      command: '${json['command'] ?? ''}',
+      description: '${json['description'] ?? ''}'.trim(),
+      why: '${json['why'] ?? ''}'.trim(),
+      patternKey: '${json['pattern_key'] ?? ''}'.trim(),
+      allowSession: allowSession,
+      allowedDecisions: allowed,
+      status: _parseOptionalString(json['status']) ?? 'pending',
+      decision: _parseOptionalString(json['decision']),
+      reason: _parseOptionalString(json['reason']),
+      timeoutSeconds:
+          parsedTimeout != null && parsedTimeout > 0 ? parsedTimeout : null,
+      expiresAt: _parseOptionalString(json['expires_at']),
+      createdAt: '${json['created_at'] ?? ''}',
+      resolvedAt: _parseOptionalString(json['resolved_at']),
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'approval_id': approvalId,
+        'request_id': requestId,
+        'turn_id': turnId,
+        'run_id': runId,
+        'tool_name': toolName,
+        'command': command,
+        'description': description,
+        'why': why,
+        'pattern_key': patternKey,
+        'allow_session': allowSession,
+        'allowed_decisions': allowedDecisions,
+        'status': status,
+        'decision': decision,
+        'reason': reason,
+        'timeout_seconds': timeoutSeconds,
+        'expires_at': expiresAt,
+        'created_at': createdAt,
+        'resolved_at': resolvedAt,
+      };
+
+  ToolApprovalRequest copyWith({
+    String? status,
+    String? decision,
+    String? reason,
+    String? resolvedAt,
+  }) {
+    return ToolApprovalRequest(
+      approvalId: approvalId,
+      requestId: requestId,
+      turnId: turnId,
+      runId: runId,
+      toolName: toolName,
+      command: command,
+      description: description,
+      why: why,
+      patternKey: patternKey,
+      allowSession: allowSession,
+      allowedDecisions: allowedDecisions,
+      status: status ?? this.status,
+      decision: decision ?? this.decision,
+      reason: reason ?? this.reason,
+      timeoutSeconds: timeoutSeconds,
+      expiresAt: expiresAt,
+      createdAt: createdAt,
+      resolvedAt: resolvedAt ?? this.resolvedAt,
     );
   }
 }

@@ -216,4 +216,63 @@ class BackgroundPolicyTest {
             ),
         )
     }
+
+    @Test
+    fun approvalDeadlineUsesUtcAndFractionalSeconds() {
+        fun parse(value: String) = BackgroundPolicy.parseEnvelope(
+            """{"event_id":1,"type":"turn.approval_required","payload":{"turn_id":9,"approval":{"approval_id":null,"request_id":"req","expires_at":"$value"}}}"""
+        )
+        assertEquals("approval:9:req", parse("")?.approvalTag)
+        assertEquals(1800000000000L, parse("2027-01-15T08:00:00Z")?.approvalDeadlineMs)
+        assertEquals(1800000000500L, parse("2027-01-15T16:00:00.5+08:00")?.approvalDeadlineMs)
+        assertEquals(1800000000123L, parse("2027-01-15T08:00:00.123456Z")?.approvalDeadlineMs)
+        assertNull(parse("2027-02-30T08:00:00Z")?.approvalDeadlineMs)
+    }
+
+    @Test
+    fun approvalRequiredEscalatesImportantLevelToUrgentChannel() {
+        assertEquals(
+            BackgroundPolicy.CHANNEL_URGENT,
+            BackgroundPolicy.channelFor("turn.approval_required", "important"),
+        )
+        assertEquals(
+            BackgroundPolicy.CHANNEL_URGENT,
+            BackgroundPolicy.channelFor("turn.approval_required", "urgent"),
+        )
+        assertNull(BackgroundPolicy.channelFor("turn.approval_required", "silent"))
+        assertNull(BackgroundPolicy.channelFor("turn.approval_required", ""))
+    }
+
+    @Test
+    fun parseEnvelopeHandlesApprovalRequiredAndResolvedWithTurnFallback() {
+        val req = BackgroundPolicy.parseEnvelope(
+            """{"event_id":91,"type":"turn.approval_required","notify":{"level":"important","title":"Hermes 需要审批","body":"请求执行 execute_code：print(1)"},"payload":{"turn_id":55,"message_id":55,"approval":{"approval_id":"req_1"}}}""",
+        )
+        assertEquals(91L, req?.eventId)
+        assertEquals("turn.approval_required", req?.type)
+        assertEquals(55L, req?.targetId)
+        assertEquals("important", req?.notifyLevel)
+        assertEquals("Hermes 需要审批", req?.notifyTitle)
+        assertEquals("请求执行 execute_code：print(1)", req?.notifyBody)
+
+        val fallback = BackgroundPolicy.parseEnvelope(
+            """{"event_id":92,"type":"turn.approval_resolved","payload":{"turn_id":55,"approval":{"approval_id":"req_1","status":"resolved"}}}""",
+        )
+        assertEquals(92L, fallback?.eventId)
+        assertEquals("turn.approval_resolved", fallback?.type)
+        assertEquals(55L, fallback?.targetId)
+        assertNull(fallback?.notifyLevel)
+        assertNull(BackgroundPolicy.channelFor("turn.approval_resolved", "urgent"))
+        assertEquals("approval:55:req_1", req?.approvalTag)
+        assertEquals(req?.approvalTag, fallback?.approvalTag)
+        val second = BackgroundPolicy.parseEnvelope(
+            """{"event_id":93,"type":"turn.approval_required","payload":{"turn_id":55,"approval":{"request_id":"req_2","expires_at":"2027-01-15T08:00:00.500+00:00"}}}""",
+        )
+        assertEquals("approval:55:req_2", second?.approvalTag)
+        assertEquals(1800000000500L, second?.approvalDeadlineMs)
+        assertEquals(
+            BackgroundPolicy.urgentNotificationId(req!!.targetId),
+            BackgroundPolicy.urgentNotificationId(fallback!!.targetId),
+        )
+    }
 }
