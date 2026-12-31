@@ -77,7 +77,7 @@ void main() {
     expect(find.text('点子'), findsNothing);
     expect(find.text('即将推出'), findsNothing);
     expect(find.text('目标'), findsOneWidget);
-    expect(find.text('空间收件箱'), findsOneWidget);
+    expect(find.text('资源库'), findsOneWidget);
     expect(find.byTooltip('设置'), findsOneWidget);
     expect(find.textContaining('飞鞋'), findsNothing);
     expect(find.textContaining('实时连接'), findsNothing);
@@ -171,22 +171,22 @@ void main() {
 
     expect(find.text('存为动态'), findsNothing);
     expect(find.text('发给助手'), findsOneWidget);
-    expect(find.text('存入空间'), findsOneWidget);
+    expect(find.text('存入空间'), findsNothing);
 
     await tester.enterText(find.byType(TextField), 'note-1');
-    await tester.tap(find.text('存入空间'));
+    await tester.tap(find.text('发给助手'));
     await tester.pumpAndSettle();
     expect(seen.length, 1);
 
     // Retry with same note keeps the same idempotency key.
-    await tester.tap(find.text('存入空间'));
+    await tester.tap(find.text('发给助手'));
     await tester.pumpAndSettle();
     expect(seen.length, 2);
     expect(seen[1].$1, seen[0].$1);
 
     // Editing note rotates the idempotency key so the new note is not dropped.
     await tester.enterText(find.byType(TextField), 'note-2');
-    await tester.tap(find.text('存入空间'));
+    await tester.tap(find.text('发给助手'));
     await tester.pumpAndSettle();
     expect(seen.length, 3);
     expect(seen[2].$1, isNot(seen[0].$1));
@@ -257,13 +257,12 @@ class _ShareRetryApi extends TalariaApi {
     String? url,
     String? note,
     List<String> attachmentIds = const [],
-    int? spaceId,
     String? requestId,
   }) async {
     expect(text, 'shared title\nshared body');
     seen.add((requestId, note));
     if (seen.length < 3) throw TalariaApiException('timeout');
-    return {'target': target, 'space_entry': {'id': 'e1'}};
+    return {'target': target};
   }
 }
 

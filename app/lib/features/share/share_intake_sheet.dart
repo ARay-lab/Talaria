@@ -25,10 +25,8 @@ class ShareIntakeSheet extends ConsumerStatefulWidget {
 class _ShareIntakeSheetState extends ConsumerState<ShareIntakeSheet> {
   static int _seq = 0;
   final _note = TextEditingController();
-  String? _sendingTarget;
-  bool get _busy => _sendingTarget != null;
+  bool _busy = false;
   late String _requestId = _newRequestId();
-  String? _lastTarget;
   final _uploaded = <String, String>{};
   String? _error;
   String? _detail;
@@ -41,7 +39,7 @@ class _ShareIntakeSheetState extends ConsumerState<ShareIntakeSheet> {
     super.dispose();
   }
 
-  Future<void> _send(String target) async {
+  Future<void> _send() async {
     if (_busy) return;
     final api = ref.read(apiProvider);
     if (api == null) {
@@ -49,7 +47,7 @@ class _ShareIntakeSheetState extends ConsumerState<ShareIntakeSheet> {
       return;
     }
     setState(() {
-      _sendingTarget = target;
+      _busy = true;
       _error = null;
     });
     try {
@@ -67,13 +65,9 @@ class _ShareIntakeSheetState extends ConsumerState<ShareIntakeSheet> {
         _uploaded[path] = uploaded.id;
         attachmentIds.add(uploaded.id);
       }
-      if (_lastTarget != null && _lastTarget != target) {
-        _requestId = _newRequestId();
-      }
-      _lastTarget = target;
       final response = await api.share(
         requestId: _requestId,
-        target: target,
+        target: 'chat',
         text: {
           widget.content.subject.trim(),
           widget.content.text.trim(),
@@ -83,12 +77,12 @@ class _ShareIntakeSheetState extends ConsumerState<ShareIntakeSheet> {
         attachmentIds: attachmentIds,
       );
       if (!mounted) return;
-      if (target == 'chat') ref.read(chatControllerProvider.notifier).accept(response);
-      Navigator.of(context).pop(target);
+      ref.read(chatControllerProvider.notifier).accept(response);
+      Navigator.of(context).pop('chat');
     } catch (e) {
       if (mounted) {
         setState(() {
-          _sendingTarget = null;
+          _busy = false;
           _detail = e.toString();
           _error = formatUserError(e, prefix: '发送失败');
         });
@@ -223,9 +217,9 @@ class _ShareIntakeSheetState extends ConsumerState<ShareIntakeSheet> {
               ],
               const SizedBox(height: 16),
               FilledButton.icon(
-                onPressed: _busy || !configured ? null : () => _send('chat'),
+                onPressed: _busy || !configured ? null : _send,
                 style: FilledButton.styleFrom(padding: const EdgeInsets.symmetric(vertical: 14)),
-                icon: _sendingTarget == 'chat'
+                icon: _busy
                     ? const SizedBox(
                         width: 16,
                         height: 16,
@@ -233,23 +227,6 @@ class _ShareIntakeSheetState extends ConsumerState<ShareIntakeSheet> {
                       )
                     : const Icon(Icons.send_rounded, size: 17),
                 label: const Text('发给助手'),
-              ),
-              const SizedBox(height: 10),
-              FilledButton.tonalIcon(
-                style: FilledButton.styleFrom(
-                  backgroundColor: palette.surfaceSoft,
-                  foregroundColor: palette.textPrimary,
-                  padding: const EdgeInsets.symmetric(vertical: 13),
-                ),
-                onPressed: _busy || !configured ? null : () => _send('space'),
-                icon: _sendingTarget == 'space'
-                    ? const SizedBox(
-                        width: 16,
-                        height: 16,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      )
-                    : const Icon(Icons.folder_outlined, size: 17),
-                label: const Text('存入空间'),
               ),
             ],
           ),

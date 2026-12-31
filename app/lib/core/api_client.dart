@@ -257,7 +257,25 @@ class TalariaApi {
   Future<Message> getMessage(int id) async =>
       Message.fromJson(await _request('/api/v1/messages/$id'));
 
-  Future<Map<String, dynamic>> inbox() => _request('/api/v1/spaces/inbox');
+  Future<Map<String, dynamic>> resources({
+    String path = '', Map<String, String> query = const {}, bool post = false,
+  }) => _request(Uri(path: '/api/v1/resources$path',
+      queryParameters: query.isEmpty ? null : query).toString(), body: post ? {} : null);
+
+  Future<void> evictResource(String id) async {
+    final url = attachmentUri(id).toString();
+    await MediaCache.shared.evict(url, _auth);
+    await MediaCache.shared.evict('$url/thumbnail', _auth);
+  }
+
+  Future<Uint8List> thumbnail(String id) {
+    final uri = config.endpoint('/api/v1/attachments/$id/thumbnail');
+    return MediaCache.shared.get(uri.toString(), _auth, () async {
+      final response = await _client.get(uri, headers: _auth).timeout(const Duration(seconds: 20));
+      if (response.statusCode != 200) throw TalariaApiException('缩略图不可用');
+      return response.bodyBytes;
+    });
+  }
 
   Stream<SseFrame> follow(int id, int seq) async* {
     final request = http.Request('GET', config.endpoint('/api/v1/turns/$id/stream', {'since': '$seq'}));
@@ -837,7 +855,6 @@ class TalariaApi {
     String? url,
     String? note,
     List<String> attachmentIds = const [],
-    int? spaceId,
   }) async {
     final response = await _client
         .post(
@@ -850,7 +867,6 @@ class TalariaApi {
             if (url != null && url.isNotEmpty) 'url': url,
             if (note != null && note.isNotEmpty) 'note': note,
             'attachment_ids': attachmentIds,
-            if (spaceId != null) 'space_id': spaceId,
           }),
         )
         .timeout(const Duration(seconds: 25));

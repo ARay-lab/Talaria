@@ -1047,8 +1047,10 @@ class AttachmentList extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final userStyle = onPrimary || onUserBubble;
-    final images = attachments.where((a) => a.isImage).toList(growable: false);
-    final files = attachments.where((a) => !a.isImage).toList(growable: false);
+    final deleted = ref.watch(deletedResourcesProvider).value ?? const <String>{};
+    final visible = attachments.where((a) => a.kind != 'deleted' && !deleted.contains(a.id));
+    final images = visible.where((a) => a.isImage).toList(growable: false);
+    final files = visible.where((a) => !a.isImage).toList(growable: false);
     return Padding(
       padding: aboveText
           ? EdgeInsets.only(bottom: hasFollowingText ? (userStyle ? 8 : 10) : 0)
@@ -1057,6 +1059,8 @@ class AttachmentList extends ConsumerWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
         children: [
+          if (images.length + files.length < attachments.length)
+            const Text('文件已删除'),
           if (images.length == 1)
             _AttachmentImage(
               attachment: images.first,

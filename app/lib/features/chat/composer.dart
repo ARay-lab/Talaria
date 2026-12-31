@@ -14,6 +14,7 @@ import '../../core/models.dart';
 import '../../core/providers.dart';
 import '../../core/theme.dart';
 import 'composer_action_dock.dart';
+import '../resources/library.dart';
 
 class Composer extends ConsumerStatefulWidget {
   const Composer({
@@ -132,6 +133,38 @@ class _ComposerState extends ConsumerState<Composer> with WidgetsBindingObserver
     super.dispose();
   }
 
+  void _addResources(List<AttachmentInfo> files) {
+    if (files.isEmpty) return;
+    setState(() {
+      _requestId = null;
+      final ids = _attachments.map((a) => a.id).toSet();
+      _attachments.addAll(files.where((a) => ids.add(a.id)));
+    });
+    _focusNode.requestFocus();
+  }
+
+  Future<void> _chooseSource() async {
+    _focusNode.unfocus();
+    final api = ref.read(apiProvider);
+    if (api == null) {
+      widget.onOpenSettings?.call();
+      return;
+    }
+    final library = await showModalBottomSheet<bool>(
+      context: context, showDragHandle: true, useSafeArea: true,
+      builder: (ctx) => SafeArea(child: Column(mainAxisSize: MainAxisSize.min, children: [
+        ListTile(leading: const Icon(Icons.attach_file), title: const Text('本地文件'),
+          onTap: () => Navigator.pop(ctx, false)),
+        ListTile(leading: const Icon(Icons.folder_outlined), title: const Text('资源库'),
+          onTap: () => Navigator.pop(ctx, true)),
+      ])),
+    );
+    if (!mounted || library == null || !identical(api, ref.read(apiProvider))) return;
+    if (!library) return _pickFiles();
+    final files = await openLibrary(context, picking: true);
+    if (mounted && identical(api, ref.read(apiProvider))) _addResources(files);
+  }
+
   Future<void> _pickFiles() async {
     if (_uploading) return;
     FocusManager.instance.primaryFocus?.unfocus();
@@ -168,6 +201,10 @@ class _ComposerState extends ConsumerState<Composer> with WidgetsBindingObserver
     if (chat.streaming && !chat.supportsTurns) return;
     final text = _controller.text.trim();
     if (text.isEmpty && _attachments.isEmpty) return;
+    if (_attachments.length > 10) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('每次最多发送 10 个附件，请分开发送')));
+      return;
+    }
     if (!ref.read(configProvider).isConfigured) {
       widget.onOpenSettings?.call();
       return;
@@ -272,6 +309,12 @@ class _ComposerState extends ConsumerState<Composer> with WidgetsBindingObserver
       }
     });
 
+    ref.listen(resourceDraftProvider, (_, next) {
+      if (next.isNotEmpty) {
+        _addResources(next);
+        ref.read(resourceDraftProvider.notifier).select([]);
+      }
+    });
     ref.listen<String>(draftProvider, (previous, next) {
       if (next.isNotEmpty) {
         _requestId = null;
@@ -314,7 +357,7 @@ class _ComposerState extends ConsumerState<Composer> with WidgetsBindingObserver
       child: IconButton(
         tooltip: '添加图片或文件',
         padding: EdgeInsets.zero,
-        onPressed: _uploading || busy ? null : _pickFiles,
+        onPressed: _uploading || busy ? null : _chooseSource,
         icon: Container(
           width: 38,
           height: 38,

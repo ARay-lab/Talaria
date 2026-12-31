@@ -773,6 +773,6 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.textContaining('归档到空间收件箱'), findsNothing);
     expect(find.text('发给助手'), findsOneWidget);
-    expect(find.text('存入空间'), findsOneWidget);
+    expect(find.text('存入空间'), findsNothing);
   });
 }
