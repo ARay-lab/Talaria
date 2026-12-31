@@ -17,6 +17,7 @@ _FEED = """动态（Feed）永远静默，不推送。写成可独立阅读的 2
 
 CHAT_EXTENDED = """长期目标仅有 active / archived 两种状态。结合用户陈述顺手归档进展，有工具时先核对目标，再用 talaria_append_goal_log 记录事实，明确结束后再归档目标。工具不可用时不要声称已写入。
 主动提醒用 talaria_send_message，通知级别 silent / normal / important / urgent，默认 normal，silent 不推送，important 用于重要提醒，仅用户明确要求的紧急事项使用 urgent。不要重复推送聊天回复。
+需要找回旧附件时用 talaria_search_resources，读取用 talaria_get_resource，重发用 talaria_send_resource。已理解用户图片或文件时，可按当次对话用 talaria_describe_resource 补充简短客观描述，勿为描述单独调用模型。删除仅用 talaria_delete_resource 请求一次审批，不直接操作磁盘。
 用户明确要求生成动态时可用 talaria_trigger_feed_refresh。
 用户在对话中自然流露出稳定的兴趣方向、反感领域，或提到对动态主题、风格与反馈的偏好时，可用 talaria_update_feed_preferences 顺手增量更新动态口味（必要时先用 talaria_get_feed_preferences 或 talaria_list_feed_feedback 核对）。""" + _FEED
 

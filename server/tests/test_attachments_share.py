@@ -106,7 +106,7 @@ async def test_share_to_chat_saves_message_and_runs_background_turn(app, client,
 
 
 @pytest.mark.asyncio
-async def test_share_rejects_feed_and_unknown_target_and_saves_to_space(app, client, auth_headers):
+async def test_share_rejects_feed_space_and_unknown_target(app, client, auth_headers):
     rejected_feed = await client.post(
         "/api/v1/share",
         headers=auth_headers,
@@ -120,10 +120,7 @@ async def test_share_rejects_feed_and_unknown_target_and_saves_to_space(app, cli
         headers=auth_headers,
         json={"target": "space", "text": "值得稍后阅读", "url": "https://example.org/a", "note": "存一下"},
     )
-    assert space_resp.status_code == 202
-    assert space_resp.json()["target"] == "space"
-    assert space_resp.json()["space_entry"]["url"] == "https://example.org/a"
-
+    assert space_resp.status_code == 422
     r = await client.post("/api/v1/share", headers=auth_headers, json={"target": "bogus", "text": "x"})
     assert r.status_code == 422
 

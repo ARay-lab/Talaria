@@ -786,61 +786,13 @@ class Services:
         url = payload.get("url")
         note = payload.get("note")
         combined = self._compose_share(text=text, url=url, note=note)
-        media = [public_attachment(a) for a in attachments]
-        if target == "chat":
-            result = await self.chat.submit(
-                combined,
-                attachments=attachments,
-                source_type="share",
-                client_request_id=payload.get("client_request_id"),
-            )
-            return {"target": "chat", **result}
-
-        if target != "space":
-            raise ValueError(f"unsupported share target: {target}")
-
-        key = payload.get("client_request_id")
-        async with self.repo.db.transaction() as conn:
-            if key:
-                previous = await self.repo.db.fetchone(
-                    "SELECT response_json FROM share_receipts WHERE target=? AND request_id=?",
-                    (target, key),
-                )
-                if previous:
-                    return json.loads(previous["response_json"])
-
-            space_id = payload.get("space_id")
-            if space_id is not None:
-                space = await self.repo.get_space(int(space_id))
-                if space is None:
-                    raise NotFound(f"space {space_id}")
-            else:
-                space = await self.repo.get_or_create_space("收件箱")
-            inbox = await self.repo.get_space_kv(space["id"], "inbox", [])
-            if not isinstance(inbox, list):
-                inbox = []
-            entry = {
-                "id": uuid.uuid4().hex,
-                "text": text,
-                "url": url,
-                "note": note,
-                "attachments": media,
-                "created_at": utc_now(),
-            }
-            inbox.append(entry)
-            await self.repo.set_space_kv(space["id"], "inbox", inbox)
-            event = await self.repo.append_event(
-                "space.updated", {"space_id": space["id"], "space": space, "entry": entry}
-            )
-            result = {"target": target, "space_entry": entry}
-            if key:
-                await conn.execute(
-                    "INSERT INTO share_receipts(target,request_id,response_json) VALUES(?,?,?)",
-                    (target, key, json.dumps(result, ensure_ascii=False)),
-                )
-
-        await self.bus.publish(event)
-        return result
+        if target != "chat":
+            raise ValueError("Only chat sharing is supported")
+        result = await self.chat.submit(
+            combined, attachments=attachments, source_type="share",
+            client_request_id=payload.get("client_request_id"),
+        )
+        return {"target": "chat", **result}
 
     async def profile_view(self) -> dict[str, Any]:
         profile = await self.repo.get_profile()

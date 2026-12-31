@@ -182,24 +182,9 @@ async def test_retry_with_own_ws_turn_as_interrupt_target_does_not_cancel(app, c
     assert [c["text"] for c in fake.calls].count("new") == 1
 
 
-async def test_concurrent_share_and_lost_ack_retry_reuse_durable_receipt(app, client, auth_headers):
-    async def share(target):
-        response = await client.post(
-            "/api/v1/share",
-            headers=auth_headers,
-            json={"target": target, "text": "once", "client_request_id": "same-request"},
-        )
-        assert response.status_code == 202
-        return response.json()
-
-    one, two = await asyncio.gather(share("space"), share("space"))
-    assert one == two == await share("space")
-    repo = app.state.repo
-    assert await repo.list_feed() == []
-    inbox = await client.get("/api/v1/spaces/inbox", headers=auth_headers)
-    assert len(inbox.json()["entries"]) == 1
-    assert [e.type for e in await repo.list_events()] == ["space.updated"]
-    assert len(await repo.db.fetchall("SELECT * FROM share_receipts")) == 1
+async def test_retired_inbox_is_not_exposed(app, client, auth_headers):
+    assert (await client.get("/api/v1/spaces/inbox", headers=auth_headers)).status_code == 404
+    assert await app.state.repo.list_events() == []
 
 
 async def test_notification_can_fetch_message_older_than_initial_history(app, client, auth_headers):

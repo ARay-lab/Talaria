@@ -83,6 +83,15 @@ CREATE TABLE IF NOT EXISTS attachments (
     created_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS resource_state (
+    digest TEXT PRIMARY KEY,
+    description TEXT NOT NULL DEFAULT '',
+    trashed_at TEXT
+);
+CREATE TABLE IF NOT EXISTS resource_deleted (
+    attachment_id TEXT PRIMARY KEY,
+    pending_path TEXT
+);
 CREATE TABLE IF NOT EXISTS resource_links (
     message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
     attachment_id TEXT NOT NULL REFERENCES attachments(id) ON DELETE CASCADE,

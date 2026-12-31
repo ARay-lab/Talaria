@@ -47,3 +47,30 @@ async def download_attachment(attachment_id: str, request: Request):
         media_type=item["mime_type"],
         filename=item["filename"],
     )
+
+
+@router.get("/api/v1/attachments/{attachment_id}/thumbnail", dependencies=[Depends(require_auth)])
+async def thumbnail(attachment_id: str, request: Request):
+    import asyncio
+    import io
+    from fastapi.responses import Response
+    from PIL import Image, ImageOps
+
+    item = await request.app.state.repo.get_attachment(attachment_id)
+    if not item or item["kind"] != "image":
+        raise HTTPException(404, "Image not found")
+
+    def resize():
+        with Image.open(item["path"]) as image:
+            if image.width * image.height > 32_000_000:
+                raise ValueError("Image too large")
+            image.thumbnail((384, 384))
+            buf = io.BytesIO()
+            ImageOps.exif_transpose(image).convert("RGB").save(buf, "JPEG", quality=82)
+            return buf.getvalue()
+
+    try:
+        async with request.app.state.thumbnail_slots:
+            return Response(await asyncio.to_thread(resize), media_type="image/jpeg")
+    except (ValueError, OSError, Image.DecompressionBombError) as exc:
+        raise HTTPException(422, "Thumbnail unavailable") from exc

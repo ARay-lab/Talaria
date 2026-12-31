@@ -144,7 +144,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             await db.close()
             raise mcp_errors[0]
 
-        app.state.resources = ResourceLibrary(db, settings.attachments_dir)
+        app.state.thumbnail_slots = asyncio.Semaphore(2)
+        app.state.resources = services.resources = ResourceLibrary(db, settings.attachments_dir, services.emit)
         indexer = asyncio.create_task(app.state.resources.run())
         try:
             yield

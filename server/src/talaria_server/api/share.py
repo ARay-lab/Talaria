@@ -26,10 +26,3 @@ async def share(payload: ShareRequest, request: Request):
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
     return JSONResponse(status_code=202, content=result)
-
-
-@router.get("/api/v1/spaces/inbox", dependencies=[Depends(require_auth)])
-async def inbox(request: Request):
-    repo = request.app.state.repo
-    space = await repo.db.fetchone("SELECT id FROM spaces WHERE name=?", ("收件箱",))
-    return {"entries": await repo.get_space_kv(space["id"], "inbox", []) if space else []}
