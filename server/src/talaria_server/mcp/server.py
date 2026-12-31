@@ -273,4 +273,55 @@ def create_mcp_server(services_ref: dict[str, Services]) -> MCPServer:
             entry_type=entry_type,
         )
 
+    @mcp.tool()
+    async def talaria_search_resources(q: str = "", kind: str | None = None,
+                                       sender: str | None = None, since: str | None = None,
+                                       until: str | None = None, before: str | None = None,
+                                       limit: int = 40) -> dict:
+        """Search chat files by name, message or description. Optional image/file, user/assistant,
+        UTC ISO time bounds and next_cursor as before. Use id with other resource tools."""
+        return await services_ref["services"].resources.search(
+            q=q, kind=kind, sender=sender, since=since, until=until, before=before,
+            limit=max(1, min(limit, 100)))
+
+    @mcp.tool()
+    async def talaria_get_resource(resource_id: str, before: str | None = None) -> dict:
+        """Read resource metadata, linked messages and local path for Hermes file readers."""
+        services = services_ref["services"]
+        result = await services.resources.search(digest=resource_id, before=before)
+        if result["items"]:
+            item = await services.get_attachment(result["items"][0]["attachment"]["id"])
+            result["path"] = item["path"]
+        return result
+
+    @mcp.tool()
+    async def talaria_send_resource(resource_id: str, text: str = "") -> dict:
+        """Resend an existing chat resource without regenerating or copying it."""
+        services = services_ref["services"]
+        item = await services.resources.detail(resource_id)
+        async with services.repo.db.transaction():
+            files = await services.chat.resolve_attachments([item["attachment"]["id"]])
+            segment = await services.repo.get_or_create_active_segment()
+            msg = await services.repo.add_message(segment["id"], "assistant", text,
+                                                  attachments=files, source_type="proactive")
+            event = await services.repo.append_event("chat.proactive",
+                {"message_id": msg["id"], "message": msg})
+        await services.bus.publish(event)
+        return {"message_id": msg["id"]}
+
+    @mcp.tool()
+    async def talaria_describe_resource(resource_id: str, description: str) -> dict:
+        """Save a brief searchable description from your existing understanding of a chat file.
+        Do this for files you understand during chat without a separate model call."""
+        return await services_ref["services"].resources.describe(resource_id, description)
+
+    @mcp.tool()
+    async def talaria_delete_resource(resource_id: str) -> dict:
+        """Request one-time user approval in active chat to move one file to 30-day trash."""
+        services = services_ref["services"]
+        item = await services.resources.detail(resource_id)
+        if not await services.chat.approve_resource_deletion(item["attachment"]["filename"], resource_id):
+            return {"deleted": False}
+        return await services.resources.change(resource_id, "trash")
+
     return mcp

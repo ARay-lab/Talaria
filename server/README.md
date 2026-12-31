@@ -163,7 +163,7 @@ Images (PNG, JPEG, WebP or GIF) are passed as ACP image blocks. Common text file
 with their path when their encoding is unambiguous (explicit `charset`, UTF-8 BOM, or unique
 strict decode); ambiguous text files and all other formats (such as `.xlsx`, `.pdf`, or larger
 files) are passed to Hermes as metadata and a readable local path.
-Default upload and per-turn limit is 5 MB (`TALARIA_MAX_ATTACHMENT_BYTES`). The selected model must support vision for images.
+Default limits are 100 MiB per file (`TALARIA_MAX_ATTACHMENT_BYTES`), 200 MiB per turn (`TALARIA_MAX_TURN_ATTACHMENT_BYTES`) and 20 files (`TALARIA_MAX_TURN_ATTACHMENTS`). Raise any reverse proxy body limit above 100 MiB to allow multipart overhead. Existing explicit settings override these defaults. Original images are retained, while ACP may receive a compressed preview. The selected model must support vision for images.
 
 ### Inline OpenUI cards & `MEDIA:` extraction
 
@@ -181,7 +181,13 @@ The scheduler checks the configured wakeup timezone every minute (default Asia/S
 Talaria mounts its authenticated `/mcp` endpoint dynamically. Only independent
 cron jobs need [optional static registration](../hermes-skill/README.md).
 
-Tools (11 total):
+Tools (16 total):
+
+- `talaria_search_resources` searches exchanged files by filename, description or message with optional sender, type and UTC time bounds.
+- `talaria_get_resource` returns linked messages and a local path for Hermes running on the same host.
+- `talaria_send_resource` resends an existing attachment.
+- `talaria_describe_resource` saves a description based on the current conversation.
+- `talaria_delete_resource` requests one-time approval from a running chat turn. Denial or timeout leaves the file intact.
 
 - `talaria_send_message(text, notify_level="normal", openui_dsl=None)` → persists an assistant message, appends `chat.proactive` and WSS notification (use for urgent alerts, monitor threshold breaches, due reminders and long-task reports).
 - `talaria_send_wakeup_message(text, wakeup_id, notify_level="normal", openui_dsl=None)` → sends a single check-in message for the active autonomous wakeup window identified by `wakeup_id` (enforces active-chat avoidance, daily quota and `wakeup_id` validation).
@@ -254,11 +260,15 @@ All REST and WS endpoints require Bearer auth. WSS accepts `Authorization` heade
 | `GET /api/v1/turns/{id}`, `GET /api/v1/turns/{id}/stream?since={seq}` | Inspect a turn or subscribe to SSE with snapshot fallback |
 | `POST /api/v1/turns/{id}/approval` | Submit a Hermes dangerous-tool approval decision (`allow_once`, `allow_session`, `deny`) |
 | `POST /api/v1/messages/stop?turn_id={id}` | Cancel one running or queued turn. Omitting the ID is allowed only for a single turn. |
-| `GET /api/v1/spaces/inbox` | Shared inbox entries and attachment metadata |
+| `GET /api/v1/resources` | Chat files. Filter with q, kind, sender, since, until, trash and page with before=next_cursor |
+| `GET /api/v1/resources/{digest}` | Paged message references |
+| `GET /api/v1/resources/stats`, `/api/v1/resources/deleted` | Byte counts and purged attachment IDs |
+| `POST /api/v1/resources/{digest}/{action}` | trash, restore or purge. Trash expires after 30 days. Files referenced outside chat are retained. |
+| `GET /api/v1/attachments/{id}/thumbnail` | Authenticated JPEG preview, up to 384 px |
 | `GET /api/v1/commands`, `POST /api/v1/commands/exec` | Local and advertised ACP commands |
 | `POST /api/v1/interactions` | OpenUI card action / form submission |
-| `POST /api/v1/attachments`, `GET /api/v1/attachments/{id}` | Upload / authenticated download (default 5 MB limit) |
-| `POST /api/v1/share` | Share to `chat` (background Hermes turn) or `space` (Spaces inbox) |
+| `POST /api/v1/attachments`, `GET /api/v1/attachments/{id}` | Upload / authenticated download (default 100 MiB per file) |
+| `POST /api/v1/share` | Share to `chat` (background Hermes turn) |
 | `GET/POST /api/v1/feed`, `PATCH /api/v1/feed/{id}`, `POST /api/v1/feed/{id}/feedback`, `POST /api/v1/feed/{id}/read`, `POST /api/v1/feed/read-batch`, `POST /api/v1/feed/read-all`, `GET /api/v1/feed/feedback/by-topic` | Silent Feed stream, preference feedback (`like`/`dislike`), read state & per-topic stats |
 | `GET/PATCH /api/v1/feed/autonomy`, `DELETE /api/v1/feed/preferences` | Autonomous Feed generation settings, recent runs & taste profile reset |
 | `GET/POST /api/v1/goals`, `GET/PATCH/DELETE /api/v1/goals/{id}`, `POST /api/v1/goals/{id}/logs`, `PATCH/DELETE /api/v1/goals/{id}/logs/{log_id}` | Two-level long-term goals (`active`/`archived`) and chronological progress logs |

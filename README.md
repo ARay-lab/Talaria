@@ -30,12 +30,13 @@ Instead of squeezing a personal AI assistant into a generic chat messenger or ju
 - **Autonomous Check-ins (Wakeups)**: Built-in randomized wakeup scheduler with quiet hours, cooldowns, daily caps, probability gating, and active-chat grace—using isolated ACP sessions to gently check in or follow up on proactive goals.
 - **Silent Feed Surface & Autonomous Generation**: Always silent (never emits push notifications). Short-post cards with clickable original sources, image galleries, automatic cover-image extraction/localization, per-topic `like`/`dislike` feedback stats, zero-maintenance taste profile, chat-triggered async refreshes, and guarded background generation.
 - **Long-Term Goals & Progress Timeline**: Two-level goals (`active` / `archived`, with subgoals and zero overdue anxiety), chronological progress logs (`note`, `milestone`, `adjustment`, `review`), one-tap quote to chat, and automatic lightweight goal context injection into chat, Feed, and wakeups (decoupled from Hermes cron reminders).
-- **Android System Share Sheet**: Share links, text, screenshots, or files from any Android app directly to Talaria (`Chat` or `Space`) via a lightweight bottom sheet.
+- **Android System Share Sheet**: Share links, text, screenshots, or files from any Android app directly to chat via a lightweight bottom sheet.
+- **[Resource Library](docs/RESOURCE_LIBRARY.md)** automatically indexes exchanged files and photos, with search, original messages, multi-select reuse, previews and 30-day trash.
 - **Hermes ACP**. Main chat has no inactivity or total time limit. Check-ins and Feed generation run in separate ACP sessions.
-- **Built-in MCP server**. Each session automatically receives 11 tools for chat, Feed and Goals, with channel and OpenUI guidance in the tool schema. No Hermes configuration edits are needed.
+- **Built-in MCP server**. Each session automatically receives 16 tools for chat, resources, Feed and Goals, with channel and OpenUI guidance in the tool schema. No Hermes configuration edits are needed.
 
 ### On the Roadmap
-- **Remaining Phase 2 Items**: AI-proposed executable Ideas pool, Jetpack Glance Android home-screen widgets, unified media/resource library ([#19](https://github.com/ARay-lab/Talaria/issues/19)), and simple Hermes settings UI ([#85](https://github.com/ARay-lab/Talaria/issues/85)).
+- **Remaining Phase 2 Items**: AI-proposed executable Ideas pool, Jetpack Glance Android home-screen widgets, and simple Hermes settings UI ([#85](https://github.com/ARay-lab/Talaria/issues/85)).
 - **Phase 3 & Beyond**: Spaces mini-app engine (declarative OpenUI spaces + sandboxed Web Mini-App spaces with `window.talaria` native bridge), OpenUI v2 components, desktop Web client ([#86](https://github.com/ARay-lab/Talaria/issues/86)), ACP-based multi-agent support ([#87](https://github.com/ARay-lab/Talaria/issues/87)), and Desktop/iOS builds.
 
 ## Architecture
@@ -54,7 +55,7 @@ flowchart TB
 
     subgraph HomeLab["Self-Hosted Server (HomeLab / VPS)"]
         Server["Talaria Server (FastAPI + SQLite WAL)\nREST · SSE · WebSocket Hub · Wakeup/Feed Schedulers · Event Log · Attachments"]
-        MCP["Talaria MCP Server\n(/mcp Streamable HTTP · 11 Tools)"]
+        MCP["Talaria MCP Server\n(/mcp Streamable HTTP · 16 Tools)"]
         Hermes["Hermes Agent\nACP (hermes-acp) · Gateway · Cron · Skills · Hindsight"]
         Server -- "ACP (Chat · Dynamic MCP · Approvals · Commands · Wakeups · Feed Gen)" --> Hermes
         Hermes -- "MCP Tool Calls (Proactive Chat · Feed · Goals)" --> MCP
@@ -149,7 +150,7 @@ cd app/android
 
 - [x] **Phase 1**: Single-timeline Chat, Markdown/table/code/attachment rendering, tool capsules, OpenUI v1 native cards, local commands and native ACP commands, Kotlin foreground WSS & native notifications, Android Share Sheet, Feed v1, Talaria MCP server & Hermes skill.
 - [x] **Phase 2 (Core Shipped)**: Silent Feed with per-topic feedback, taste profile, autonomous generation, media galleries & cover localization; long-term Goals (`active`/`archived`, two-level subgoals, timeline logs); randomized autonomous wakeups; inline OpenUI in regular chat + Composer Action Dock; Hermes dangerous-tool approvals; turn queue reorder & `send-now`; inline `MEDIA:` extraction; painless Hermes integration (channel rules in MCP tool descriptions, native ACP runtime with dynamic MCP & slash commands, `TALARIA_MCP_TOKEN` isolation, and host `systemd` deployment).
-- [ ] **Phase 2 (Remaining)**: Executable AI Ideas pool, Jetpack Glance Android home-screen widgets, unified resource library (#19), simple Hermes settings UI (#85).
+- [ ] **Phase 2 (Remaining)**: Executable AI Ideas pool, Jetpack Glance Android home-screen widgets, simple Hermes settings UI (#85).
 - [ ] **Phase 3 & Future**: Spaces dual-engine mini-apps (OpenUI Spaces + sandboxed Web Mini-App Spaces with `window.talaria` bridge), OpenUI v2 components, desktop Web client (#86), ACP-based multi-agent support (#87), Desktop & iOS builds.
 
 ## Acknowledgements

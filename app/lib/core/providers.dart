@@ -20,6 +20,25 @@ final apiProvider = Provider<TalariaApi?>((ref) {
   return api;
 });
 
+final deletedResourcesProvider = FutureProvider<Set<String>>((ref) async {
+  final api = ref.watch(apiProvider);
+  if (api == null) return {};
+  final prefs = ref.watch(sharedPreferencesProvider);
+  final key = 'deleted_resources::${api.config.cacheKey}';
+  final previous = (prefs.getStringList(key) ?? []).toSet();
+  try {
+    final data = await api.resources(path: '/deleted');
+    final ids = (data['ids'] as List).cast<String>().toSet();
+    for (final id in ids.difference(previous)) {
+      await api.evictResource(id);
+    }
+    await prefs.setStringList(key, ids.toList());
+    return ids;
+  } catch (_) {
+    return previous;
+  }
+}, retry: (_, _) => null);
+
 final cacheEnabledProvider = Provider<bool>((ref) => true);
 
 final databaseProvider = Provider<AppDatabase?>((ref) {

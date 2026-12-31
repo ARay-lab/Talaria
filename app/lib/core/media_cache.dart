@@ -11,7 +11,7 @@ import 'package:path_provider/path_provider.dart';
 
 /// One file per URL and credential. The OS may reclaim this entire directory.
 class MediaCache {
-  MediaCache({this.directory, this.budget = 128 * 1024 * 1024});
+  MediaCache({this.directory, this.budget = 512 * 1024 * 1024});
 
   static final shared = MediaCache();
   final Directory? directory;
@@ -74,6 +74,39 @@ class MediaCache {
   bool _isAttachment(String url) =>
       Uri.tryParse(url)?.path.contains('/api/v1/attachments/') == true;
 
+  final _downloads = <String, Future<File>>{};
+
+  Future<File> download(String url, Map<String, String> headers,
+      Future<void> Function(File) fetch) {
+    final id = key(url, headers);
+    return _downloads.putIfAbsent(id, () async {
+      try {
+        final root = await (await _root()).create(recursive: true);
+        final file = File('${root.path}/$id');
+        final stat = await file.stat();
+        if (stat.size > 0 && DateTime.now().difference(stat.modified) < const Duration(days: 30)) {
+          return file;
+        }
+        final tmp = File('${file.path}.download');
+        try {
+          await fetch(tmp);
+          final write = _writes.then((_) async {
+            await tmp.rename(file.path);
+            _size = null;
+            await _trim(root, file);
+          });
+          _writes = write.catchError((_) {});
+          await write;
+          return file;
+        } finally {
+          if (await tmp.exists()) await tmp.delete();
+        }
+      } finally {
+        _downloads.remove(id);
+      }
+    });
+  }
+
   Future<void> _store(File file, Uint8List bytes) async {
     final root = await file.parent.create(recursive: true);
     final tmp = File('${file.path}.part');
@@ -84,10 +117,14 @@ class MediaCache {
       _size = _size! + bytes.length - (previous.size > 0 ? previous.size : 0);
       if (_size! <= budget) return;
     }
+    await _trim(root, file);
+  }
+
+  Future<void> _trim(Directory root, File keep) async {
     final entries = <(File, FileStat)>[];
     var size = 0;
     await for (final entry in root.list(followLinks: false)) {
-      if (entry is! File) continue;
+      if (entry is! File || entry.path.endsWith('.download') || entry.path.endsWith('.part')) continue;
       final stat = await entry.stat();
       entries.add((entry, stat));
       size += stat.size;
@@ -96,6 +133,7 @@ class MediaCache {
       entries.sort((a, b) => a.$2.modified.compareTo(b.$2.modified));
       for (final (entry, stat) in entries) {
         if (size <= budget) break;
+        if (entry.path == keep.path) continue;
         await entry.delete();
         size -= stat.size;
       }

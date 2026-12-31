@@ -19,8 +19,8 @@ import java.util.UUID
 object ShareInbox {
     private const val PREFS = "talaria_share"
     private const val KEY_PENDING = "pending_share"
-    private const val MAX_FILE_BYTES = 25L * 1024L * 1024L
-    private const val MAX_FILES = 12
+    private const val MAX_FILE_BYTES = 100L * 1024L * 1024L
+    private const val MAX_FILES = 20
 
     @Suppress("DEPRECATION")
     fun handleShareIntent(context: Context, intent: Intent?): Map<String, Any>? {
@@ -50,10 +50,19 @@ object ShareInbox {
         }
 
         val filePaths = mutableListOf<String>()
-        val distinct = uris.distinct().take(MAX_FILES)
+        val distinct = uris.distinct()
+        if (distinct.size > MAX_FILES) return null
+        var bytes = 0L
         for (uri in distinct) {
             val copied = copyToInbox(context, uri)
-            if (copied != null) filePaths.add(copied)
+            if (copied != null) {
+                filePaths.add(copied)
+                bytes += File(copied).length()
+            }
+            if (copied == null || bytes > 200L * 1024L * 1024L) {
+                filePaths.forEach { File(it).parentFile?.deleteRecursively() }
+                return null
+            }
         }
 
         if (text.isEmpty() && subject.isEmpty() && url.isEmpty() && filePaths.isEmpty()) return null
@@ -153,7 +162,7 @@ object ShareInbox {
                         val read = inp.read(buffer)
                         if (read < 0) break
                         total += read
-                        if (total > MAX_FILE_BYTES) throw IOException("shared file exceeds 25 MB")
+                        if (total > MAX_FILE_BYTES) throw IOException("shared file exceeds 100 MB")
                         out.write(buffer, 0, read)
                     }
                 }

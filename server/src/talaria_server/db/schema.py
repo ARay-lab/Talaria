@@ -83,6 +83,31 @@ CREATE TABLE IF NOT EXISTS attachments (
     created_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS resource_state (
+    digest TEXT PRIMARY KEY,
+    description TEXT NOT NULL DEFAULT '',
+    trashed_at TEXT
+);
+CREATE TABLE IF NOT EXISTS resource_deleted (
+    attachment_id TEXT PRIMARY KEY,
+    pending_path TEXT
+);
+CREATE TABLE IF NOT EXISTS resource_links (
+    message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+    attachment_id TEXT NOT NULL REFERENCES attachments(id) ON DELETE CASCADE,
+    PRIMARY KEY(message_id, attachment_id)
+);
+CREATE INDEX IF NOT EXISTS idx_resource_attachment ON resource_links(attachment_id);
+CREATE TABLE IF NOT EXISTS resource_files (
+    attachment_id TEXT PRIMARY KEY REFERENCES attachments(id) ON DELETE CASCADE,
+    digest TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_resource_digest ON resource_files(digest);
+CREATE TABLE IF NOT EXISTS resource_cursor (
+    id INTEGER PRIMARY KEY CHECK(id=1),
+    through_id INTEGER NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS feed_items (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     title TEXT NOT NULL,

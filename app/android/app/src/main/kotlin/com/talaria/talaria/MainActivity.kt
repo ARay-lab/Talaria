@@ -116,11 +116,7 @@ class MainActivity : FlutterActivity() {
             }
         }
         captureNotification(intent)
-        if (handleIncomingShare(intent) != null) {
-            // Consume the launch share exactly once; Flutter reads it from the
-            // persisted inbox on startup and shows the destination sheet.
-            setIntent(Intent(Intent.ACTION_MAIN))
-        }
+        handleIncomingShare(intent)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -129,26 +125,27 @@ class MainActivity : FlutterActivity() {
             channel?.invokeMethod("notificationOpened", null)
             return
         }
-        val share = handleIncomingShare(intent)
-        if (share != null) {
-            setIntent(Intent(Intent.ACTION_MAIN))
-            channel?.invokeMethod("onShareReceived", share)
-        } else {
-            setIntent(intent)
-        }
+        if (!handleIncomingShare(intent)) setIntent(intent)
     }
 
-    private fun handleIncomingShare(intent: Intent?): Map<String, Any>? {
-        val share = ShareInbox.handleShareIntent(this, intent)
-        val isShareAction = intent?.action == Intent.ACTION_SEND || intent?.action == Intent.ACTION_SEND_MULTIPLE
-        if (share == null && isShareAction) {
-            Toast.makeText(
-                this,
-                "无法读取分享内容（文件可能超过 25 MB 或不可访问）",
-                Toast.LENGTH_LONG,
-            ).show()
+    private fun handleIncomingShare(intent: Intent?): Boolean {
+        if (intent?.action != Intent.ACTION_SEND && intent?.action != Intent.ACTION_SEND_MULTIPLE) return false
+        setIntent(Intent(Intent.ACTION_MAIN))
+        // Copy content URIs while the temporary grant is active, off the main thread.
+        shareWorker.execute {
+            val share = runCatching { ShareInbox.handleShareIntent(applicationContext, intent) }.getOrNull()
+            runOnUiThread {
+                if (isDestroyed || isFinishing) return@runOnUiThread
+                if (share != null) {
+                    channel?.invokeMethod("onShareReceived", share)
+                } else {
+                    Toast.makeText(this,
+                        "无法读取分享内容（最多 20 个文件，单个 100 MB，合计 200 MB，请检查大小和读取权限）",
+                        Toast.LENGTH_LONG).show()
+                }
+            }
         }
-        return share
+        return true
     }
 
     private fun isNotificationPermissionGranted(): Boolean {
@@ -248,6 +245,7 @@ class MainActivity : FlutterActivity() {
     }
 
     companion object {
+        private val shareWorker = java.util.concurrent.Executors.newSingleThreadExecutor()
         private const val CHANNEL = "talaria.native"
         private const val REQUEST_NOTIFICATION_PERMISSION = 9001
     }

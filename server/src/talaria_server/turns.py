@@ -160,6 +160,7 @@ class ChatService:
         self.services = services
         self.repo = services.repo
         self._active: dict[int, Turn] = {}
+        self._local_deletions: dict[str, asyncio.Future] = {}
         self._queue: list[Turn] = []
         self._queue_lock = asyncio.Lock()
         self._queue_changed = asyncio.Event()
@@ -362,7 +363,11 @@ class ChatService:
                 {"turn_id": turn_id, "message_id": turn_id, "approval": approval,
                  "pending_approval": pending},
             )
-        if row["acp_options_json"]:
+        waiter = self._local_deletions.get(request_id)
+        if waiter is not None:
+            if not waiter.done():
+                waiter.set_result(status == "resolved" and decision == "allow_once")
+        elif row["acp_options_json"]:
             self.services.acp_runtime.dismiss(request_id)
         turn = self._active.get(turn_id)
         if isinstance(turn, Turn):
@@ -385,6 +390,27 @@ class ChatService:
             await self._settle_approval(
                 int(turn_id), str(row["request_id"]), status=status, reason=reason
             )
+
+    async def approve_resource_deletion(self, filename: str, digest: str) -> bool:
+        turns = [t for t in self._active.values() if t.response_id and not t.stop.is_set()
+                 and not t.committing and not t.pending_approval]
+        if len(turns) != 1:
+            raise Conflict("请在进行中的主对话里发起删除，且先完成其他审批")
+        turn = turns[0]
+        key = "resource-" + uuid.uuid4().hex
+        waiter = asyncio.get_running_loop().create_future()
+        self._local_deletions[key] = waiter
+        try:
+            await self._record_approval_required(turn, {
+                "request_id": key, "tool_name": "talaria_delete_resource",
+                "command": f"将「{filename}」移入回收站（30 天后彻底删除）",
+                "description": digest, "allow_session": False, "timeout_seconds": 120,
+            })
+            return await waiter
+        finally:
+            self._local_deletions.pop(key, None)
+            if waiter.cancelled():
+                await self._settle_approval(turn.id, key, status="expired", reason="cancelled")
 
     async def submit_approval(
         self,
@@ -417,6 +443,9 @@ class ChatService:
                 raise Conflict("回合已结束，无法审批")
             if decision not in _public_approval(row)["allowed_decisions"]:
                 raise ValueError("当前请求不支持该选项")
+            if request_id in self._local_deletions:
+                approval = await self._settle_locked(tid, request_id, status="resolved", decision=decision)
+                return {"turn_id": tid, "approval": approval, "pending_approval": turn.pending_approval}
             runtime = self.services.acp_runtime
             post = asyncio.create_task(runtime.submit_approval(
                 str(row["run_id"]), decision=decision, request_id=request_id,
@@ -506,9 +535,20 @@ class ChatService:
         files = []
         for id_ in dict.fromkeys(ids):
             item = await self.repo.get_attachment(id_)
-            if not item:
+            if not item or await self.repo.db.fetchone("""
+                SELECT 1 FROM resource_deleted WHERE attachment_id=?
+                UNION ALL SELECT 1 FROM resource_files JOIN resource_state USING(digest)
+                WHERE attachment_id=? AND trashed_at IS NOT NULL
+            """, (id_, id_)):
                 raise AttachmentNotFound(id_)
             files.append(item)
+        settings = self.services.settings
+        if len(files) > settings.max_turn_attachments:
+            raise ValueError(f"单轮最多发送 {settings.max_turn_attachments} 个附件")
+        if any(item["size"] > settings.max_attachment_bytes for item in files):
+            raise ValueError("附件超过单文件大小限制")
+        if sum(item["size"] for item in files) > settings.max_turn_attachment_bytes:
+            raise ValueError(f"单轮附件总大小不能超过 {settings.max_turn_attachment_bytes / 1048576:g} MB")
         return files
 
     async def _check_runtime(self, segment):

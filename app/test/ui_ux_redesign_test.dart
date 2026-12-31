@@ -318,19 +318,17 @@ void main() {
 
     expect(find.text('存为动态'), findsNothing);
     expect(find.text('发给助手'), findsOneWidget);
-    expect(find.text('存入空间'), findsOneWidget);
+    expect(find.text('存入空间'), findsNothing);
 
-    await tester.tap(find.text('存入空间'));
+    await tester.tap(find.text('发给助手'));
     await tester.pump();
 
     final popScope = find.descendant(of: find.byType(ShareIntakeSheet), matching: find.byWidgetPredicate((w) => w is PopScope));
     expect(tester.widget<PopScope>(popScope.first).canPop, isFalse);
-    final spaceBtn = find.ancestor(of: find.text('存入空间'), matching: find.byType(FilledButton));
     final chatBtn = find.ancestor(of: find.text('发给助手'), matching: find.byType(FilledButton));
-    expect(find.descendant(of: spaceBtn, matching: find.byType(CircularProgressIndicator)), findsOneWidget);
-    expect(find.descendant(of: chatBtn, matching: find.byType(CircularProgressIndicator)), findsNothing);
+    expect(find.descendant(of: chatBtn, matching: find.byType(CircularProgressIndicator)), findsOneWidget);
 
-    completer.complete({'target': 'space'});
+    completer.complete({'target': 'chat'});
     await tester.pumpAndSettle();
   });
 }
@@ -346,7 +344,6 @@ class _HangingShareApi extends TalariaApi {
     String? url,
     String? note,
     List<String> attachmentIds = const [],
-    int? spaceId,
     String? requestId,
   }) =>
       completer.future;

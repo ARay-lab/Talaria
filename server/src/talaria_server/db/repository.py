@@ -30,7 +30,7 @@ _MESSAGE_SELECT = """
 
 # Cancelled queued turns have two hidden rows: the original request and
 # its cancellation receipt. Neither should reappear via search or context.
-_VISIBLE_HISTORY = """
+VISIBLE_HISTORY = """
     m.source_type != 'cancelled_queued' AND NOT EXISTS (
         SELECT 1 FROM turns q LEFT JOIN messages r ON r.id = q.result_id
         WHERE q.turn_id = m.id AND (q.status = 'queued' OR r.source_type = 'cancelled_queued')
@@ -336,7 +336,7 @@ class Repository:
         sql = f"""
             SELECT m.id, m.role, m.created_at, m.content_md
             FROM messages m
-            WHERE m.id < ? AND instr(casefold(m.content_md), ?) > 0 AND {_VISIBLE_HISTORY}
+            WHERE m.id < ? AND instr(casefold(m.content_md), ?) > 0 AND {VISIBLE_HISTORY}
             ORDER BY m.id DESC LIMIT ?
         """
         needle = query.casefold()
@@ -367,9 +367,9 @@ class Repository:
         # Keep distant search hits separate from the client's live timeline.
         rows = await self.db.fetchall(
             f"""SELECT * FROM (
-                {_MESSAGE_SELECT} WHERE m.id < ? AND {_VISIBLE_HISTORY} ORDER BY m.id DESC LIMIT 5
+                {_MESSAGE_SELECT} WHERE m.id < ? AND {VISIBLE_HISTORY} ORDER BY m.id DESC LIMIT 5
             ) UNION ALL SELECT * FROM (
-                {_MESSAGE_SELECT} WHERE m.id >= ? AND {_VISIBLE_HISTORY} ORDER BY m.id ASC LIMIT 6
+                {_MESSAGE_SELECT} WHERE m.id >= ? AND {VISIBLE_HISTORY} ORDER BY m.id ASC LIMIT 6
             ) ORDER BY id""",
             (message_id, message_id),
         )

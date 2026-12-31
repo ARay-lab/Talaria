@@ -9,21 +9,18 @@ import '../core/config.dart';
 import '../core/models.dart'
     show
         ProfileInfo,
-        AttachmentInfo,
         ServerConnectionStatus,
         ServerHealthStatus,
         hermesHealthLabel,
         serverConnectionTitle,
         serverConnectionAnomalyDetail;
-import '../core/links.dart';
-import '../core/error_format.dart';
 import '../core/native_bridge.dart';
 import '../core/providers.dart';
 import '../core/realtime.dart';
 import '../core/theme.dart';
 import '../core/ui_primitives.dart';
 import 'chat/chat_page.dart';
-import 'chat/message_bubble.dart';
+import 'resources/library.dart';
 import 'chat/message_search.dart';
 import 'feed/feed_page.dart' as feed_page;
 import 'goals/goals_page.dart';
@@ -82,6 +79,7 @@ class _HomeShellState extends ConsumerState<HomeShell> with WidgetsBindingObserv
         mounted &&
         ref.read(configProvider).isConfigured) {
       _realtime?.resume();
+      ref.invalidate(deletedResourcesProvider);
       unawaited(ref.read(chatControllerProvider.notifier).refreshOnResume());
     }
   }
@@ -141,7 +139,9 @@ class _HomeShellState extends ConsumerState<HomeShell> with WidgetsBindingObserv
   void _onRealtimeEvent(Map<String, dynamic> envelope) {
     if (!mounted) return;
     final type = '${envelope['type'] ?? ''}';
-    if (type.startsWith('chat.') || type.startsWith('turn.')) {
+    if (type == 'resource.purged') {
+      ref.invalidate(deletedResourcesProvider);
+    } else if (type.startsWith('chat.') || type.startsWith('turn.')) {
       ref.read(chatControllerProvider.notifier).applyRealtimeEvent(envelope);
     } else if (type.startsWith('feed.')) {
       unawaited(ref.read(feedControllerProvider.notifier).refresh());
@@ -264,98 +264,18 @@ class _HomeShellState extends ConsumerState<HomeShell> with WidgetsBindingObserv
     await Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const SettingsPage()));
   }
 
-  void _openInbox() {
+  Future<void> _openLibrary() async {
     _dismissKeyboard();
-    final api = ref.read(apiProvider);
     Navigator.pop(context);
-    if (api == null) return;
-    var data = api.inbox();
-    showModalBottomSheet<void>(
-      context: context,
-      useSafeArea: true,
-      isScrollControlled: true,
-      showDragHandle: true,
-      builder: (sheetCtx) {
-        final p = sheetCtx.talaria;
-        return StatefulBuilder(
-          builder: (context, update) => FractionallySizedBox(
-            heightFactor: .78,
-            child: FutureBuilder(
-              future: data,
-              builder: (context, snapshot) {
-                final entries = snapshot.data?['entries'];
-                final rows = entries is List
-                    ? entries.reversed.whereType<Map>().toList()
-                    : const <Map>[];
-                return ListView(
-                  padding: const EdgeInsets.fromLTRB(18, 4, 18, 24),
-                  children: [
-                    Text('空间收件箱', style: Theme.of(context).textTheme.titleLarge),
-                    const SizedBox(height: 12),
-                    if (snapshot.hasError)
-                      TalariaFloatingBanner(
-                        message: formatUserError(snapshot.error!, prefix: '无法读取收件箱'),
-                        detail: snapshot.error.toString(),
-                        onRetry: () => update(() => data = api.inbox()),
-                      )
-                    else if (!snapshot.hasData)
-                      const Center(child: CircularProgressIndicator(strokeWidth: 2.2))
-                    else if (rows.isEmpty)
-                      Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 32),
-                        child: Center(
-                          child: Text(
-                            '还没有分享内容',
-                            style: Theme.of(context).textTheme.bodySmall?.copyWith(color: p.textSubtle),
-                          ),
-                        ),
-                      ),
-                    for (final row in rows)
-                      Container(
-                        margin: const EdgeInsets.only(bottom: 10),
-                        padding: const EdgeInsets.all(14),
-                        decoration: BoxDecoration(
-                          color: p.surfaceSoft,
-                          borderRadius: BorderRadius.circular(18),
-                        ),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            for (final key in ['note', 'text', 'url'])
-                              if ((row[key] ?? '').toString().isNotEmpty)
-                                Padding(
-                                  padding: const EdgeInsets.only(bottom: 4),
-                                  child: SelectableText(
-                                    row[key].toString(),
-                                    onTap: key == 'url'
-                                        ? () => openWebLink(context, row[key].toString())
-                                        : null,
-                                    style: key == 'url'
-                                        ? Theme.of(context).textTheme.bodySmall
-                                              ?.copyWith(color: p.accent)
-                                        : Theme.of(context).textTheme.bodyMedium,
-                                  ),
-                                ),
-                            for (final file in row['attachments'] ?? [])
-                              if (file is String)
-                                Text('$file · 旧记录缺少附件关联', style: Theme.of(context).textTheme.labelSmall),
-                            AttachmentList(
-                              attachments: (row['attachments'] as List? ?? [])
-                                  .whereType<Map<String, dynamic>>()
-                                  .map(AttachmentInfo.fromJson)
-                                  .toList(),
-                            ),
-                          ],
-                        ),
-                      ),
-                  ],
-                );
-              },
-            ),
-          ),
-        );
-      },
-    );
+    final api = ref.read(apiProvider);
+    final selected = await openLibrary(context);
+    if (!mounted || selected.isEmpty || !identical(api, ref.read(apiProvider))) return;
+    setState(() => _index = 0);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && identical(api, ref.read(apiProvider))) {
+        ref.read(resourceDraftProvider.notifier).select(selected);
+      }
+    });
   }
 
   void _openAssistantStatusSheet() {
@@ -835,11 +755,11 @@ class _HomeShellState extends ConsumerState<HomeShell> with WidgetsBindingObserv
                     onTap: () => go(2),
                   ),
                   _DrawerItem(
-                    icon: Icons.inbox_rounded,
-                    inactiveIcon: Icons.inbox_outlined,
-                    label: '空间收件箱',
+                    icon: Icons.folder_rounded,
+                    inactiveIcon: Icons.folder_outlined,
+                    label: '资源库',
                     enabled: config.isConfigured,
-                    onTap: _openInbox,
+                    onTap: _openLibrary,
                   ),
                 ],
               ),

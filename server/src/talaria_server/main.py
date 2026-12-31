@@ -17,6 +17,8 @@ from talaria_server.api import goals as goals_api
 from talaria_server.api import interactions as interactions_api
 from talaria_server.api import messages as messages_api
 from talaria_server.api import profile as profile_api
+from talaria_server.api import resources as resources_api
+from talaria_server.resources import ResourceLibrary
 from talaria_server.api import share as share_api
 from talaria_server.api import wakeup as wakeup_api
 from talaria_server.api import ws as ws_api
@@ -142,9 +144,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             await db.close()
             raise mcp_errors[0]
 
+        app.state.thumbnail_slots = asyncio.Semaphore(2)
+        app.state.resources = services.resources = ResourceLibrary(db, settings.attachments_dir, services.emit)
+        indexer = asyncio.create_task(app.state.resources.run())
         try:
             yield
         finally:
+            indexer.cancel()
+            await asyncio.gather(indexer, return_exceptions=True)
             mcp_stop.set()
             with suppress(Exception):
                 await mcp_task
@@ -163,6 +170,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         messages_api.router,
         interactions_api.router,
         attachments_api.router,
+        resources_api.router,
         share_api.router,
         feed_api.router,
         goals_api.router,

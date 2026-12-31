@@ -381,7 +381,7 @@ void main() {
     // #29: Dragging rightward from x=40 (inside 64px edge zone, outside system 20px back zone) opens drawer.
     await tester.dragFrom(const Offset(40, 300), const Offset(220, 0));
     await tester.pumpAndSettle();
-    expect(find.text('空间收件箱'), findsOneWidget);
+    expect(find.text('资源库'), findsOneWidget);
   });
 
   testWidgets('#54, #34 & #37: user bubble renders markdown, native SelectionArea enabled by default, footer copy/quote buttons & left swipe work without popup',
@@ -1621,12 +1621,12 @@ void main() {
       const Offset(160, 0),
     );
     await tester.pumpAndSettle();
-    expect(find.text('空间收件箱'), findsOneWidget);
+    expect(find.text('资源库'), findsOneWidget);
 
     // Close drawer by tapping scrim on the right.
     await tester.tapAt(const Offset(360, 400));
     await tester.pumpAndSettle();
-    expect(find.text('空间收件箱'), findsNothing);
+    expect(find.text('资源库'), findsNothing);
 
     // 2. Leftward swipe on the same message bubble still triggers quote and does not open drawer.
     await tester.dragFrom(
@@ -1635,7 +1635,7 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(container.read(pendingQuoteProvider), isNotNull);
-    expect(find.text('空间收件箱'), findsNothing);
+    expect(find.text('资源库'), findsNothing);
 
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump(const Duration(seconds: 12));

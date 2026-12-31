@@ -127,7 +127,7 @@ class _SearchResultsState extends ConsumerState<_SearchResults> {
     Navigator.push<void>(
       context,
       MaterialPageRoute(
-        builder: (_) => _HistoryContext(api: api, id: hit.id),
+        builder: (_) => HistoryContext(api: api, id: hit.id),
       ),
     );
   }
@@ -273,16 +273,16 @@ class _SearchResultsState extends ConsumerState<_SearchResults> {
 
 // The center sliver starts at the match even when preceding messages contain
 // large images or code blocks. Back returns to the unchanged result list.
-class _HistoryContext extends ConsumerStatefulWidget {
-  const _HistoryContext({required this.api, required this.id});
+class HistoryContext extends ConsumerStatefulWidget {
+  const HistoryContext({super.key, required this.api, required this.id});
   final TalariaApi api;
   final int id;
 
   @override
-  ConsumerState<_HistoryContext> createState() => _HistoryContextState();
+  ConsumerState<HistoryContext> createState() => HistoryContextState();
 }
 
-class _HistoryContextState extends ConsumerState<_HistoryContext> {
+class HistoryContextState extends ConsumerState<HistoryContext> {
   late Future<List<Message>> _messages = widget.api.messageContext(widget.id);
   final _center = GlobalKey();
 

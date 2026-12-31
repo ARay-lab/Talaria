@@ -1,6 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io' show HttpClient;
+import 'dart:io' show HttpClient, File;
 import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
@@ -257,7 +257,26 @@ class TalariaApi {
   Future<Message> getMessage(int id) async =>
       Message.fromJson(await _request('/api/v1/messages/$id'));
 
-  Future<Map<String, dynamic>> inbox() => _request('/api/v1/spaces/inbox');
+  Future<Map<String, dynamic>> resources({
+    String path = '', Map<String, String> query = const {}, bool post = false,
+  }) => _request(Uri(path: '/api/v1/resources$path',
+      queryParameters: query.isEmpty ? null : query).toString(), body: post ? {} : null);
+
+  Future<void> evictResource(String id) async {
+    final url = attachmentUri(id).toString();
+    await MediaCache.shared.evict(url, _auth);
+    await MediaCache.shared.evict('$url/thumbnail', _auth);
+    await MediaCache.shared.evict('$url?preview=true', _auth);
+  }
+
+  Future<Uint8List> thumbnail(String id) {
+    final uri = config.endpoint('/api/v1/attachments/$id/thumbnail');
+    return MediaCache.shared.get(uri.toString(), _auth, () async {
+      final response = await _client.get(uri, headers: _auth).timeout(const Duration(seconds: 20));
+      if (response.statusCode != 200) throw TalariaApiException('缩略图不可用');
+      return response.bodyBytes;
+    });
+  }
 
   Stream<SseFrame> follow(int id, int seq) async* {
     final request = http.Request('GET', config.endpoint('/api/v1/turns/$id/stream', {'since': '$seq'}));
@@ -813,13 +832,50 @@ class TalariaApi {
     return AttachmentInfo.fromJson((data as Map).cast<String, dynamic>());
   }
 
+  Future<AttachmentInfo> uploadStream(String filename, int length, Stream<List<int>> input,
+      {void Function(double)? onProgress, String? mimeType}) async {
+    if (length <= 0) throw TalariaApiException('无法上传空文件');
+    var sent = 0;
+    final request = http.MultipartRequest('POST', config.endpoint('/api/v1/attachments'));
+    request.headers.addAll(_auth);
+    request.files.add(http.MultipartFile('file', input.map((chunk) {
+      sent += chunk.length;
+      onProgress?.call((sent / length).clamp(0, 1));
+      return chunk;
+    }), length, filename: filename, contentType: _resolveUploadMediaType(filename, mimeType)));
+    final response = await http.Response.fromStream(await _client.send(request));
+    return AttachmentInfo.fromJson((await _decode(response) as Map).cast<String, dynamic>());
+  }
+
+  Future<File> downloadFile(String id, {void Function(double)? onProgress}) {
+    final uri = attachmentUri(id);
+    return MediaCache.shared.download(uri.toString(), _auth, (tmp) async {
+      final request = http.Request('GET', uri)..headers.addAll(_auth);
+      final response = await _client.send(request).timeout(const Duration(seconds: 30));
+      if (response.statusCode != 200) {
+        await response.stream.drain<void>();
+        throw TalariaApiException('附件下载失败（${response.statusCode}）', statusCode: response.statusCode);
+      }
+      final total = response.contentLength;
+      var received = 0;
+      await response.stream.timeout(const Duration(seconds: 45)).map((bytes) {
+        received += bytes.length;
+        if (total != null && total > 0) onProgress?.call((received / total).clamp(0, 1));
+        return bytes;
+      }).pipe(tmp.openWrite());
+      if (received == 0 || (total != null && received != total)) {
+        throw TalariaApiException('附件下载不完整，请重试');
+      }
+    });
+  }
+
   Uri attachmentUri(String id) => config.endpoint('/api/v1/attachments/$id');
 
   Future<List<int>> downloadAttachment(String id) =>
-      MediaCache.shared.get(attachmentUri(id).toString(), _auth, () => _download(id));
+      MediaCache.shared.get('${attachmentUri(id)}?preview=true', _auth, () => _download(id));
 
   Future<Uint8List> _download(String id) async {
-    final response = await _client.get(attachmentUri(id), headers: _auth).timeout(const Duration(seconds: 30));
+    final response = await _client.get(attachmentUri(id).replace(queryParameters: {'preview':'true'}), headers: _auth).timeout(const Duration(seconds: 30));
     if (response.statusCode >= 400) {
       throw TalariaApiException(switch (response.statusCode) {
         401 => '附件鉴权失败',
@@ -837,7 +893,6 @@ class TalariaApi {
     String? url,
     String? note,
     List<String> attachmentIds = const [],
-    int? spaceId,
   }) async {
     final response = await _client
         .post(
@@ -850,7 +905,6 @@ class TalariaApi {
             if (url != null && url.isNotEmpty) 'url': url,
             if (note != null && note.isNotEmpty) 'note': note,
             'attachment_ids': attachmentIds,
-            if (spaceId != null) 'space_id': spaceId,
           }),
         )
         .timeout(const Duration(seconds: 25));

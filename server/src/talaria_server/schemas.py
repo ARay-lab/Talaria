@@ -421,12 +421,11 @@ class GoalLogPatch(BaseModel):
 
 
 class ShareRequest(RequestIdentity):
-    target: Literal["chat", "space"] = "chat"
+    target: Literal["chat"] = "chat"
     text: str = ""
     url: str | None = None
     note: str | None = None
     attachment_ids: list[str] = Field(default_factory=list)
-    space_id: int | None = None
 
     @model_validator(mode="after")
     def require_content(self) -> "ShareRequest":

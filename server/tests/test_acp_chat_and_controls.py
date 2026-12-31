@@ -178,8 +178,8 @@ async def test_attachments(acp, settings, tmp_path):
     def encode(items):
         return prompt_blocks(settings, "", None, None, None, items)
 
-    with pytest.raises(ValueError, match="10"):
-        encode([item] * 11)
+    with pytest.raises(ValueError, match="20"):
+        encode([item] * 21)
     image.write_bytes(b"fake")
     with pytest.raises(ValueError, match="签名"):
         encode([item])

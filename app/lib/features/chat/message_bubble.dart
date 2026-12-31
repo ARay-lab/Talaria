@@ -14,6 +14,7 @@ import '../../core/theme.dart';
 import '../../openui/renderer.dart';
 import '../../openui/splitter.dart';
 import 'image_preview.dart';
+import 'attachment_transfer.dart';
 import 'interaction_receipt.dart';
 import 'markdown_view.dart';
 import 'tool_capsule.dart';
@@ -1047,8 +1048,10 @@ class AttachmentList extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final userStyle = onPrimary || onUserBubble;
-    final images = attachments.where((a) => a.isImage).toList(growable: false);
-    final files = attachments.where((a) => !a.isImage).toList(growable: false);
+    final deleted = ref.watch(deletedResourcesProvider).value ?? const <String>{};
+    final visible = attachments.where((a) => a.kind != 'deleted' && !deleted.contains(a.id));
+    final images = visible.where((a) => a.isImage).toList(growable: false);
+    final files = visible.where((a) => !a.isImage).toList(growable: false);
     return Padding(
       padding: aboveText
           ? EdgeInsets.only(bottom: hasFollowingText ? (userStyle ? 8 : 10) : 0)
@@ -1057,6 +1060,8 @@ class AttachmentList extends ConsumerWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
         children: [
+          if (images.length + files.length < attachments.length)
+            const Text('文件已删除'),
           if (images.length == 1)
             _AttachmentImage(
               attachment: images.first,
@@ -1276,8 +1281,7 @@ class _FileAttachmentTile extends ConsumerWidget {
               if (api == null) return;
               final messenger = ScaffoldMessenger.maybeOf(context);
               try {
-                final bytes = await api.downloadAttachment(attachment.id);
-                final saved = await saveAttachmentFile(attachment, bytes);
+                final saved = await saveOriginal(context, api, attachment);
                 if (saved != null && messenger != null && messenger.mounted) {
                   messenger.showSnackBar(const SnackBar(content: Text('附件已保存')));
                 }
