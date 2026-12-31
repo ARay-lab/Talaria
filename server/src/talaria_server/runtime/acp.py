@@ -3,12 +3,13 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import re
 import shlex
 import shutil
 import uuid
-from contextlib import suppress
+from contextlib import nullcontext, suppress
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Awaitable, Callable
@@ -20,6 +21,9 @@ from .acp_events import FRAME_LIMIT, events, prompt_blocks
 from .acp_permissions import Permission, preview
 from ..hermes.client import HermesError, HermesApprovalConflict
 from ..hermes.parser import HermesEvent
+
+logger = logging.getLogger(__name__)
+CANCEL_GRACE_SECONDS = 4.0
 
 Handler = Callable[[dict, bool], Awaitable[Any]]
 POLICY = {
@@ -85,12 +89,12 @@ class StdioRPC:
         except (OSError, ValueError, TypeError, RuntimeError):
             raise ACPError("ACP write failed") from None
 
-    async def request(self, method, params, timeout=30):
+    async def request(self, method, params, timeout: float | None = 30):
         self.serial += 1
         key = self.serial
         future = self.pending[key] = asyncio.get_running_loop().create_future()
         try:
-            async with asyncio.timeout(timeout):
+            async with asyncio.timeout(timeout) if timeout is not None else nullcontext():
                 await self._send(dict(id=key, method=method, params=params))
                 return await future
         except TimeoutError:
@@ -216,7 +220,7 @@ class HermesACPBackend:
             "session/update": self._update,
             "session/request_permission": self._permission,
         }
-        self.streams: dict[str, tuple[asyncio.Queue[HermesEvent], str | None]] = {}
+        self.streams: dict[str, tuple[asyncio.Queue[HermesEvent | None], str | None]] = {}
         self.models: dict[str, str] = {}
         self.commands: dict[str, dict[str, str]] = {}
         self.commands_updated = asyncio.Event()
@@ -437,6 +441,8 @@ class HermesACPBackend:
                 key = f"acp-{self.rpc.connection_generation}-{uuid.uuid4().hex}"
                 card = Permission(data["allowed_decisions"], (params.get("toolCall") or {}).get("toolCallId"))
                 self.cards[key] = (run_id, card)
+                # Wake the idle timer on submission or dismissal, even if Hermes stays silent.
+                card.answer.add_done_callback(lambda _: queue.put_nowait(None))
                 if data["approval_kind"] == "clarify":
                     # The current mobile dock renders only the three approval buttons.
                     # Keep real choice IDs and provide copyable, card-scoped commands.
@@ -502,7 +508,7 @@ class HermesACPBackend:
 
         async def prompt():
             try:
-                result = await rpc.request("session/prompt", params, self.settings.hermes_timeout_seconds)
+                result = await rpc.request("session/prompt", params, timeout=None)
                 reason = result.get("stopReason") if isinstance(result, dict) else None
                 if reason == "end_turn":
                     terminal = HermesEvent("completed")
@@ -519,11 +525,46 @@ class HermesACPBackend:
             queue.put_nowait(terminal)
             return terminal.kind
 
+        clock = asyncio.get_running_loop().time
+        started = clock()
+        limit = self.settings.acp_max_turn_seconds
+        maximum = started + limit if limit > 0 else float("inf")
+        idle = self.settings.hermes_timeout_seconds
         task = asyncio.create_task(prompt())
         confirmed = False
         try:
             while True:
-                event = await queue.get()
+                waiting = any(owner == run_id and not card.answer.done()
+                              for owner, card in self.cards.values())
+                # Native commands have their own deadline in Services.execute_command.
+                now = clock()
+                deadline = maximum if command or waiting else min(maximum, now + idle)
+                try:
+                    # A continuously nonempty queue never suspends for asyncio timers.
+                    if now >= maximum:
+                        raise TimeoutError
+                    async with asyncio.timeout_at(deadline if deadline < float("inf") else None):
+                        event = await queue.get()
+                except TimeoutError:
+                    capped = deadline == maximum
+                    kind = "max_turn_timeout" if capped else "idle_timeout"
+                    logger.warning("ACP session_id=%s timeout=%s elapsed=%.3fs limit=%gs",
+                                   self.clean(session_id), kind, clock() - started,
+                                   limit if capped else idle)
+                    try:
+                        await self.cancel_turn(session_id)
+                        async with asyncio.timeout(CANCEL_GRACE_SECONDS):
+                            confirmed = await asyncio.shield(task) != "outcome_unknown"
+                    except (ACPUnconfirmed, TimeoutError):
+                        pass
+                    if confirmed:
+                        detail = f"超过最大时长 {limit:g}s" if capped else f"超过 {idle:g}s 无进展"
+                        event = HermesEvent("failed", error=f"ACP 执行超时（{detail}），已停止本轮")
+                    else:
+                        event = HermesEvent("outcome_unknown")
+                    break
+                if event is None:
+                    continue
                 if event.kind in ("completed", "cancelled", "failed", "outcome_unknown"):
                     confirmed = event.kind != "outcome_unknown"
                     break

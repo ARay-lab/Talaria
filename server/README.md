@@ -138,6 +138,10 @@ Configuration knobs:
 - `HERMES_ACP_COMMAND` accepts an absolute executable or argv such as
   `hermes acp` (no shell, no secrets). Otherwise discovery checks `PATH` and
   common user install locations. `TALARIA_ACP_CWD` defaults to the user's home.
+- For ACP chat, `HERMES_TIMEOUT_SECONDS` (default 120) measures inactivity.
+  Progress resets the timer and pending approvals or clarifications pause it.
+  `TALARIA_ACP_MAX_TURN_SECONDS` (default 1800, <=0 disables) caps total prompt
+  time including user input waits. Native commands retain their own timeouts.
 - `TALARIA_MCP_INTERNAL_URL` defaults to `http://127.0.0.1:<TALARIA_PORT>/mcp`.
   Ensure the listener accepts loopback. Override only for a trusted endpoint
   that preserves custom headers.
