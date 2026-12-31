@@ -205,6 +205,7 @@ async def test_cancel(acp):
 
 @pytest.mark.parametrize("mode", ["crash", "hang"])
 async def test_unknown(acp, mode, monkeypatch):
+    monkeypatch.setattr("talaria_server.runtime.acp.CANCEL_GRACE_SECONDS", .05)
     acp.mode = mode
     s = acp.services
     s.settings.hermes_timeout_seconds = .08
@@ -215,6 +216,8 @@ async def test_unknown(acp, mode, monkeypatch):
     turn = await start(acp)
     status = await done(acp, turn)
     assert status["outcome"] == "outcome_unknown" and status["status"] == "failed"
+    if mode == "hang":
+        assert acp.cancelled.is_set() and s.acp_runtime.rpc is None and acp.returncode is not None
     assert "未确认" in status["result"]["content_md"]
     await s.chat.recover_pending()
     assert len(acp.prompts) == 1 and "goals" in acp.prompts[0][0]["text"]
@@ -417,3 +420,98 @@ async def test_compact_uses_extended_timeout(acp, monkeypatch):
     seen_timeouts.clear()
     await acp.services.execute_command("/status")
     assert seen_timeouts[0] == 15.0
+
+
+async def test_progress_extends_idle_deadline(acp, settings):
+    settings.hermes_timeout_seconds = .15
+    settings.acp_max_turn_seconds = 0
+    acp.mode = "hang"
+    turn = await start(acp)
+    for _ in range(6):
+        await asyncio.sleep(.05)
+        acp.chunk("progress")
+    acp.finish()
+    assert (await done(acp, turn))["status"] == "completed"
+    assert not acp.cancelled.is_set()
+
+
+@pytest.mark.parametrize("resume", [True, False])
+async def test_idle_timer_pauses_and_restarts_after_permission(acp, settings, resume):
+    settings.hermes_timeout_seconds = .12
+    acp.mode = "hang"
+    turn = await start(acp)
+    acp.permission(dict(kind="execute"), "allow_once", "deny")
+    async with asyncio.timeout(2):
+        while not turn.pending_approval:
+            await asyncio.sleep(.001)
+    await asyncio.sleep(.24)
+    assert not acp.cancelled.is_set()
+    await acp.services.chat.submit_approval(
+        turn.id, request_id=turn.pending_approval["request_id"], decision="allow_once")
+    if resume:
+        acp.chunk("done")
+        acp.finish()
+        assert (await done(acp, turn))["status"] == "completed"
+    else:
+        await asyncio.wait_for(acp.cancelled.wait(), 1)
+        acp.finish("cancelled")
+        assert "无进展" in (await done(acp, turn))["result"]["content_md"]
+
+
+@pytest.mark.parametrize("capped", [False, True])
+async def test_confirmed_timeout_reuses_session(acp, settings, caplog, capped):
+    settings.hermes_timeout_seconds = 1 if capped else .1
+    settings.acp_max_turn_seconds = .15 if capped else 10
+    acp.mode = "hang"
+    turn = await start(acp)
+    runtime = acp.services.acp_runtime
+    rpc = runtime.rpc
+    if capped:
+        acp.permission(dict(kind="execute"), "allow_once", "deny")
+    await asyncio.wait_for(acp.cancelled.wait(), .8)
+    acp.finish("end_turn" if capped else "cancelled")
+    status = await done(acp, turn)
+    message = status["result"]["content_md"]
+    assert status["status"] == "failed" and "已停止本轮" in message and "未确认" not in message
+    assert ("最大时长" if capped else "无进展") in message
+    assert ("max_turn_timeout" if capped else "idle_timeout") in caplog.text
+    assert "session_id=session" in caplog.text
+    acp.mode = "chat"
+    assert (await done(acp, await start(acp)))["status"] == "completed"
+    assert runtime.rpc is rpc and rpc.running and not acp.closed
+
+
+async def test_silent_compact_uses_command_timeout(acp, settings):
+    settings.hermes_timeout_seconds = .05
+    acp.mode = "hang"
+    command = asyncio.create_task(acp.services.execute_command("/compact"))
+    async with asyncio.timeout(2):
+        while not acp.prompts:
+            await asyncio.sleep(.001)
+    await asyncio.sleep(.12)
+    acp.chunk("compressed")
+    acp.finish()
+    assert "compressed" in (await command)["message"]["content_md"]
+    assert not acp.cancelled.is_set()
+
+
+async def test_total_limit_despite_progress(acp, settings):
+    settings.hermes_timeout_seconds = .15
+    settings.acp_max_turn_seconds = .3
+    acp.mode = "hang"
+    turn = await start(acp)
+    async with asyncio.timeout(1):
+        while not acp.cancelled.is_set():
+            acp.chunk("working")
+            await asyncio.sleep(.03)
+    acp.finish("failed")
+    assert "最大时长" in (await done(acp, turn))["result"]["content_md"]
+
+
+async def test_timeout_cancel_write_failure_discards_connection(acp, settings, monkeypatch):
+    settings.hermes_timeout_seconds = .1
+    acp.mode = "hang"
+    turn = await start(acp)
+    monkeypatch.setattr(acp, "drain", AsyncMock(side_effect=BrokenPipeError()))
+    assert (await done(acp, turn))["outcome"] == "outcome_unknown"
+    assert acp.cancelled.is_set() and acp.services.acp_runtime.rpc is None
