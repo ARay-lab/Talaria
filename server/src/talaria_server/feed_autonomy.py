@@ -34,22 +34,20 @@ DEFAULT_PREFERENCES: dict[str, Any] = {
 }
 
 POLICY_DEFAULTS: dict[str, Any] = {
-    "cooldown_hours": 6,
-    "max_unread_backlog": 6,
-    "max_auto_runs_per_day": 4,
-    "max_auto_items_per_day": 6,
-    "max_items_per_auto_run": 2,
-    "max_total_items_per_day": 12,
+    "schedule_hours": list(range(0, 24, 2)),
+    "retry_minutes": 10,
+    "max_auto_items_per_day": 12,
+    "max_items_per_auto_run": 1,
+    "max_chat_items_per_day": 6,
     "max_items_per_chat_trigger": 5,
     "timeout_seconds": 3600,
 }
 
 POLICY_DESCRIPTION = (
-    "自动生成动态会在固定冷却、未读水位、每日预算与主聊天让路保护下静默生成；"
+    "本地时间偶数整点自动生成一条，未发布时十分钟后重试一次。自动每天最多十二条，手动每天最多六条。"
     "所有动态永不触发推送通知，活跃目标仅作为可选灵感之一。"
 )
 
-SCHEDULER_INTERVAL_SECONDS = 15 * 60.0
 _IN_BACKGROUND_CONTEXT: ContextVar[bool] = ContextVar(
     "talaria_feed_in_background", default=False
 )
@@ -513,15 +511,6 @@ class FeedAutonomyService:
         }
 
     # ------------------------------------------------------------- utilities
-    def _has_active_chat(self) -> bool:
-        chat = getattr(self.services, "chat", None)
-        active = getattr(chat, "_active", None)
-        if active:
-            return True
-        admission = getattr(chat, "admission", None)
-        locked = getattr(admission, "locked", None)
-        return bool(locked()) if callable(locked) else False
-
     async def _all_feed_items(self) -> list[dict[str, Any]]:
         return await self.repo.list_feed(include_archived=True, include_disliked=True)
 
@@ -542,17 +531,39 @@ class FeedAutonomyService:
                 result.append(item)
         return result
 
-    async def _last_attempt_at(self) -> datetime | None:
-        runs = await self.repo.list_autonomous_runs(500)
-        for run in runs:  # newest first
-            if run.get("status") == "skipped":
-                continue
-            if run.get("job_type") not in {"autonomous", "chat_trigger"}:
-                continue
-            parsed = _parse_iso(run.get("started_at"))
-            if parsed is not None:
-                return parsed
-        return None
+    @classmethod
+    def _remaining_items(cls, items: list[dict[str, Any]], local: datetime, origin: str) -> int:
+        key = "max_auto_items_per_day" if origin == "autonomy" else "max_chat_items_per_day"
+        used = len(cls._items_on_local_day(items, local, {origin}))
+        return max(0, POLICY_DEFAULTS[key] - used)
+
+    @staticmethod
+    def _slot_start(local: datetime) -> datetime:
+        return local.replace(
+            hour=local.hour // 2 * 2, minute=0, second=0, microsecond=0, fold=0
+        )
+
+    async def _slot_status(self, local: datetime, requested_at: datetime) -> str:
+        start = self._slot_start(local)
+        attempts = await self.repo.feed_auto_attempts(
+            _iso(start), _iso(start + timedelta(hours=2))
+        )
+        if not attempts:
+            # A manual refresh may hold the generation lock past the startup grace period.
+            requested = requested_at.astimezone(local.tzinfo)
+            for tick in (requested, local):
+                if tick.replace(minute=0, second=0, microsecond=0) == start and tick.minute < 5:
+                    return "due"
+            return "outside_slot"
+        last = attempts[0]
+        if len(attempts) >= 2 or last["published_count"] or last["status"] == "running":
+            return "slot_done"
+        finished = _parse_iso(last.get("finished_at"))
+        if not finished or local.astimezone(timezone.utc) < finished + timedelta(
+            minutes=POLICY_DEFAULTS["retry_minutes"]
+        ):
+            return "retry_pending"
+        return "retry"
 
     async def _record_skip(
         self,
@@ -765,10 +776,15 @@ class FeedAutonomyService:
     # -------------------------------------------------------- generation flow
     async def run_auto(self) -> dict[str, Any]:
         """Run one scheduled autonomous Feed generation attempt."""
+        requested_at = self._now()
+        if self._run_lock.locked():
+            slot = await self._slot_status(await self._local_now(requested_at), requested_at)
+            if slot not in {"due", "retry"}:
+                return {"status": "skipped", "outcome": f"skipped_{slot}"}
         async with self._run_lock:
-            return await self._run_auto_locked()
+            return await self._run_auto_locked(requested_at)
 
-    async def _run_auto_locked(self) -> dict[str, Any]:
+    async def _run_auto_locked(self, requested_at: datetime) -> dict[str, Any]:
         now = self._now()
         local = await self._local_now(now)
         run_id = f"feed-{uuid.uuid4().hex}"
@@ -786,78 +802,12 @@ class FeedAutonomyService:
                     run_id=run_id,
                     details=details,
                 )
-            if self._has_active_chat():
-                return await self._record_skip(
-                    now=now,
-                    outcome="skipped_active_chat",
-                    run_id=run_id,
-                    details=details,
-                )
-            unread = await self.repo.unread_feed_count()
-            if unread >= POLICY_DEFAULTS["max_unread_backlog"]:
-                details["unread"] = unread
-                return await self._record_skip(
-                    now=now,
-                    outcome="skipped_unread_backlog",
-                    run_id=run_id,
-                    details=details,
-                )
-            last_attempt = await self._last_attempt_at()
-            if last_attempt is not None:
-                elapsed = (now - last_attempt).total_seconds()
-                if elapsed < POLICY_DEFAULTS["cooldown_hours"] * 3600:
-                    details["cooldown_remaining_seconds"] = int(
-                        POLICY_DEFAULTS["cooldown_hours"] * 3600 - elapsed
-                    )
-                    return await self._record_skip(
-                        now=now,
-                        outcome="skipped_cooldown",
-                        run_id=run_id,
-                        details=details,
-                    )
-            runs = await self.repo.list_autonomous_runs(500)
-            auto_runs_today = 0
-            auto_run_published_today = 0
-            total_run_published_today = 0
-            for run in runs:
-                if run.get("status") == "skipped":
-                    continue
-                if run.get("job_type") not in {"autonomous", "chat_trigger"}:
-                    continue
-                started = _parse_iso(run.get("started_at"))
-                if started is None or started.astimezone(local.tzinfo).date() != local.date():
-                    continue
-                if run.get("job_type") == "autonomous":
-                    auto_runs_today += 1
-                    auto_run_published_today += int(run.get("published_count") or 0)
-                total_run_published_today += int(run.get("published_count") or 0)
-            items = await self._all_feed_items()
-            auto_items_today = len(
-                self._items_on_local_day(items, local, {"autonomy"})
-            )
-            total_items_today = len(self._items_on_local_day(items, local, None))
-            if (
-                auto_runs_today >= POLICY_DEFAULTS["max_auto_runs_per_day"]
-                or auto_items_today >= POLICY_DEFAULTS["max_auto_items_per_day"]
-                or auto_run_published_today >= POLICY_DEFAULTS["max_auto_items_per_day"]
-                or total_items_today >= POLICY_DEFAULTS["max_total_items_per_day"]
-                or total_run_published_today >= POLICY_DEFAULTS["max_total_items_per_day"]
-            ):
-                details.update(
-                    {
-                        "auto_runs_today": auto_runs_today,
-                        "auto_items_today": auto_items_today,
-                        "total_items_today": total_items_today,
-                        "auto_run_published_today": auto_run_published_today,
-                        "total_run_published_today": total_run_published_today,
-                    }
-                )
-                return await self._record_skip(
-                    now=now,
-                    outcome="skipped_daily_limit",
-                    run_id=run_id,
-                    details=details,
-                )
+            slot = await self._slot_status(local, requested_at)
+            if slot not in {"due", "retry"}:
+                return {"status": "skipped", "outcome": f"skipped_{slot}"}
+            details["retry"] = slot == "retry"
+            if not self._remaining_items(await self._all_feed_items(), local, "autonomy"):
+                return {"status": "skipped", "outcome": "skipped_daily_limit"}
             run = await self.repo.create_autonomous_run(
                 run_id=run_id,
                 job_type="autonomous",
@@ -1026,7 +976,6 @@ class FeedAutonomyService:
 
     async def _select_candidates(
         self,
-        run_id: str,
         candidate_count: int,
         parsed_candidates: dict[int, dict[str, Any]],
         origin: str,
@@ -1060,40 +1009,7 @@ class FeedAutonomyService:
                 if normalized:
                     urls.add(normalized)
             urls.update(_extract_urls(item.get("content_md")))
-        auto_today = len(self._items_on_local_day(existing_items, local, {"autonomy"}))
-        total_today = len(self._items_on_local_day(existing_items, local, None))
-        # Re-count items from today's autonomous runs as well, so simulated or
-        # partially-recorded generated items still consume the daily budget.
-        runs_today = await self.repo.list_autonomous_runs(500)
-        auto_run_published = 0
-        total_run_published = 0
-        for past_run in runs_today:
-            if past_run.get("run_id") == run_id:
-                continue
-            if past_run.get("status") == "skipped":
-                continue
-            if past_run.get("job_type") not in {"autonomous", "chat_trigger"}:
-                continue
-            started = _parse_iso(past_run.get("started_at"))
-            if (
-                started is None
-                or started.astimezone(local.tzinfo).date() != local.date()
-            ):
-                continue
-            if past_run.get("job_type") == "autonomous":
-                auto_run_published += int(past_run.get("published_count") or 0)
-            total_run_published += int(past_run.get("published_count") or 0)
-        if origin == "autonomy":
-            allowed = min(
-                max_items,
-                max(0, POLICY_DEFAULTS["max_auto_items_per_day"] - max(auto_today, auto_run_published)),
-                max(0, POLICY_DEFAULTS["max_total_items_per_day"] - max(total_today, total_run_published)),
-            )
-        else:
-            allowed = min(
-                max_items,
-                max(0, POLICY_DEFAULTS["max_total_items_per_day"] - max(total_today, total_run_published)),
-            )
+        allowed = min(max_items, self._remaining_items(existing_items, local, origin))
         filtered = {
             "muted": 0,
             "duplicate_url": 0,
@@ -1156,7 +1072,7 @@ class FeedAutonomyService:
                 parsed_candidates[index] = candidate
         async with self.services.media_batch():
             selected, _, _ = await self._select_candidates(
-                run_id, len(candidates), parsed_candidates, origin, max_items, local,
+                len(candidates), parsed_candidates, origin, max_items, local,
                 pending_update=preferences_update, expected_revision=base_preferences_revision,
             )
             prepared_indices = set(selected)
@@ -1184,12 +1100,19 @@ class FeedAutonomyService:
                     return run or {"run_id": run_id, "status": "unknown", "outcome": "unknown"}
                 now = self._now()
                 local = await self._local_now(now)
+                started = _parse_iso(run["started_at"])
+                if origin == "autonomy" and started and started < self._slot_start(local):
+                    updated = await self.repo.update_autonomous_run(
+                        run_id, {"status": "completed", "finished_at": _iso(now),
+                                 "outcome": "slot_expired", "published_count": 0},
+                    )
+                    return updated or run
                 pref_detail = await self._apply_preferences_update_in_tx(
                     preferences_update,
                     expected_revision=base_preferences_revision,
                 )
                 selected, allowed, filtered = await self._select_candidates(
-                    run_id, len(candidates), parsed_candidates, origin, max_items, local
+                    len(candidates), parsed_candidates, origin, max_items, local
                 )
                 published = 0
                 committed_indices: list[int] = []
@@ -1371,24 +1294,7 @@ class FeedAutonomyService:
                             "published_count": existing.get("published_count", 0),
                         }
                 items = await self._all_feed_items()
-                total_today = len(self._items_on_local_day(items, local, None))
-                runs_today = await self.repo.list_autonomous_runs(500)
-                total_run_published = 0
-                for past_run in runs_today:
-                    if past_run.get("status") == "skipped":
-                        continue
-                    if past_run.get("job_type") not in {"autonomous", "chat_trigger"}:
-                        continue
-                    started = _parse_iso(past_run.get("started_at"))
-                    if (
-                        started is not None
-                        and started.astimezone(local.tzinfo).date() == local.date()
-                    ):
-                        total_run_published += int(past_run.get("published_count") or 0)
-                if max(total_today, total_run_published) >= POLICY_DEFAULTS[
-                    "max_total_items_per_day"
-                ]:
-                    details["total_items_today"] = total_today
+                if not self._remaining_items(items, local, "chat_trigger"):
                     skipped = await self._record_skip(
                         now=now,
                         outcome="skipped_daily_limit",
@@ -1492,12 +1398,14 @@ class FeedAutonomyService:
         logger.info("feed autonomy scheduler started")
         while True:
             try:
-                await asyncio.sleep(SCHEDULER_INTERVAL_SECONDS)
-                await self.run_auto()
+                if (await self.load_autonomy_config())["enabled"]:
+                    await self.run_auto()
             except asyncio.CancelledError:
                 raise
             except Exception:  # noqa: BLE001 - keep scheduler alive
                 logger.exception("feed autonomy scheduler check failed")
+            # Re-align after generation, slow I/O and wall-clock changes.
+            await asyncio.sleep(60 - self._now().timestamp() % 60)
 
     async def close(self) -> None:
         task = self._scheduler_task

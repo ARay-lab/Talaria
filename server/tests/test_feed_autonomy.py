@@ -189,7 +189,7 @@ async def test_topic_normalization_preferences_incremental_and_rest(app, client,
     body = autonomy.json()
     assert body["enabled"] is True
     assert body["preferences"]["boost_topics"] == ["finance"]
-    assert "max_unread_backlog" in body["policy"]
+    assert body["policy"]["schedule_hours"] == list(range(0, 24, 2))
     assert body["recent_runs"] == []
 
     patched = await client.patch(
@@ -358,7 +358,7 @@ async def test_run_auto_prompt_contains_required_context_and_publishes_silently(
     run = await services.feed_autonomy.run_auto()
     assert run["status"] == "completed"
     assert run["outcome"] == "published"
-    assert run["published_count"] == 2
+    assert run["published_count"] == 1
     assert run["details"]["trigger_source"] == "scheduler" or run["trigger_source"] == "scheduler"
 
     assert len(fake.calls) == 1
@@ -378,24 +378,24 @@ async def test_run_auto_prompt_contains_required_context_and_publishes_silently(
 
     assert goal  # keep variable meaningful
     items = await services.repo.list_feed()
-    assert [item["title"] for item in items[:2]] == ["新内容二", "新内容一"]
-    assert all(item["origin"] == "autonomy" for item in items[:2])
-    assert all(item["dedup_hash"] for item in items[:2])
-    assert items[0]["source_urls"] == ["https://example.com/b"]
+    assert [item["title"] for item in items[:1]] == ["新内容一"]
+    assert all(item["origin"] == "autonomy" for item in items[:1])
+    assert all(item["dedup_hash"] for item in items[:1])
+    assert items[0]["source_urls"] == ["https://example.com/a"]
     events = await services.repo.list_events(0)
     created = [e for e in events if e.type == "feed.created" and e.payload["feed_item"]["origin"] == "autonomy"]
-    assert len(created) == 2
+    assert len(created) == 1
     assert all(e.notify is None for e in created)
 
-    # Cooldown applies to the completed attempt.
+    # Successful slots cannot publish twice.
     second = await services.feed_autonomy.run_auto()
     assert second["status"] == "skipped"
-    assert second["outcome"] == "skipped_cooldown"
+    assert second["outcome"] == "skipped_slot_done"
     assert len(fake.calls) == 1
 
 
 @pytest.mark.asyncio
-async def test_empty_generation_still_enters_cooldown(app):
+async def test_empty_generation_retries_once_then_resets_on_even_hour(app):
     services = app.state.services
     now = datetime(2026, 12, 30, 4, 0, tzinfo=timezone.utc)
     fake = _setup_engine(app, '{"items": []}', now=now)
@@ -405,20 +405,25 @@ async def test_empty_generation_still_enters_cooldown(app):
     assert run["outcome"] == "empty"
     assert run["published_count"] == 0
 
-    services.feed_autonomy.clock = lambda: now + timedelta(hours=1)
+    services.feed_autonomy.clock = lambda: now + timedelta(minutes=9)
     skipped = await services.feed_autonomy.run_auto()
-    assert skipped["outcome"] == "skipped_cooldown"
+    assert skipped["outcome"] == "skipped_retry_pending"
     assert len(fake.calls) == 1
 
-    services.feed_autonomy.clock = lambda: now + timedelta(hours=7)
+    services.feed_autonomy.clock = lambda: now + timedelta(minutes=10)
+    retry = await services.feed_autonomy.run_auto()
+    assert retry["details"]["retry"] is True
+    services.feed_autonomy.clock = lambda: now + timedelta(minutes=20)
+    assert (await services.feed_autonomy.run_auto())["outcome"] == "skipped_slot_done"
+    services.feed_autonomy.clock = lambda: now + timedelta(hours=2)
     fake.response = '{"items": []}'
     again = await services.feed_autonomy.run_auto()
     assert again["status"] == "completed"
-    assert len(fake.calls) == 2
+    assert len(fake.calls) == 3
 
 
 @pytest.mark.asyncio
-async def test_auto_gates_disabled_unread_active_chat_and_daily_budget(app):
+async def test_auto_respects_disabled_but_allows_unread_and_active_chat(app):
     services = app.state.services
     now = datetime(2026, 12, 30, 14, 0, tzinfo=timezone.utc)  # 22:00 Asia/Shanghai
     fake = _setup_engine(app, '{"items": []}', now=now)
@@ -429,33 +434,30 @@ async def test_auto_gates_disabled_unread_active_chat_and_daily_budget(app):
     assert disabled["outcome"] == "skipped_disabled"
     await services.feed_autonomy.set_enabled(True)
 
+    for i in range(6):
+        await services.repo.create_feed_item(title=f"未读 {i}", summary="摘要")
     services.chat._active[100] = object()
     try:
         active = await services.feed_autonomy.run_auto()
     finally:
         services.chat._active.pop(100, None)
-    assert active["outcome"] == "skipped_active_chat"
+    assert active["status"] == "completed"
+    assert len(fake.calls) == 1
 
-    for i in range(6):
-        await services.repo.create_feed_item(title=f"未读 {i}", summary="摘要")
-    backlog = await services.feed_autonomy.run_auto()
-    assert backlog["outcome"] == "skipped_unread_backlog"
-    assert fake.calls == []
 
-    # Mark all read, then simulate daily attempt budget exhausted.
-    await services.mark_all_feed_read()
-    for i in range(4):
-        await services.repo.create_autonomous_run(
-            run_id=f"prior-{i}",
-            job_type="autonomous",
-            request_key=None,
-            trigger_source="scheduler",
-            status="completed",
-            started_at=(now - timedelta(hours=7)).isoformat(timespec="milliseconds"),
-            finished_at=(now - timedelta(hours=7)).isoformat(timespec="milliseconds"),
-            outcome="empty",
-            details={},
+@pytest.mark.asyncio
+async def test_auto_daily_item_budget_does_not_block_manual(app):
+    services = app.state.services
+    now = datetime(2026, 12, 30, 14, 0, tzinfo=timezone.utc)
+    fake = _setup_engine(app, '{"items": []}', now=now)
+    for i in range(12):
+        await services.repo.create_feed_item(
+            title=f"自动 {i}", origin="autonomy", created_at=now.isoformat()
         )
+    manual = await trigger_feed_refresh_tool(services, count=1, request_key="manual")
+    assert manual["accepted"]
+    await services.feed_autonomy.wait_for_idle()
+    fake.calls.clear()
     limited = await services.feed_autonomy.run_auto()
     assert limited["outcome"] == "skipped_daily_limit"
     assert fake.calls == []
@@ -514,17 +516,17 @@ async def test_final_commit_blocks_muted_topics_url_and_fingerprint_duplicates_a
     services.feed_autonomy.clock = lambda: now
     run = await services.feed_autonomy.run_auto()
     assert run["status"] == "completed"
-    assert run["published_count"] == 2
+    assert run["published_count"] == 1
     feed = await services.repo.list_feed(include_archived=True, include_disliked=True)
     new_titles = {item["title"] for item in feed if item["origin"] == "autonomy" and item["title"] in {
         "合法一", "合法二", "超出额度三", "被屏蔽", "非法图片"
     }}
-    assert new_titles == {"合法一", "合法二"}
+    assert new_titles == {"合法一"}
     assert len(fake.calls) == 1
 
 
 @pytest.mark.asyncio
-async def test_timeout_and_stream_interruption_mark_unknown_and_do_not_retry(app):
+async def test_timeout_and_stream_interruption_retry_only_once(app):
     services = app.state.services
     now = datetime(2026, 12, 30, 4, 0, tzinfo=timezone.utc)
     services.feed_autonomy.clock = lambda: now
@@ -536,12 +538,12 @@ async def test_timeout_and_stream_interruption_mark_unknown_and_do_not_retry(app
     assert timed["error_code"] == "timeout"
     assert await services.repo.list_feed(include_archived=True, include_disliked=True) == []
 
-    # Cooldown still blocks immediate replay.
-    services.feed_autonomy.clock = lambda: now + timedelta(hours=1)
+    # Wait ten minutes after failure.
+    services.feed_autonomy.clock = lambda: now + timedelta(minutes=9)
     skipped = await services.feed_autonomy.run_auto()
-    assert skipped["outcome"] == "skipped_cooldown"
+    assert skipped["outcome"] == "skipped_retry_pending"
 
-    services.feed_autonomy.clock = lambda: now + timedelta(hours=7)
+    services.feed_autonomy.clock = lambda: now + timedelta(minutes=10)
     services.feed_autonomy.hermes = FakeFeedHermes(
         response=HermesStreamInterrupted("Hermes 生成流中断")
     )
@@ -686,7 +688,7 @@ async def test_foreground_mcp_refresh_queues_during_auto_generation(app, client,
 
 
 @pytest.mark.asyncio
-async def test_trigger_refresh_recursive_and_total_hard_cap_and_serial_queue(app):
+async def test_trigger_refresh_recursive_and_manual_cap_and_serial_queue(app):
     services = app.state.services
     now = datetime(2026, 12, 30, 4, 0, tzinfo=timezone.utc)
     services.feed_autonomy.clock = lambda: now
@@ -702,6 +704,10 @@ async def test_trigger_refresh_recursive_and_total_hard_cap_and_serial_queue(app
     assert first["accepted"] is True
     assert len(fake.calls) == 1
 
+    # A manual refresh must not postpone the automatic schedule.
+    auto = await services.feed_autonomy.run_auto()
+    assert auto["status"] == "completed"
+
     # Two triggers run serially (max_active == 1).
     services.feed_autonomy.hermes = fake = FakeFeedHermes(response='{"items": []}', delay=0.05)
     results = await asyncio.gather(
@@ -712,8 +718,8 @@ async def test_trigger_refresh_recursive_and_total_hard_cap_and_serial_queue(app
     await services.feed_autonomy.wait_for_idle()
     assert fake.max_active == 1
 
-    # Total hard cap across autonomy + chat triggers (12/day) rejects new chat triggers.
-    for i in range(12):
+    # Only manual publications count toward the manual cap.
+    for i in range(6):
         item = await services.repo.create_feed_item(title=f"今日额度 {i}", summary="摘要")
         async with services.repo.db.transaction() as conn:
             await conn.execute(
@@ -724,7 +730,9 @@ async def test_trigger_refresh_recursive_and_total_hard_cap_and_serial_queue(app
     capped = await trigger_feed_refresh_tool(services, count=1, request_key="over-cap")
     assert capped["accepted"] is False
     assert capped["outcome"] == "skipped_daily_limit"
-    assert fake.calls == []
+    services.feed_autonomy.clock = lambda: now + timedelta(hours=2)
+    assert (await services.feed_autonomy.run_auto())["status"] == "completed"
+    assert len(fake.calls) == 1
 
 
 def test_feed_autonomy_scheduler_env_toggle(monkeypatch):
@@ -852,7 +860,7 @@ async def test_background_run_updates_preferences_and_guards_conflicts_and_stale
     # Next run: non-empty profile omits cold-start hint; empty style_notes preserves existing notes;
     # conflicting add_boost/add_muted is ignored; add_boost does not override existing muted;
     # add_muted removes the topic from boost_topics; empty items still applies preferences_update.
-    t1 = t0 + timedelta(hours=7)
+    t1 = t0 + timedelta(hours=6)
     fake.response = json.dumps(
         {
             "items": [],
@@ -879,7 +887,7 @@ async def test_background_run_updates_preferences_and_guards_conflicts_and_stale
     }
 
     # No-op preferences_update must not increment revision.
-    t2 = t1 + timedelta(hours=7)
+    t2 = t1 + timedelta(hours=6)
     fake.response = json.dumps(
         {
             "items": [],
@@ -897,7 +905,7 @@ async def test_background_run_updates_preferences_and_guards_conflicts_and_stale
 
     # Stale revision guard: if user clears preferences while background turn runs,
     # background preferences_update is skipped and does not resurrect cleared preferences.
-    t3 = t2 + timedelta(hours=7)
+    t3 = t2 + timedelta(hours=6)
     services.feed_autonomy.clock = lambda: t3
     fake.response = json.dumps(
         {
@@ -954,3 +962,50 @@ async def test_same_run_mute_blocks_media_and_publication(app, monkeypatch):
     assert run["details"]["filtered"]["muted"] == 1
     assert (await services.feed_autonomy.get_preferences())["muted_topics"] == ["sport"]
     prepare.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_slot_waits_for_manual_refresh_and_resets_at_local_midnight(app):
+    feed = app.state.services.feed_autonomy
+    start = datetime(2026, 12, 30, 14, tzinfo=timezone.utc)
+    fake = _setup_engine(app, '{"items": []}', now=start)
+    async with feed._run_lock:
+        queued = asyncio.create_task(feed.run_auto())
+        await asyncio.sleep(0)
+        feed.clock = lambda: start + timedelta(minutes=8)
+    assert (await queued)["status"] == "completed"
+    feed.clock = lambda: start + timedelta(minutes=17)
+    assert (await feed.run_auto())["outcome"] == "skipped_retry_pending"
+    feed.clock = lambda: start + timedelta(minutes=18)
+    fake.response = json.dumps({"items": [_item_json("过期候选")]})
+
+    def cross_midnight(*args):
+        feed.clock = lambda: start + timedelta(hours=2)
+
+    fake.on_call = cross_midnight
+    assert (await feed.run_auto())["outcome"] == "slot_expired"
+    assert not await app.state.services.repo.list_feed()
+    fake.on_call = None
+    assert (await feed.run_auto())["published_count"] == 1
+    assert (await feed.run_auto())["outcome"] == "skipped_slot_done"
+
+
+@pytest.mark.asyncio
+async def test_no_late_catch_up_and_manual_quota_clamps_batch(app):
+    services = app.state.services
+    feed = services.feed_autonomy
+    now = datetime(2026, 12, 30, 15, 59, tzinfo=timezone.utc)
+    fake = _setup_engine(app, json.dumps({"items": [_item_json("one"), _item_json("two")]}), now=now)
+    assert (await feed.run_auto())["outcome"] == "skipped_outside_slot"
+    assert not fake.calls
+    for i in range(5):
+        await services.repo.create_feed_item(
+            title=str(i), origin="chat_trigger", created_at=now.isoformat()
+        )
+    await trigger_feed_refresh_tool(services, count=2, request_key="last")
+    await feed.wait_for_idle()
+    assert len(await services.repo.list_feed()) == 6
+    feed.clock = lambda: now + timedelta(minutes=1)
+    assert (await trigger_feed_refresh_tool(services, count=1, request_key="new"))["accepted"]
+    await feed.wait_for_idle()
+    assert len(await services.repo.list_feed()) == 7

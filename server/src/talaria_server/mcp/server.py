@@ -166,8 +166,8 @@ def create_mcp_server(services_ref: dict[str, Services]) -> MCPServer:
         description=(
             "When the user explicitly asks in chat to generate fresh Feed items "
             "('来点动态/再发几条'), asynchronously schedule 1-5 silent Feed items "
-            "(default 1). Skips normal cooldown/unread backlog, still respects the "
-            "daily total hard cap and request idempotency. Returns immediately and "
+            "(default 1). Uses a separate manual quota and respects the "
+            "daily manual cap (6 items) and request idempotency. Returns immediately and "
             "never blocks the chat turn. Forbidden from background feed sessions."
         ),
     )

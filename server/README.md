@@ -172,7 +172,9 @@ Default upload and per-turn limit is 5 MB (`TALARIA_MAX_ATTACHMENT_BYTES`). The 
 
 ### Autonomous Feed generation
 
-Talaria Server includes an autonomous Feed scheduler (`feed_autonomy.py`, disable with `TALARIA_FEED_AUTONOMY_SCHEDULER_ENABLED=false`) plus chat-triggered refreshes (`talaria_trigger_feed_refresh`). Background runs execute isolated ACP sessions, enforce cooldown/unread-backlog/daily-cap/active-chat guards, deduplicate candidates, localize cover images from `media` or `source_urls`, and persist silently (Feed never emits push notifications).
+Talaria Server includes an autonomous Feed scheduler (`feed_autonomy.py`, disable with `TALARIA_FEED_AUTONOMY_SCHEDULER_ENABLED=false`) plus chat-triggered refreshes (`talaria_trigger_feed_refresh`). Background runs execute isolated ACP sessions, deduplicate candidates, localize cover images from `media` or `source_urls`, and persist silently (Feed never emits push notifications).
+
+The scheduler checks the configured wakeup timezone every minute (default Asia/Shanghai). Each even hour starts one automatic slot with a five-minute startup grace period. An empty or failed attempt gets one retry ten minutes after completion, within the same slot. Run history survives restarts. Late results expire at the next slot. Automatic posts and chat refreshes have independent local-day limits of 12 and 6 items respectively. Unread counts and active chats do not pause scheduling.
 
 ## MCP connection for Hermes
 

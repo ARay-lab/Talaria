@@ -295,7 +295,11 @@ async def test_no_more_than_twelve_image_attempts(app):
     assert len(calls) == 13
 
 
-async def test_autonomy_uses_original_url_for_fetch_and_normalized_key_for_duplicates(app):
+async def test_autonomy_uses_original_url_for_fetch_and_normalized_key_for_duplicates(app, monkeypatch):
+    from talaria_server.feed_autonomy import POLICY_DEFAULTS
+
+    # Allow both candidates through the quota check to exercise URL deduplication.
+    monkeypatch.setitem(POLICY_DEFAULTS, "max_items_per_auto_run", 2)
     services = app.state.services
     feed = services.feed_autonomy
     raw = "https://example.com/story/?z=1&b=a%20b&utm_source=test#section"

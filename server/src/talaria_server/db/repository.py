@@ -1245,6 +1245,15 @@ class Repository:
         )
         return [self._decode_autonomous_run(row) for row in rows]
 
+    async def feed_auto_attempts(self, start: str, end: str) -> list[dict[str, Any]]:
+        rows = await self.db.fetchall(
+            "SELECT * FROM autonomous_runs WHERE job_type = 'autonomous' "
+            "AND status != 'skipped' AND started_at >= ? AND started_at < ? "
+            "ORDER BY started_at DESC LIMIT 2",
+            (start, end),
+        )
+        return [self._decode_autonomous_run(row) for row in rows]
+
     async def recover_running_autonomous_runs(self, *, finished_at: str) -> int:
         async with self.db.transaction() as conn:
             cur = await conn.execute(
