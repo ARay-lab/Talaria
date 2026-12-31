@@ -103,6 +103,51 @@ void main() {
     await tester.tap(find.text('回收站'));
     await tester.pumpAndSettle();
     expect(calls.last.queryParameters['trash'], 'true');
-    expect(find.text('暂无匹配的资源'), findsOneWidget);
+    expect(find.text('回收站为空'), findsOneWidget);
   });
+
+  testWidgets(
+    'narrow screen distinguishes unavailable server from empty library',
+    (tester) async {
+      tester.view.physicalSize = const Size(320, 640);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      var old = true;
+      final service = TalariaApi(
+        const AppConfig(serverUrl: 'http://example.test', token: 'test'),
+        client: MockClient(
+          (_) async => old
+              ? http.Response('{"detail":"Not Found"}', 404)
+              : http.Response('{"items":[]}', 200),
+        ),
+      );
+      addTearDown(service.close);
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [apiProvider.overrideWithValue(service)],
+          child: MaterialApp(
+            theme: TalariaTheme.light(),
+            home: const LibraryPage(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.textContaining('当前服务端不支持资源库'), findsOneWidget);
+      expect(find.text('暂无资源'), findsNothing);
+      old = false;
+      await tester.tap(find.text('重试'));
+      await tester.pumpAndSettle();
+      expect(find.text('暂无资源'), findsOneWidget);
+      expect(find.byTooltip('网格').hitTestable(), findsOneWidget);
+      await tester.tap(find.byTooltip('筛选'));
+      await tester.pumpAndSettle();
+      expect(find.text('不限时间'), findsOneWidget);
+      await tester.tap(find.text('助手'));
+      await tester.tap(find.text('应用筛选'));
+      await tester.pumpAndSettle();
+      expect(find.text('暂无匹配的资源'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
 }

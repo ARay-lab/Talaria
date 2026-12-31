@@ -8,6 +8,8 @@ import '../../core/api_client.dart';
 import '../../core/models.dart';
 import '../../core/providers.dart';
 import '../../core/theme.dart';
+import '../../core/brand.dart';
+import '../../core/ui_primitives.dart';
 import '../chat/message_search.dart';
 import 'preview.dart';
 
@@ -76,6 +78,7 @@ class _LibraryState extends ConsumerState<LibraryPage> {
   bool grid = false, loading = false;
   int epoch = 0;
   Timer? debounce;
+  final search = TextEditingController();
   @override
   void initState() {
     super.initState();
@@ -86,6 +89,7 @@ class _LibraryState extends ConsumerState<LibraryPage> {
   @override
   void dispose() {
     debounce?.cancel();
+    search.dispose();
     super.dispose();
   }
 
@@ -128,7 +132,11 @@ class _LibraryState extends ConsumerState<LibraryPage> {
       );
       cursor = data['next_cursor'];
     } catch (e) {
-      if (mounted && request == epoch) error = '加载失败 · $e';
+      if (mounted && request == epoch) {
+        error = e is TalariaApiException && e.statusCode == 404
+            ? '当前服务端不支持资源库，请升级服务端'
+            : '资源库加载失败 · $e';
+      }
     } finally {
       if (mounted && request == epoch) setState(() => loading = false);
     }
@@ -277,7 +285,7 @@ class _LibraryState extends ConsumerState<LibraryPage> {
         Navigator.pop(context, [a]);
       case 'save':
       case 'share':
-        await exportResource(api, a, share: action == 'share');
+        await exportResource(context, api, a, share: action == 'share');
       case 'preview':
         await preview(r);
       default:
@@ -291,6 +299,138 @@ class _LibraryState extends ConsumerState<LibraryPage> {
       api,
       r.attachment,
       rows.map((e) => e.attachment).where((a) => a.isImage).toList(),
+    );
+  }
+
+  Future<void> filters() async {
+    FocusScope.of(context).unfocus();
+    var next = sender;
+    var dates = range;
+    final ok = await showModalBottomSheet<bool>(
+      context: context,
+      showDragHandle: true,
+      useSafeArea: true,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, update) => SafeArea(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(20, 0, 20, 18),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text('筛选资源', style: Theme.of(ctx).textTheme.titleMedium),
+                const SizedBox(height: 16),
+                Wrap(
+                  spacing: 8,
+                  children: [
+                    for (final e in const <String?, String>{
+                      null: '全部来源',
+                      'user': '我',
+                      'assistant': '助手',
+                    }.entries)
+                      ChoiceChip(
+                        selected: next == e.key,
+                        label: Text(e.value),
+                        onSelected: (_) => update(() => next = e.key),
+                      ),
+                  ],
+                ),
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: const Icon(Icons.date_range_rounded),
+                  title: Text(
+                    dates == null
+                        ? '不限时间'
+                        : '${_stamp(dates!.start).substring(0, 10)} — ${_stamp(dates!.end).substring(0, 10)}',
+                  ),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: () async {
+                    final value = await showDateRangePicker(
+                      context: ctx,
+                      firstDate: DateTime(2000),
+                      lastDate: DateTime.now(),
+                      initialDateRange: dates,
+                    );
+                    if (ctx.mounted && value != null) {
+                      update(() => dates = value);
+                    }
+                  },
+                ),
+                Row(
+                  children: [
+                    TextButton(
+                      onPressed: () => update(() {
+                        next = null;
+                        dates = null;
+                      }),
+                      child: const Text('重置'),
+                    ),
+                    const Spacer(),
+                    FilledButton(
+                      onPressed: () => Navigator.pop(ctx, true),
+                      child: const Text('应用筛选'),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    if (mounted && ok == true) {
+      sender = next;
+      range = dates;
+      load();
+    }
+  }
+
+  Widget emptyState() {
+    final p = context.talaria;
+    final text = Theme.of(context).textTheme;
+    final filtered =
+        query.isNotEmpty || sender != null || range != null || kind != null;
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 28),
+      child: Column(
+        children: [
+          Container(
+            width: 56,
+            height: 56,
+            decoration: BoxDecoration(
+              color: p.surfaceSoft,
+              shape: BoxShape.circle,
+            ),
+            child: Icon(
+              filtered
+                  ? Icons.search_off_rounded
+                  : widget.trash
+                  ? Icons.delete_outline
+                  : Icons.folder_outlined,
+              size: 26,
+              color: p.textSubtle,
+            ),
+          ),
+          const SizedBox(height: 16),
+          Text(
+            filtered
+                ? '暂无匹配的资源'
+                : widget.trash
+                ? '回收站为空'
+                : '暂无资源',
+            style: text.titleMedium?.copyWith(fontWeight: FontWeight.w700),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            filtered
+                ? '试试其他关键词或筛选条件'
+                : widget.trash
+                ? '删除的资源会在这里保留 30 天'
+                : '对话中收发的图片和文件会自动出现在这里',
+            textAlign: TextAlign.center,
+            style: text.bodySmall?.copyWith(color: p.textMuted, height: 1.5),
+          ),
+        ],
+      ),
     );
   }
 
@@ -346,18 +486,40 @@ class _LibraryState extends ConsumerState<LibraryPage> {
           );
     final name = Text(a.filename, maxLines: 1, overflow: TextOverflow.ellipsis);
     if (!grid) {
-      return ListTile(
-        onTap: tap,
-        onLongPress: widget.picking
-            ? () => guard(() => preview(r))
-            : () => guard(() => menu(r)),
-        leading: ClipRRect(
-          borderRadius: BorderRadius.circular(10),
-          child: SizedBox.square(dimension: 48, child: cover),
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+        child: Material(
+          color: context.talaria.elevated,
+          clipBehavior: Clip.antiAlias,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(18),
+            side: BorderSide(color: context.talaria.hairline),
+          ),
+          child: ListTile(
+            contentPadding: const EdgeInsets.only(left: 12, right: 4),
+            titleTextStyle: Theme.of(context).textTheme.bodyMedium?.copyWith(
+              fontWeight: FontWeight.w600,
+              color: context.talaria.textPrimary,
+            ),
+            subtitleTextStyle: Theme.of(context).textTheme.bodySmall
+                ?.copyWith(color: context.talaria.textMuted),
+            onTap: tap,
+            onLongPress: widget.picking
+                ? () => guard(() => preview(r))
+                : () => guard(() => menu(r)),
+            leading: ClipRRect(
+              borderRadius: BorderRadius.circular(10),
+              child: SizedBox.square(dimension: 48, child: cover),
+            ),
+            title: name,
+            subtitle: Text(
+              r.summary,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+            trailing: trailing,
+          ),
         ),
-        title: name,
-        subtitle: Text(r.summary, maxLines: 1, overflow: TextOverflow.ellipsis),
-        trailing: trailing,
       );
     }
     return InkWell(
@@ -391,135 +553,245 @@ class _LibraryState extends ConsumerState<LibraryPage> {
         Navigator.of(context).popUntil((r) => r.isFirst);
       }
     });
+    final p = context.talaria;
+    final text = Theme.of(context).textTheme;
+    final title = widget.trash
+        ? '回收站'
+        : widget.picking
+        ? '选择资源'
+        : '资源库';
+    final filtered = sender != null || range != null;
     return Scaffold(
-      appBar: AppBar(
-        title: Text(
-          widget.trash
-              ? '回收站'
-              : widget.picking
-              ? '选择资源'
-              : '资源库',
-        ),
-        actions: [
-          IconButton(
-            tooltip: grid ? '列表' : '网格',
-            icon: Icon(grid ? Icons.view_list_outlined : Icons.grid_view),
-            onPressed: () => setState(() => grid = !grid),
-          ),
-          if (!widget.trash && !widget.picking)
-            PopupMenuButton<String>(
-              tooltip: "资源库选项",
-              onSelected: (v) => guard(() async {
-                if (v == 'stats') return stats();
-                await Navigator.push<void>(
-                  context,
-                  MaterialPageRoute(
-                    builder: (_) => const LibraryPage(trash: true),
-                  ),
-                );
-                if (mounted) await load();
-              }),
-              itemBuilder: (_) => const [
-                PopupMenuItem(value: 'stats', child: Text('存储空间')),
-                PopupMenuItem(value: 'trash', child: Text('回收站')),
-              ],
-            ),
-        ],
-      ),
+      backgroundColor: p.canvas,
       body: SafeArea(
         child: Column(
           children: [
             Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 10),
+              child: Row(
+                children: [
+                  FloatingCircleButton(
+                    tooltip: '返回',
+                    icon: const Icon(
+                      Icons.arrow_back_ios_new_rounded,
+                      size: 18,
+                    ),
+                    onPressed: () => Navigator.maybePop(context),
+                  ),
+                  Expanded(
+                    child: Text(
+                      title,
+                      textAlign: TextAlign.center,
+                      style: text.titleMedium?.copyWith(
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                  if (widget.trash || widget.picking)
+                    const SizedBox.square(dimension: 48)
+                  else
+                    SizedBox.square(
+                      dimension: 48,
+                      child: PopupMenuButton<String>(
+                        tooltip: '资源库选项',
+                        padding: EdgeInsets.zero,
+                        onSelected: (v) => guard(() async {
+                          if (v == 'stats') return stats();
+                          await Navigator.push<void>(
+                            context,
+                            MaterialPageRoute(
+                              builder: (_) => const LibraryPage(trash: true),
+                            ),
+                          );
+                          if (mounted) await load();
+                        }),
+                        itemBuilder: (_) => const [
+                          PopupMenuItem(
+                            value: 'stats',
+                            child: Row(
+                              children: [
+                                Icon(Icons.storage_rounded, size: 19),
+                                SizedBox(width: 10),
+                                Text('存储空间'),
+                              ],
+                            ),
+                          ),
+                          PopupMenuItem(
+                            value: 'trash',
+                            child: Row(
+                              children: [
+                                Icon(Icons.delete_outline_rounded, size: 19),
+                                SizedBox(width: 10),
+                                Text('回收站'),
+                              ],
+                            ),
+                          ),
+                        ],
+                        child: Center(
+                          child: Container(
+                            width: 42,
+                            height: 42,
+                            decoration: BoxDecoration(
+                              color: p.elevated,
+                              shape: BoxShape.circle,
+                              boxShadow: p.pillShadow,
+                              border:
+                                  Theme.of(context).brightness ==
+                                      Brightness.dark
+                                  ? Border.all(color: p.hairline, width: .75)
+                                  : null,
+                            ),
+                            child: Icon(
+                              Icons.more_horiz_rounded,
+                              color: p.textPrimary,
+                              size: 20,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16),
               child: TextField(
+                controller: search,
+                textInputAction: TextInputAction.search,
+                style: text.bodyMedium,
                 decoration: InputDecoration(
                   hintText: '搜索文件名、描述或聊天内容',
-                  prefixIcon: const Icon(Icons.search),
+                  hintStyle: text.bodyMedium?.copyWith(color: p.textSubtle),
+                  prefixIcon: Icon(
+                    Icons.search_rounded,
+                    color: p.textSubtle,
+                    size: 20,
+                  ),
+                  suffixIcon: query.isEmpty
+                      ? null
+                      : IconButton(
+                          tooltip: '清空搜索',
+                          icon: const Icon(Icons.cancel_rounded, size: 18),
+                          onPressed: () {
+                            debounce?.cancel();
+                            search.clear();
+                            query = '';
+                            load();
+                          },
+                        ),
                   filled: true,
+                  fillColor: p.surfaceSoft,
+                  isDense: true,
+                  contentPadding: const EdgeInsets.symmetric(vertical: 12),
                   border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(20),
+                    borderRadius: BorderRadius.circular(24),
                     borderSide: BorderSide.none,
                   ),
                 ),
                 onChanged: (v) {
-                  query = v.trim();
+                  setState(() => query = v.trim());
                   debounce?.cancel();
                   debounce = Timer(const Duration(milliseconds: 300), load);
                 },
+                onSubmitted: (_) {
+                  debounce?.cancel();
+                  load();
+                },
               ),
             ),
-            SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              padding: const EdgeInsets.symmetric(horizontal: 16),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 8, 8, 6),
               child: Row(
                 children: [
-                  for (final entry in const <String?, String>{
-                    null: '全部',
-                    'image': '图片',
-                    'file': '文件',
-                  }.entries)
-                    Padding(
-                      padding: const EdgeInsets.only(right: 6),
-                      child: ChoiceChip(
-                        showCheckmark: false,
-                        label: Text(entry.value),
-                        selected: kind == entry.key,
-                        onSelected: (_) {
-                          kind = entry.key;
-                          grid = kind == 'image';
-                          load();
-                        },
-                      ),
-                    ),
-                  PopupMenuButton<String>(
-                    onSelected: (v) {
-                      sender = v == 'all' ? null : v;
-                      load();
-                    },
-                    itemBuilder: (_) => const [
-                      PopupMenuItem(value: 'all', child: Text('全部来源')),
-                      PopupMenuItem(value: 'user', child: Text('我')),
-                      PopupMenuItem(value: 'assistant', child: Text('助手')),
-                    ],
-                    child: Padding(
-                      padding: const EdgeInsets.all(10),
-                      child: Text(
-                        sender == null
-                            ? '来源 ▾'
-                            : sender == 'user'
-                            ? '我 ▾'
-                            : '助手 ▾',
+                  Flexible(
+                    child: SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      child: Row(
+                        children: [
+                          for (final e in const <String?, String>{
+                            null: '全部',
+                            'image': '图片',
+                            'file': '文件',
+                          }.entries)
+                            Semantics(
+                              selected: kind == e.key,
+                              button: true,
+                              child: InkWell(
+                                borderRadius: BorderRadius.circular(20),
+                                onTap: () {
+                                  kind = e.key;
+                                  grid = kind == 'image';
+                                  load();
+                                },
+                                child: AnimatedContainer(
+                                  duration: const Duration(milliseconds: 160),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 13,
+                                    vertical: 8,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: kind == e.key
+                                        ? p.accentSoft
+                                        : Colors.transparent,
+                                    borderRadius: BorderRadius.circular(20),
+                                  ),
+                                  child: Text(
+                                    e.value,
+                                    style: text.labelLarge?.copyWith(
+                                      fontWeight: kind == e.key
+                                          ? FontWeight.w700
+                                          : FontWeight.w500,
+                                      color: kind == e.key
+                                          ? p.accent
+                                          : p.textMuted,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                        ],
                       ),
                     ),
                   ),
                   IconButton(
-                    tooltip: range == null ? '按日期筛选' : '清除日期',
+                    tooltip: '筛选',
                     icon: Icon(
-                      range == null ? Icons.date_range : Icons.event_busy,
+                      Icons.tune_rounded,
+                      color: filtered ? p.accent : p.textMuted,
+                      size: 21,
                     ),
-                    onPressed: () async {
-                      if (range != null) {
-                        range = null;
-                        load();
-                        return;
-                      }
-                      final value = await showDateRangePicker(
-                        context: context,
-                        firstDate: DateTime(2000),
-                        lastDate: DateTime.now(),
-                      );
-                      if (mounted && value != null) {
-                        range = value;
-                        load();
-                      }
-                    },
+                    onPressed: filters,
+                  ),
+                  IconButton(
+                    tooltip: grid ? '列表' : '网格',
+                    icon: Icon(
+                      grid ? Icons.view_list_rounded : Icons.grid_view_rounded,
+                      color: p.textMuted,
+                      size: 21,
+                    ),
+                    onPressed: () => setState(() => grid = !grid),
                   ),
                 ],
               ),
             ),
-            if (range != null)
-              Text(
-                '${_stamp(range!.start).substring(0, 10)} — ${_stamp(range!.end).substring(0, 10)}',
+            if (filtered)
+              Align(
+                alignment: Alignment.centerLeft,
+                child: TextButton.icon(
+                  icon: const Icon(Icons.close, size: 15),
+                  onPressed: () {
+                    sender = null;
+                    range = null;
+                    load();
+                  },
+                  label: Text(
+                    [
+                      if (sender != null) sender == 'user' ? '我' : '助手',
+                      if (range != null)
+                        '${_stamp(range!.start).substring(0, 10)} — ${_stamp(range!.end).substring(0, 10)}',
+                    ].join(' · '),
+                  ),
+                ),
               ),
             if (widget.trash) const Text('移入回收站 30 天后自动清理'),
             Expanded(
@@ -556,25 +828,31 @@ class _LibraryState extends ConsumerState<LibraryPage> {
                           itemBuilder: (_, i) => tile(rows[i]),
                         ),
                       SliverToBoxAdapter(
-                        child: Center(
-                          child: Padding(
-                            padding: const EdgeInsets.all(24),
-                            child: loading
-                                ? const CircularProgressIndicator()
-                                : error != null
-                                ? TextButton(
-                                    onPressed: () => load(more: cursor != null),
-                                    child: Text('$error · 重试'),
-                                  )
-                                : rows.isEmpty
-                                ? const Text('暂无匹配的资源')
-                                : cursor != null
-                                ? TextButton(
-                                    onPressed: () => load(more: true),
-                                    child: const Text('加载更多'),
-                                  )
-                                : const SizedBox.shrink(),
+                        child: Padding(
+                          padding: EdgeInsets.only(
+                            top: rows.isEmpty && error == null ? 64 : 8,
+                            bottom: 24,
                           ),
+                          child: loading
+                              ? const Center(
+                                  child: TalariaWingMark(
+                                    size: 36,
+                                    animated: true,
+                                  ),
+                                )
+                              : error != null
+                              ? TalariaFloatingBanner(
+                                  message: error!,
+                                  onRetry: () => load(more: cursor != null),
+                                )
+                              : rows.isEmpty
+                              ? emptyState()
+                              : cursor != null
+                              ? TextButton(
+                                  onPressed: () => load(more: true),
+                                  child: const Text('加载更多'),
+                                )
+                              : const SizedBox.shrink(),
                         ),
                       ),
                     ],

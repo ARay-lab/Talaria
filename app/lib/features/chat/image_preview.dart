@@ -9,6 +9,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../core/error_format.dart';
 import '../../core/models.dart';
 import '../../core/providers.dart';
+import 'attachment_transfer.dart';
 
 final attachmentBytesProvider = FutureProvider.autoDispose.family<Uint8List, String>((ref, id) async {
   final api = ref.watch(apiProvider);
@@ -34,13 +35,14 @@ Future<Uri?> saveAttachmentFile(
 
 class ImagePreviewItem {
   const ImagePreviewItem({
+    this.attachmentId,
     required this.image,
     required this.semanticLabel,
     this.bytes,
     this.filename = '',
     this.mimeType = 'application/octet-stream',
     this.fallbackName = 'image',
-  }) : attachmentId = null;
+  });
 
   const ImagePreviewItem.managed({
     required String attachmentId,
@@ -57,6 +59,7 @@ class ImagePreviewItem {
     required Uint8List bytes,
   }) {
     return ImagePreviewItem(
+      attachmentId: attachment.id,
       image: MemoryImage(bytes),
       semanticLabel: attachment.filename,
       bytes: bytes,
@@ -139,7 +142,11 @@ class _ImagePreviewOverlayState extends ConsumerState<_ImagePreviewOverlay> {
     setState(() => _saving = true);
     final messenger = ScaffoldMessenger.maybeOf(scaffoldContext);
     try {
-      final saved = await _savePreviewItem(item, bytes);
+      final api = ref.read(apiProvider);
+      final saved = item.attachmentId != null && api != null && FilePicker.supportsSaveFileFromStream
+          ? await saveOriginal(scaffoldContext, api, AttachmentInfo(id:item.attachmentId!,
+              filename:item.filename,mimeType:item.mimeType))
+          : await _savePreviewItem(item, bytes);
       if (saved != null && messenger != null && messenger.mounted) {
         messenger.showSnackBar(const SnackBar(content: Text('图片已保存')));
       }
@@ -155,7 +162,7 @@ class _ImagePreviewOverlayState extends ConsumerState<_ImagePreviewOverlay> {
     final safePadding = MediaQuery.viewPaddingOf(context);
     final item = _current;
     final id = item.attachmentId;
-    final source = id == null ? null : ref.watch(attachmentBytesProvider(id));
+    final source = id == null || item.bytes != null ? null : ref.watch(attachmentBytesProvider(id));
     final bytes = item.bytes ?? source?.asData?.value;
     final image = item.image ?? (bytes == null ? null : MemoryImage(bytes));
     return Scaffold(

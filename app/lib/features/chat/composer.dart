@@ -8,6 +8,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/error_format.dart';
+import '../../core/api_client.dart';
 import '../../core/brand.dart';
 import '../../core/config.dart';
 import '../../core/models.dart';
@@ -37,6 +38,7 @@ class _ComposerState extends ConsumerState<Composer> with WidgetsBindingObserver
   final FocusNode _focusNode = FocusNode();
   final List<AttachmentInfo> _attachments = [];
   bool _uploading = false;
+  double? _progress;
   bool _queueExpanded = false;
   bool _expanded = false;
   String? _requestId;
@@ -170,13 +172,18 @@ class _ComposerState extends ConsumerState<Composer> with WidgetsBindingObserver
     FocusManager.instance.primaryFocus?.unfocus();
     try {
       final files = await FilePicker.pickFiles();
-      if (files.isEmpty) return;
-      setState(() => _uploading = true);
+      if (files.isEmpty || !mounted) return;
+      final api = ref.read(apiProvider);
+      if (api == null) return;
+      if (_attachments.length + files.length > 20) throw TalariaApiException('每次最多发送 20 个附件');
+      setState(() { _uploading = true; _progress = null; });
       for (final file in files) {
-        final bytes = await file.readAsBytes();
-        final attachment = await ref
-            .read(chatControllerProvider.notifier)
-            .uploadAttachment(file.name, bytes);
+        final length = await file.length();
+        if (length == null) throw TalariaApiException('无法读取文件大小');
+        if (!mounted || !identical(api, ref.read(apiProvider))) return;
+        final attachment = await api.uploadStream(file.name, length, file.readAsByteStream(),
+          onProgress: (v) { if (mounted) setState(() => _progress = v); });
+        if (!mounted || !identical(api, ref.read(apiProvider))) return;
         if (mounted) {
           setState(() {
             _requestId = null;
@@ -201,8 +208,8 @@ class _ComposerState extends ConsumerState<Composer> with WidgetsBindingObserver
     if (chat.streaming && !chat.supportsTurns) return;
     final text = _controller.text.trim();
     if (text.isEmpty && _attachments.isEmpty) return;
-    if (_attachments.length > 10) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('每次最多发送 10 个附件，请分开发送')));
+    if (_attachments.length > 20) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('每次最多发送 20 个附件，请分开发送')));
       return;
     }
     if (!ref.read(configProvider).isConfigured) {
@@ -367,10 +374,10 @@ class _ComposerState extends ConsumerState<Composer> with WidgetsBindingObserver
           ),
           alignment: Alignment.center,
           child: _uploading
-              ? const SizedBox(
+              ? SizedBox(
                   width: 17,
                   height: 17,
-                  child: CircularProgressIndicator(strokeWidth: 2),
+                  child: CircularProgressIndicator(value: _progress, strokeWidth: 2),
                 )
               : Icon(Icons.add_rounded, color: p.textPrimary, size: 22),
         ),

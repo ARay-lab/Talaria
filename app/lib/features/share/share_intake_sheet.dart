@@ -26,6 +26,7 @@ class _ShareIntakeSheetState extends ConsumerState<ShareIntakeSheet> {
   static int _seq = 0;
   final _note = TextEditingController();
   bool _busy = false;
+  double? _progress;
   late String _requestId = _newRequestId();
   final _uploaded = <String, String>{};
   String? _error;
@@ -48,6 +49,7 @@ class _ShareIntakeSheetState extends ConsumerState<ShareIntakeSheet> {
     }
     setState(() {
       _busy = true;
+      _progress = null;
       _error = null;
     });
     try {
@@ -60,8 +62,8 @@ class _ShareIntakeSheetState extends ConsumerState<ShareIntakeSheet> {
         }
         final file = File(path);
         if (!await file.exists()) continue;
-        final bytes = await file.readAsBytes();
-        final uploaded = await api.uploadAttachment(filename: p.basename(path), bytes: bytes);
+        final uploaded = await api.uploadStream(p.basename(path), await file.length(), file.openRead(),
+          onProgress: (v) { if (mounted) setState(() => _progress = v); });
         _uploaded[path] = uploaded.id;
         attachmentIds.add(uploaded.id);
       }
@@ -220,10 +222,10 @@ class _ShareIntakeSheetState extends ConsumerState<ShareIntakeSheet> {
                 onPressed: _busy || !configured ? null : _send,
                 style: FilledButton.styleFrom(padding: const EdgeInsets.symmetric(vertical: 14)),
                 icon: _busy
-                    ? const SizedBox(
+                    ? SizedBox(
                         width: 16,
                         height: 16,
-                        child: CircularProgressIndicator(strokeWidth: 2),
+                        child: CircularProgressIndicator(value: _progress, strokeWidth: 2),
                       )
                     : const Icon(Icons.send_rounded, size: 17),
                 label: const Text('发给助手'),

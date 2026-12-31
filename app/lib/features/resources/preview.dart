@@ -1,6 +1,5 @@
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:open_filex/open_filex.dart';
@@ -12,29 +11,31 @@ import 'package:share_plus/share_plus.dart';
 import '../../core/api_client.dart';
 import '../../core/models.dart';
 import '../chat/image_preview.dart';
+import '../chat/attachment_transfer.dart';
 import '../chat/markdown_view.dart';
 
-Future<File> _temporary(AttachmentInfo a, Uint8List bytes) async {
+Future<File> _temporary(AttachmentInfo a, File source) async {
   final root = await getTemporaryDirectory();
   final dir = await Directory(path.join(root.path, 'talaria-export'))
       .create(recursive: true);
   final name = a.filename.replaceAll(RegExp(r'[\\/:*?"<>|\x00-\x1f]'), '_');
   final safe = ['', '.', '..'].contains(name) ? 'file' : name;
   final folder = await dir.createTemp();
-  return File(path.join(folder.path, safe)).writeAsBytes(bytes);
+  return source.copy(path.join(folder.path, safe));
 }
 
 Future<void> exportResource(
+  BuildContext context,
   TalariaApi api,
   AttachmentInfo a, {
   required bool share,
 }) async {
-  final bytes = Uint8List.fromList(await api.downloadAttachment(a.id));
   if (!share) {
-    await saveAttachmentFile(a, bytes);
+    await saveOriginal(context, api, a);
     return;
   }
-  final file = await _temporary(a, bytes);
+  final source = await fetchAttachment(context, api, a);
+  final file = await _temporary(a, source);
   await SharePlus.instance.share(
     ShareParams(files: [XFile(file.path, mimeType: a.mimeType)]),
   );
@@ -89,10 +90,10 @@ Future<void> showResource(
         '.sql',
         '.toml',
       }.contains(ext);
-  final bytes = Uint8List.fromList(await api.downloadAttachment(a.id));
+  final source = await fetchAttachment(context, api, a);
   if (!context.mounted) return;
   if (!pdf && !text) {
-    final file = await _temporary(a, bytes);
+    final file = await _temporary(a, source);
     final result = await OpenFilex.open(
       file.path,
       type: a.mimeType.split(';').first,
@@ -100,7 +101,14 @@ Future<void> showResource(
     if (result.type != ResultType.done) throw Exception(result.message);
     return;
   }
-  final content = pdf ? '' : utf8.decode(bytes, allowMalformed: true);
+  const maxText = 512 * 1024;
+  final content = pdf
+      ? ''
+      : await source
+            .openRead(0, a.size > maxText ? maxText : null)
+            .transform(const Utf8Decoder(allowMalformed: true))
+            .join();
+  if (!context.mounted) return;
   await Navigator.push<void>(
     context,
     MaterialPageRoute(
@@ -108,13 +116,15 @@ Future<void> showResource(
         appBar: AppBar(title: Text(a.filename)),
         body: SafeArea(
           child: pdf
-              ? _PdfReader(bytes)
+              ? _PdfReader(source.path)
               : SingleChildScrollView(
                   padding: const EdgeInsets.all(18),
-                  child: md
+                  child: md && a.size <= maxText
                       ? MarkdownView(content, selectable: true)
                       : SelectableText(
-                          content,
+                          a.size > maxText
+                              ? "$content\n\n仅预览前 512 KB，保存后可查看全文"
+                              : content,
                           style: const TextStyle(fontFamily: 'monospace'),
                         ),
                 ),
@@ -125,15 +135,15 @@ Future<void> showResource(
 }
 
 class _PdfReader extends StatefulWidget {
-  const _PdfReader(this.bytes);
-  final Uint8List bytes;
+  const _PdfReader(this.filePath);
+  final String filePath;
   @override
   State<_PdfReader> createState() => _PdfReaderState();
 }
 
 class _PdfReaderState extends State<_PdfReader> {
   late final controller = PdfControllerPinch(
-    document: PdfDocument.openData(widget.bytes),
+    document: PdfDocument.openFile(widget.filePath),
   );
   @override
   void dispose() {

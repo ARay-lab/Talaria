@@ -14,6 +14,7 @@ import '../../core/theme.dart';
 import '../../openui/renderer.dart';
 import '../../openui/splitter.dart';
 import 'image_preview.dart';
+import 'attachment_transfer.dart';
 import 'interaction_receipt.dart';
 import 'markdown_view.dart';
 import 'tool_capsule.dart';
@@ -1280,8 +1281,7 @@ class _FileAttachmentTile extends ConsumerWidget {
               if (api == null) return;
               final messenger = ScaffoldMessenger.maybeOf(context);
               try {
-                final bytes = await api.downloadAttachment(attachment.id);
-                final saved = await saveAttachmentFile(attachment, bytes);
+                final saved = await saveOriginal(context, api, attachment);
                 if (saved != null && messenger != null && messenger.mounted) {
                   messenger.showSnackBar(const SnackBar(content: Text('附件已保存')));
                 }
