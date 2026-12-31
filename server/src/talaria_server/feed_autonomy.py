@@ -95,6 +95,37 @@ def _clean_topic_list(value: Any, *, field: str) -> list[str]:
     return result
 
 
+def _merge_topics(
+    current: dict[str, Any],
+    add_boost: list[str],
+    remove_boost: list[str],
+    add_muted: list[str],
+    remove_muted: list[str],
+) -> tuple[list[str], list[str]]:
+    """Ignore contradictory additions. Existing mutes require explicit removal."""
+    boost = list(current["boost_topics"])
+    muted = list(current["muted_topics"])
+    conflict = set(add_boost) & set(add_muted)
+    if conflict:
+        add_boost = [topic for topic in add_boost if topic not in conflict]
+        add_muted = [topic for topic in add_muted if topic not in conflict]
+    for topic in remove_muted:
+        if topic in muted:
+            muted.remove(topic)
+    for topic in remove_boost:
+        if topic in boost:
+            boost.remove(topic)
+    for topic in add_muted:
+        if topic not in muted:
+            muted.append(topic)
+    for topic in add_boost:
+        if topic in muted:
+            continue
+        if topic not in boost:
+            boost.append(topic)
+    return [topic for topic in boost if topic not in muted], muted
+
+
 def _normalize_preferences(raw: Any) -> dict[str, Any]:
     data = raw if isinstance(raw, dict) else {}
     try:
@@ -375,20 +406,9 @@ class FeedAutonomyService:
                 raise ValueError("style_notes 最多 4000 字符")
         async with self.repo.db.transaction():
             current = await self.get_preferences()
-            boost = list(current["boost_topics"])
-            muted = list(current["muted_topics"])
-            for topic in remove_boost_list:
-                if topic in boost:
-                    boost.remove(topic)
-            for topic in add_boost_list:
-                if topic not in boost:
-                    boost.append(topic)
-            for topic in remove_muted_list:
-                if topic in muted:
-                    muted.remove(topic)
-            for topic in add_muted_list:
-                if topic not in muted:
-                    muted.append(topic)
+            boost, muted = _merge_topics(
+                current, add_boost_list, remove_boost_list, add_muted_list, remove_muted_list
+            )
             updated = {
                 "revision": int(current["revision"]) + 1,
                 "boost_topics": boost,
@@ -434,36 +454,11 @@ class FeedAutonomyService:
         if expected_revision is not None and int(current["revision"]) != expected_revision:
             return {"preferences_update_skipped": "stale_revision"}
 
-        boost = list(current["boost_topics"])
-        muted = list(current["muted_topics"])
-        add_boost = list(update.get("add_boost") or [])
-        remove_boost = list(update.get("remove_boost") or [])
-        add_muted = list(update.get("add_muted") or [])
-        remove_muted = list(update.get("remove_muted") or [])
+        boost, muted = _merge_topics(
+            current, update.get("add_boost") or [], update.get("remove_boost") or [],
+            update.get("add_muted") or [], update.get("remove_muted") or [],
+        )
         style_notes = update.get("style_notes")
-
-        conflict = set(add_boost) & set(add_muted)
-        if conflict:
-            add_boost = [topic for topic in add_boost if topic not in conflict]
-            add_muted = [topic for topic in add_muted if topic not in conflict]
-
-        for topic in remove_muted:
-            if topic in muted:
-                muted.remove(topic)
-        for topic in remove_boost:
-            if topic in boost:
-                boost.remove(topic)
-        for topic in add_muted:
-            if topic not in muted:
-                muted.append(topic)
-            if topic in boost:
-                boost.remove(topic)
-        for topic in add_boost:
-            if topic in muted:
-                continue
-            if topic not in boost:
-                boost.append(topic)
-
         new_style_notes = (
             style_notes.strip()
             if isinstance(style_notes, str) and style_notes.strip()
@@ -1037,10 +1032,20 @@ class FeedAutonomyService:
         origin: str,
         max_items: int,
         local: datetime,
+        *,
+        pending_update: dict[str, Any] | None = None,
+        expected_revision: int | None = None,
     ) -> tuple[dict[int, dict[str, Any]], int, dict[str, int]]:
         existing_items = await self._all_feed_items()
         preferences = await self.get_preferences()
-        muted = set(preferences.get("muted_topics") or [])
+        # Preview the same revision-checked change before doing media IO.
+        muted = set(preferences["muted_topics"])
+        if pending_update and expected_revision in (None, preferences["revision"]):
+            _, preview = _merge_topics(
+                preferences, pending_update.get("add_boost") or [], [],
+                pending_update.get("add_muted") or [], pending_update.get("remove_muted") or [],
+            )
+            muted = set(preview)
         hashes: set[str] = set()
         urls: set[str] = set()
         for item in existing_items:
@@ -1151,8 +1156,10 @@ class FeedAutonomyService:
                 parsed_candidates[index] = candidate
         async with self.services.media_batch():
             selected, _, _ = await self._select_candidates(
-                run_id, len(candidates), parsed_candidates, origin, max_items, local
+                run_id, len(candidates), parsed_candidates, origin, max_items, local,
+                pending_update=preferences_update, expected_revision=base_preferences_revision,
             )
+            prepared_indices = set(selected)
             if selected:
                 # Image localization/discovery performs network IO and must happen
                 # before opening the SQLite write transaction.
@@ -1177,16 +1184,16 @@ class FeedAutonomyService:
                     return run or {"run_id": run_id, "status": "unknown", "outcome": "unknown"}
                 now = self._now()
                 local = await self._local_now(now)
+                pref_detail = await self._apply_preferences_update_in_tx(
+                    preferences_update,
+                    expected_revision=base_preferences_revision,
+                )
                 selected, allowed, filtered = await self._select_candidates(
                     run_id, len(candidates), parsed_candidates, origin, max_items, local
                 )
                 published = 0
                 committed_indices: list[int] = []
                 detail = dict(run.get("details") or {})
-                pref_detail = await self._apply_preferences_update_in_tx(
-                    preferences_update,
-                    expected_revision=base_preferences_revision,
-                )
                 if allowed <= 0:
                     detail.update(
                         {
@@ -1209,6 +1216,10 @@ class FeedAutonomyService:
                     )
                     return updated or run
                 for index, candidate in selected.items():
+                    # A concurrent preference edit may bring an unprepared item
+                    # into the final selection. Never persist its raw media.
+                    if index not in prepared_indices:
+                        candidate["media"] = []
                     fingerprint = content_fingerprint(
                         candidate["title"], candidate["summary"], candidate["content_md"]
                     )

@@ -4,6 +4,7 @@ from conftest import use_fake_acp
 import asyncio
 import json
 from datetime import datetime, timedelta, timezone
+from unittest.mock import AsyncMock
 from zoneinfo import ZoneInfo
 
 import aiosqlite
@@ -924,3 +925,32 @@ async def test_background_run_updates_preferences_and_guards_conflicts_and_stale
         "muted_topics": [],
         "style_notes": "",
     }
+
+
+async def test_chat_preferences_respect_mutes_until_explicitly_removed(app):
+    services = app.state.services
+    await update_feed_preferences_tool(services, add_muted=["ai"], add_boost=["finance"])
+    prefs = await update_feed_preferences_tool(
+        services, add_boost=["人工智能"], add_muted=["finance"]
+    )
+    assert prefs["boost_topics"] == []
+    assert prefs["muted_topics"] == ["ai", "finance"]
+    prefs = await update_feed_preferences_tool(services, remove_muted=["ai"], add_boost=["AI"])
+    assert prefs["boost_topics"] == ["ai"]
+    assert prefs["muted_topics"] == ["finance"]
+
+
+async def test_same_run_mute_blocks_media_and_publication(app, monkeypatch):
+    services = app.state.services
+    now = datetime(2026, 12, 30, 4, 0, tzinfo=timezone.utc)
+    _setup_engine(app, json.dumps({
+        "items": [_item_json("体育新闻", topic="sport", sources=["https://cold.example/1"])],
+        "preferences_update": {"add_muted": ["运动"]},
+    }), now=now)
+    prepare = AsyncMock(return_value=[])
+    monkeypatch.setattr(services, "prepare_feed_media", prepare)
+    run = await services.feed_autonomy.run_auto()
+    assert run["outcome"] == "empty"
+    assert run["details"]["filtered"]["muted"] == 1
+    assert (await services.feed_autonomy.get_preferences())["muted_topics"] == ["sport"]
+    prepare.assert_not_awaited()
