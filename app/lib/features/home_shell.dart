@@ -564,7 +564,13 @@ class _HomeShellState extends ConsumerState<HomeShell> with WidgetsBindingObserv
     final chatTopPadding = statusBarHeight + (hasActiveHint ? 140.0 : 122.0);
     final feedTopPadding = statusBarHeight + 66.0;
     final goalsTopPadding = statusBarHeight + 66.0;
-    final statusBarScrimHeight = (_index == 0 ? chatTopPadding : feedTopPadding) + 12;
+    final statusBarScrimHeight = _index == 0
+        ? statusBarHeight + (hasActiveHint ? 132.0 : 114.0)
+        : statusBarHeight + 70.0;
+    final solidEnd = _index == 0
+        ? ((statusBarHeight + 22.0) / statusBarScrimHeight).clamp(0.28, 0.52)
+        : ((statusBarHeight + 28.0) / statusBarScrimHeight).clamp(0.36, 0.68);
+    double fadeStop(double t) => solidEnd + (1.0 - solidEnd) * t;
     final connectionStatus = ref.watch(serverConnectionStatusProvider);
     final health = ref.watch(serverHealthProvider);
 
@@ -668,7 +674,7 @@ class _HomeShellState extends ConsumerState<HomeShell> with WidgetsBindingObserv
                 ),
               ),
             ),
-            // Lightweight status-bar-only top scrim (status bar + short 14px feather).
+            // Tight solid top band with a multi-stop eased feather below the header.
             Positioned(
               top: 0,
               left: 0,
@@ -681,8 +687,22 @@ class _HomeShellState extends ConsumerState<HomeShell> with WidgetsBindingObserv
                     gradient: LinearGradient(
                       begin: Alignment.topCenter,
                       end: Alignment.bottomCenter,
-                      colors: [p.canvas, p.canvas.withValues(alpha: .97), p.canvas.withValues(alpha: 0)],
-                      stops: [0, 1 - 28 / statusBarScrimHeight, 1],
+                      colors: [
+                        p.canvas,
+                        p.canvas,
+                        p.canvas.withValues(alpha: 0.88),
+                        p.canvas.withValues(alpha: 0.52),
+                        p.canvas.withValues(alpha: 0.18),
+                        p.canvas.withValues(alpha: 0.0),
+                      ],
+                      stops: [
+                        0.0,
+                        solidEnd,
+                        fadeStop(0.30),
+                        fadeStop(0.60),
+                        fadeStop(0.83),
+                        1.0,
+                      ],
                     ),
                   ),
                 ),

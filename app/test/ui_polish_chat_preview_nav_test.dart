@@ -200,10 +200,20 @@ void main() {
     expect(pillDecoration.border, isNull);
     expect(find.text('Aria'), findsOneWidget);
 
-    // The fade covers the avatar and name.
-    final topFadeRect = tester.getRect(find.byKey(const ValueKey('top-status-bar-fade')));
+    // The fade covers the status bar and avatar with a tight, solid-to-eased feather
+    // (no oversized curtain extending below chatTopPadding).
+    final topFadeFinder = find.byKey(const ValueKey('top-status-bar-fade'));
+    final topFadeRect = tester.getRect(topFadeFinder);
     expect(topFadeRect.top, closeTo(0.0, 0.5));
-    expect(topFadeRect.bottom, greaterThanOrEqualTo(44 + 122));
+    expect(topFadeRect.bottom, greaterThan(avatarRect.bottom));
+    expect(topFadeRect.bottom, lessThanOrEqualTo(44 + 122));
+    final topFadeDec =
+        tester.widget<DecoratedBox>(topFadeFinder).decoration as BoxDecoration;
+    final topFadeGrad = topFadeDec.gradient! as LinearGradient;
+    expect(topFadeGrad.colors.length, 6);
+    expect(topFadeGrad.colors[0].a, closeTo(1.0, 0.001));
+    expect(topFadeGrad.colors[1].a, closeTo(1.0, 0.001));
+    expect(topFadeGrad.colors.last.a, closeTo(0.0, 0.001));
 
     // The unconfigured banner reserves its measured height above the list.
     final composerFinder = find.byType(Composer);
