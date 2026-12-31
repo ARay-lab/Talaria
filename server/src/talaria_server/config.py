@@ -22,7 +22,7 @@ def _path_env(name: str, default: Path) -> Path:
 class Settings:
     """Runtime configuration. All values can be overridden via environment variables."""
 
-    talaria_token: str = "talaria-dev-token"
+    talaria_token: str = field(default="talaria-dev-token", repr=False)
     host: str = "0.0.0.0"
     port: int = 8765
     database_path: Path = field(default_factory=lambda: Path("data/talaria.db"))
@@ -46,6 +46,19 @@ class Settings:
     feed_autonomy_timeout_seconds: float = 180.0
     log_level: str = "INFO"
 
+    hermes_transport: str = "http"
+    hermes_acp_command: str | None = field(default=None, repr=False)
+    acp_cwd: Path = field(default_factory=Path.home)
+    mcp_internal_url: str = field(default="", repr=False)
+    mcp_token: str | None = field(default=None, repr=False)
+
+    def __post_init__(self):
+        if self.hermes_transport not in {"http", "acp", "auto"}:
+            raise ValueError("TALARIA_HERMES_TRANSPORT must be http, acp or auto")
+        if not self.mcp_internal_url:
+            self.mcp_internal_url = f"http://127.0.0.1:{self.port}/mcp"
+        self.acp_cwd = self.acp_cwd.expanduser().resolve()
+
     @classmethod
     def from_env(cls) -> "Settings":
         commands_file = os.getenv("TALARIA_COMMANDS_FILE")
@@ -59,6 +72,11 @@ class Settings:
                 media_roots.append(Path(cleaned).expanduser())
         return cls(
             talaria_token=os.getenv("TALARIA_TOKEN", "talaria-dev-token"),
+            hermes_transport=os.getenv("TALARIA_HERMES_TRANSPORT", "http").strip().lower(),
+            hermes_acp_command=os.getenv("HERMES_ACP_COMMAND", "").strip() or None,
+            acp_cwd=_path_env("TALARIA_ACP_CWD", Path.home()),
+            mcp_internal_url=os.getenv("TALARIA_MCP_INTERNAL_URL", "").strip(),
+            mcp_token=os.getenv("TALARIA_MCP_TOKEN", "").strip() or None,
             host=os.getenv("TALARIA_HOST", "0.0.0.0"),
             port=int(os.getenv("TALARIA_PORT", "8765")),
             database_path=_path_env("TALARIA_DB_PATH", Path("data/talaria.db")),

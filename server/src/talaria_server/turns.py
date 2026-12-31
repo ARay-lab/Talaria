@@ -20,6 +20,7 @@ from .db import utc_now
 from .goal_context import parse_iso
 from .channel_skill import chat_instructions
 from .hermes.client import HermesApprovalConflict
+from .runtime.acp import ACPError
 from .hermes.parser import response_text
 from .media_extract import notification_body
 from .openui import extract_inline_openui
@@ -523,10 +524,25 @@ class ChatService:
         return files
 
     async def session_key(self, segment):
-        row = await self.repo.db.fetchone(
-            "SELECT session_key FROM segment_keys WHERE segment_id=?", (segment["id"],)
-        )
-        return row[0] if row else self.services.settings.hermes_session_key
+        binding = await self.repo.segment_binding(segment["id"])
+        if binding["runtime_backend"] != "http":
+            raise Conflict("当前段禁止使用 HTTP 后端")
+        return binding["session_key"] or self.services.settings.hermes_session_key
+
+    async def _check_runtime(self, segment):
+        binding = await self.repo.segment_binding(segment["id"])
+        backend = binding["runtime_backend"]
+        if backend == "http":
+            return
+        if backend != "acp" or self.services.settings.hermes_transport == "http":
+            raise Conflict("当前段绑定的后端不可用，请检查传输配置")
+        try:
+            session = await self.services.acp_runtime.ensure_session(segment["id"])
+        except ACPError as exc:
+            raise Conflict(str(exc)) from None
+        if session.mcp_degraded:
+            raise Conflict("ACP 未发现 Talaria MCP 工具，请检查地址和鉴权后重新绑定")
+        raise Conflict("ACP 会话已连接，当前版本尚未开放 ACP 主对话")
 
     async def status(self, turn_id):
         await self._expire_stale_approvals(int(turn_id))
@@ -591,9 +607,11 @@ class ChatService:
                     status = await self.status(interrupt_turn_id)
                     if pending or status is None or not status.get("result_id"):
                         raise Conflict("尚未确认停止，请稍后再试")
+            segment = await self.repo.get_or_create_active_segment()
+            # Discovery calls back into our MCP app. Never hold SQLite across it.
+            await self._check_runtime(segment)
             events = []
             async with self.repo.db.transaction() as conn:
-                segment = await self.repo.get_or_create_active_segment()
                 action = None
                 msg_interaction = dict(interaction_meta) if isinstance(interaction_meta, dict) else None
                 if interaction:
@@ -851,6 +869,10 @@ class ChatService:
             "SELECT t.*,m.segment_id FROM turns t JOIN messages m ON m.id=t.turn_id WHERE result_id IS NULL"
         )
         for row in rows:
+            binding = await self.repo.segment_binding(row["segment_id"])
+            if binding["runtime_backend"] != "http":
+                logger.warning("turn=%s recovery unavailable for pinned backend", row["turn_id"])
+                continue
             turn = Turn(row["turn_id"], response_id=row["response_id"])
             # Only commit consumption markers if the run really completed.
             with suppress(ValueError, TypeError, AttributeError):

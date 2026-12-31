@@ -60,3 +60,9 @@ async def upload_profile_avatar(request: Request, file: UploadFile = File(...)):
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.post("/api/v1/acp/probe", dependencies=[Depends(require_auth)])
+async def probe_acp(request: Request, rebind: bool = False):
+    """Attach to the active ACP segment without submitting a prompt."""
+    return await request.app.state.services.probe_acp(rebind=rebind)

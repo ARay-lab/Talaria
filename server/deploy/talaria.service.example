@@ -1,0 +1,23 @@
+[Unit]
+Description=Talaria companion server
+After=network.target
+
+[Service]
+Type=simple
+# Match the Hermes Gateway account, HOME, profile and runtime socket directory.
+User=hermes
+Group=hermes
+Environment=HOME=/home/hermes
+Environment=PATH=/opt/talaria/.venv/bin:/home/hermes/.local/bin:/usr/local/bin:/usr/bin:/bin
+# Set XDG_RUNTIME_DIR in the environment file if required by the Gateway.
+EnvironmentFile=/etc/talaria/server.env
+WorkingDirectory=/opt/talaria
+UMask=0077
+# Stop Docker and all other schedulers first. One worker per database, no reload.
+ExecStart=/opt/talaria/.venv/bin/python -m uvicorn talaria_server.main:app --host ${TALARIA_HOST} --port ${TALARIA_PORT} --workers 1 --no-access-log --log-level warning
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=60
+
+[Install]
+WantedBy=multi-user.target
