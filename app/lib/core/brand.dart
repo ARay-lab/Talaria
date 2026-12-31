@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'media_cache.dart';
 import 'config.dart';
 
 /// Official Talaria brand palette (Nebula Violet-Cyan).
@@ -343,10 +344,9 @@ class AssistantAvatar extends ConsumerWidget {
         );
     if (!isLocal && !isNetworkSource) return fallback();
     final Widget imageWidget = isNetworkSource
-        ? Image.network(
-            resolvedSource,
+        ? Image(
+            image: DiskNetworkImage(resolvedSource, headers: headers),
             key: ValueKey(resolvedSource),
-            headers: headers,
             width: size,
             height: size,
             fit: BoxFit.cover,

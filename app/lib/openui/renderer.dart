@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 
+import '../core/media_cache.dart';
 import '../core/links.dart';
 import '../core/theme.dart';
 import '../core/ui_primitives.dart';
@@ -1073,8 +1074,8 @@ class _OpenUIRendererState extends State<OpenUIRenderer> {
           children: [
             ClipRRect(
               borderRadius: BorderRadius.circular(16),
-              child: Image.network(
-                url,
+              child: Image(
+                image: DiskNetworkImage(url),
                 height: height,
                 width: double.infinity,
                 fit: BoxFit.cover,

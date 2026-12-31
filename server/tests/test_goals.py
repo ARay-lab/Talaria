@@ -1,7 +1,8 @@
 from __future__ import annotations
 
+from conftest import use_fake_acp
 import asyncio
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
 import aiosqlite
@@ -9,7 +10,8 @@ import pytest
 
 from talaria_server.db import Database, Repository
 from talaria_server.goal_context import format_goal_index
-from talaria_server.hermes.client import HermesClient, HermesEvent
+from talaria_server.hermes import HermesEvent
+from talaria_server.runtime.context import context_text
 from talaria_server.mcp.tools import (
     append_goal_log_tool,
     get_goal_tool,
@@ -433,7 +435,7 @@ async def test_chat_goal_index_injected_incrementally_and_bounded(app, client, a
             pass
 
     fake = RecordingHermes()
-    services.hermes = fake
+    use_fake_acp(services, fake)
 
     goal = await services.create_goal(title="保持阅读", description="每天读一点")
     await services.create_goal(title="睡前读 10 页", parent_id=goal["id"])
@@ -490,22 +492,18 @@ async def test_chat_goal_index_injected_incrementally_and_bounded(app, client, a
 
 
 @pytest.mark.asyncio
-async def test_hermes_client_formats_goal_quote_and_goal_index(settings):
-    client = HermesClient(settings)
-    try:
-        rendered = client._build_input(
-            "我该继续吗",
-            {"goal_id": 12, "title": "长期健康", "content_md": "当前路径：早睡"},
-            None,
-            goal_index="[活跃目标索引]\n#12 长期健康｜暂无小步子｜更新: 2026-12-30",
-        )
-        assert isinstance(rendered, str)
-        assert "[引用目标上下文: #12 长期健康]" in rendered
-        assert "当前路径：早睡" in rendered
-        assert "[活跃目标索引]" in rendered
-        assert "我该继续吗" in rendered
-    finally:
-        await client.close()
+async def test_context_formats_goal_quote_and_goal_index(settings):
+    rendered = context_text(
+        "我该继续吗",
+        {"goal_id": 12, "title": "长期健康", "content_md": "当前路径：早睡"},
+        None,
+        goal_index="[活跃目标索引]\n#12 长期健康｜暂无小步子｜更新: 2026-12-30",
+    )
+    assert isinstance(rendered, str)
+    assert "[引用目标上下文: #12 长期健康]" in rendered
+    assert "当前路径：早睡" in rendered
+    assert "[活跃目标索引]" in rendered
+    assert "我该继续吗" in rendered
 
 
 async def _configure_wakeup(services, **overrides):
@@ -532,7 +530,7 @@ async def test_wakeup_goal_context_filters_allow_proactive_and_is_gentle(app):
     calls: list[str] = []
 
     class FakeHermes:
-        async def wakeup_turn(self, prompt: str, *, conversation: str, session_key: str, instructions=None):
+        async def wakeup_turn(self, prompt: str, *, conversation: str, instructions=None):
             calls.append(prompt)
             return '{"action":"silent"}'
 
@@ -612,7 +610,7 @@ async def test_failed_turn_retries_goal_index_until_success(app, client, auth_he
         async def close(self):
             pass
 
-    services.hermes = FlakyHermes()
+    use_fake_acp(services, FlakyHermes())
     for text in ("第一次", "重试", "继续"):
         response = await client.post("/api/v1/turns", headers=auth_headers, json={"text": text})
         assert response.status_code == 202

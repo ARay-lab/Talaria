@@ -52,14 +52,14 @@ flowchart TB
         MCP["Talaria MCP Server\n(Streamable HTTP / SSE)"]
 
         subgraph Hermes["Hermes Agent (宿主机直装)"]
-            API["Hermes api_server\n(会话 / SSE / Tool Progress / Commands)"]
+            API["Hermes ACP\n(会话 / 工具进度 / 指令)"]
             Core["Agent Core + Gateway + Cron + Skills"]
             Memory["Hindsight 长期记忆"]
         end
 
         Server <--> DB
         Server <--> MCP
-        Server -- "HTTP / SSE (对话 & 全量指令)" --> API
+        Server -- "ACP (对话、指令、唤醒、动态生成)" --> API
         Core -- "MCP Tool Calls (主动发消息 / 写动态 / 管目标点子空间)" --> MCP
         API <--> Core
         Core <--> Memory
@@ -79,22 +79,16 @@ flowchart TB
 ## 3. 与 Hermes Agent 的深度集成设计
 
 ### 3.1 对话与流式执行状态（人 → Hermes）
-- 通过宿主机本地开启的 Hermes `api_server`（默认 `127.0.0.1:8642`）对接；自动探测 `GET /v1/capabilities`，支持交互式 runs 时优先走 `POST /v1/runs` + `GET /v1/runs/{id}/events` + `POST /v1/runs/{id}/approval` 承接高危工具实时审批，否则平滑降级至 `POST /v1/responses` SSE。
-- 完整解析并转发 Hermes 的工具执行进度事件（`response.output_item.added/done`、`hermes.tool.progress`）与高危审批事件（`approval.request` / `approval.resolved`），在客户端渲染为可折叠的执行状态胶囊与输入框上方的实时审批 Dock。
-- 常规对话中支持直接输出内联 ```` ```openui ```` 卡片以及 `MEDIA:` 附件标记，由 `Talaria Server` 自动解析、提取与托管。
+- Talaria 通过 ACP stdio 连接 Hermes，按对话段保存会话 ID。主回合没有空闲和总时长上限。移动端断开观察后可重新订阅，服务端丢失上游结果时标记为未确认，不自动重发。
+- 会话创建和恢复时自动挂载 MCP，渠道和 OpenUI 规则随工具描述传入。审批通过 `session/request_permission` 进入客户端审批区。唤醒和动态生成使用独立 ACP 进程和会话，默认各有一小时保护时限。
+- 聊天历史按消息 ID 取页，再按回合展示。客户端先读本地最近 40 条，上翻按需加载，回前台从已同步游标拉取增量。弱网保留可用消息，恢复后清除同步错误。图片、附件和头像复用磁盘缓存。
 
-### 3.2 全量 Hermes Slash 指令支持（`/new`、`/compact`、`/model`、`/status` 等）
-Talaria **不硬编码阉割指令集**，而是采用 **“动态指令发现 + 全量透传执行”** 机制：
-1. **动态拉取指令清单**：`Talaria Server` 从 Hermes 动态获取完整 `COMMAND_REGISTRY`（优先通过 `api_server` 的指令端点如 `GET /api/commands`；若特定版本未暴露全量命令，则通过可选的轻量 Hermes Gateway 插件桥接补齐）。
-2. **输入即提示**：用户在 Chat 输入框键入 `/` 时，自动弹出指令补全浮层（展示所有原生与插件注册的 Hermes 指令、参数格式和简述）。
-3. **透传执行与 UI 映射**：
-   - 所有 `/xxx` 指令均原样透传给 Hermes 执行（`POST /api/commands/exec` 或会话指令路由），返回结果以系统反馈卡片呈现。
-   - 对具有上下文边界语义的指令做优雅的时间线适配：
-     - `/compact`（或 `/compress`）：触发 Hermes 压缩上下文，同时在主对话流中插入一条轻量分割线 `── 上下文已压缩 ──`。
-     - `/new`：在 Hermes 侧开启新 session（Hindsight 长期记忆保持连通），主对话流**不跳转、不清空历史**，仅插入分割线 `── 新对话段落 ──`，维持“单一主窗口”的沉浸体验。
+### 3.2 指令
+
+本地处理 `/new`、`/status`、`/help` 和 `/answer`，按 ACP 会话公布的能力转发允许的原生指令。`/new` 保留历史并插入分割线。未知指令与 `/retry` 不会触发模型执行。
 
 ### 3.3 Agent 主动能力与业务写入（Hermes → Talaria）
-`Talaria Server` 内置一个 **Talaria MCP Server**（同时配套一份轻量 `talaria` Skill 提示词，教 Hermes 何时该用哪个工具），注册进 `~/.hermes/config.yaml` 后，Hermes 在日常聊天、后台任务或 `cron` 定时任务中均可直接调用：
+Talaria 自动挂载内置 MCP 服务，供助手按需调用。
 
 | MCP 工具名 | 作用 | 触发效果 |
 | :--- | :--- | :--- |
@@ -272,15 +266,15 @@ Talaria/
 │   ├── src/talaria_server/
 │   │   ├── api/                # REST & SSE & WebSocket 路由（含 /api/v1/acp/probe）
 │   │   ├── runtime/            # 运行时抽象与 Hermes ACP 客户端（动态 MCP、权限审批、原生指令）
-│   │   ├── hermes/             # Hermes api_server HTTP 客户端与可选指令桥
+│   │   ├── hermes/             # Hermes 事件与错误类型
 │   │   ├── mcp/                # Talaria MCP Server 工具实现（11 工具）
 │   │   ├── db/                 # SQLite Schema、迁移与仓储层
-│   │   ├── channel_skill.py    # 服务端统一注入的版本化 Channel Skill
+│   │   ├── channel_skill.py    # MCP 工具描述与后台任务规则
 │   │   └── spaces/             # Spaces 静态包托管与安全 Action 执行器
 │   ├── deploy/                 # 宿主机 systemd unit 示例
 │   ├── pyproject.toml
 │   └── Dockerfile
-├── hermes-skill/               # 无痛接入说明与可选静态 MCP 配置模板（HTTP / 独立 Cron 用）
+├── hermes-skill/               # 无痛接入说明与可选静态 MCP 配置模板（独立 Cron 用）
 └── app/                        # Flutter 跨端客户端
     ├── lib/
     │   ├── core/               # 网络、主题、本地库、同步引擎
@@ -294,7 +288,7 @@ Talaria/
 ## 8. 分阶段实施路线图与当前进展
 
 ### Phase 1（已完成）：核心闭环
-- 服务端 FastAPI + SQLite WAL + WSS 事件流、Hermes `api_server` 对接、MCP Server、基础 Slash 指令与可选指令桥；
+- 服务端 FastAPI + SQLite WAL + WSS 事件流、Hermes ACP 对接、MCP Server、本地及原生指令；
 - Android Flutter 客户端（单时间线主对话、富文本/横滑表格/代码块/附件、工具状态胶囊、OpenUI v1 原生卡片、Kotlin 前台 WSS 保活与原生通知、Android 系统分享、Feed v1）。
 
 ### Phase 2（核心功能已上线，部分体验持续演进）
@@ -303,7 +297,7 @@ Talaria/
   - **长期目标库（Goals）**：`active` / `archived` 双状态、两层子目标、时间线进展日志与对话/动态/唤醒联动上下文；
   - **随机唤醒（自主查看窗口）**：服务端定时预检、静默时段/冷却/配额/活跃聊天保护；
   - **常规对话内联 OpenUI + Composer Action Dock + Hermes 高危工具审批**：普通回复内联卡片、输入框上方统一交互与审批面板、消息队列排序与立即插队发送、`MEDIA:` 内联媒体提取；
-  - **无痛零配置 Hermes 集成与宿主机 `systemd` 部署**：服务端统一注入版本化 Channel Skill（`channel_skill.py`）、原生 Hermes ACP 通道与动态 MCP 探活校验（无需编辑 `~/.hermes/config.yaml` 与 `~/.hermes/skills/`）、原生斜杠指令直通、权限与澄清卡交互、`outcome_unknown` 保守故障恢复及独立 `TALARIA_MCP_TOKEN` 隔离（已于宿主机实机验证通过）。
+  - **无痛零配置 Hermes 集成与宿主机 `systemd` 部署**：通过 MCP 工具描述提供版本化渠道规则（`channel_skill.py`）、原生 Hermes ACP 通道与动态 MCP 探活校验（无需编辑 `~/.hermes/config.yaml` 与 `~/.hermes/skills/`）、原生斜杠指令直通、权限与澄清卡交互、`outcome_unknown` 保守故障恢复及独立 `TALARIA_MCP_TOKEN` 隔离（已于宿主机实机验证通过）。
 - **进行中 / 待完成**：
   - **Ideas 可执行提案池**、**Android 桌面小部件（Jetpack Glance）**、**统一资源库（#19）**、**Hermes 常用配置可视化（#85）**。
 

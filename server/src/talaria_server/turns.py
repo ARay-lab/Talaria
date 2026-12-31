@@ -14,14 +14,12 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-import httpx
 
 from .db import utc_now
 from .goal_context import parse_iso
-from .channel_skill import chat_instructions
-from .hermes.client import HermesApprovalConflict
+from .runtime.context import select_proactive_context
+from .hermes import HermesApprovalConflict
 from .runtime.acp import ACPError, ACPUnconfirmed
-from .hermes.parser import response_text
 from .media_extract import notification_body
 from .openui import extract_inline_openui
 
@@ -110,8 +108,6 @@ class Turn:
     commentary: str = ""
     tools: list = field(default_factory=list)
     goal_index_signature: str | None = None
-    channel_hint_signature: str | None = None
-    feed_request_key: str | None = None
     proactive_ids: list[int] = field(default_factory=list)
     terminal: dict | None = None
     committing: bool = False
@@ -175,7 +171,7 @@ class ChatService:
         self.admission_count = 0
 
     def _approval_lock(self, turn_id: int, request_id: str) -> asyncio.Lock:
-        # Only the matching SSE receipt must wait for the HTTP decision.
+        # Serialize ACP closure, expiry and client decisions per card.
         key = (turn_id, request_id)
         lock = self._approval_locks.get(key)
         if lock is None:
@@ -229,8 +225,6 @@ class ChatService:
         request_id = str(raw.get("request_id") or "").strip()
         run_id = str(raw.get("run_id") or turn.response_id or "").strip()
         if not request_id or not run_id or (turn.response_id and run_id != turn.response_id):
-            if not turn.acp_session and turn.response_id and hasattr(self.services.hermes, "stop_run"):
-                await self.services.hermes.stop_run(turn.response_id)
             raise ValueError("Hermes 审批请求或运行编号无效")
         if run_id and not turn.response_id:
             turn.response_id = run_id
@@ -264,23 +258,16 @@ class ChatService:
                     return None
                 return _public_approval(existing)
 
-            raw_gen = raw.get("execution_generation")
-            exec_gen = (
-                int(raw_gen)
-                if isinstance(raw_gen, int) and not isinstance(raw_gen, bool)
-                else None
-            )
             async with self.repo.db.transaction() as conn:
                 await conn.execute(
                     "INSERT INTO turn_approvals("
-                    "turn_id, run_id, request_id, execution_generation, tool_name, command, "
+                    "turn_id, run_id, request_id, tool_name, command, "
                     "description, why, pattern_key, allow_session, status, timeout_seconds, "
-                    "expires_at, created_at, acp_options_json) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    "expires_at, created_at, acp_options_json) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (
                         turn.id,
                         run_id,
                         request_id,
-                        exec_gen,
                         str(raw.get("tool_name") or "dangerous_tool"),
                         str(raw.get("command") or ""),
                         str(raw.get("description") or ""),
@@ -291,8 +278,7 @@ class ChatService:
                         timeout_seconds,
                         expires_at,
                         now_iso,
-                        json.dumps({k: raw[k] for k in ("allowed_decisions", "approval_kind")})
-                        if turn.acp_session else None,
+                        json.dumps({k: raw[k] for k in ("allowed_decisions", "approval_kind") if k in raw}),
                     ),
                 )
                 row = await (
@@ -348,14 +334,6 @@ class ChatService:
         reason: str | None = None,
     ) -> dict[str, Any] | None:
         async with self._approval_lock(turn_id, request_id):
-            if status == "resolved" and decision is None:
-                # Authority approval.settled also fires on timeout, with no choice.
-                row = await self.repo.db.fetchone(
-                    "SELECT expires_at FROM turn_approvals WHERE turn_id=? AND request_id=?",
-                    (turn_id, request_id),
-                )
-                if row is not None and _approval_expired(row["expires_at"]):
-                    status, reason = "expired", "timeout"
             return await self._settle_locked(
                 turn_id, request_id, status=status, decision=decision, reason=reason
             )
@@ -364,7 +342,7 @@ class ChatService:
         self, turn_id: int, request_id: str, *, status: str,
         decision: str | None = None, reason: str | None = None,
     ) -> dict[str, Any] | None:
-        """Called under the turn's approval lock for HTTP, SSE and timeout races."""
+        """Called under the turn's approval lock for client, ACP and timeout races."""
         async with self.repo.db.transaction() as conn:
             cur = await conn.execute(
                 "UPDATE turn_approvals SET status=?, decision=?, reason=?, resolved_at=? "
@@ -439,10 +417,9 @@ class ChatService:
                 raise Conflict("回合已结束，无法审批")
             if decision not in _public_approval(row)["allowed_decisions"]:
                 raise ValueError("当前请求不支持该选项")
-            runtime = self.services.acp_runtime if turn.acp_session else self.services.hermes
+            runtime = self.services.acp_runtime
             post = asyncio.create_task(runtime.submit_approval(
                 str(row["run_id"]), decision=decision, request_id=request_id,
-                execution_generation=row["execution_generation"],
             ))
             turn.approval_posts[request_id] = post
             try:
@@ -534,19 +511,7 @@ class ChatService:
             files.append(item)
         return files
 
-    async def session_key(self, segment):
-        binding = await self.repo.segment_binding(segment["id"])
-        if binding["runtime_backend"] != "http":
-            raise Conflict("当前段禁止使用 HTTP 后端")
-        return binding["session_key"] or self.services.settings.hermes_session_key
-
     async def _check_runtime(self, segment):
-        binding = await self.repo.segment_binding(segment["id"])
-        backend = binding["runtime_backend"]
-        if backend == "http":
-            return
-        if backend != "acp" or self.services.settings.hermes_transport == "http":
-            raise Conflict("当前段绑定的后端不可用，请检查传输配置")
         try:
             session = await self.services.acp_runtime.ensure_session(segment["id"])
         except ACPError as exc:
@@ -605,8 +570,7 @@ class ChatService:
                     raise Conflict("请求编号已被使用")
                 return await self.status(prior["turn_id"])
 
-            if (text.lstrip().startswith("/") and "/" not in text.split()[0][1:]
-                    and await self.repo.active_backend() == "acp"):
+            if text.lstrip().startswith("/") and "/" not in text.split()[0][1:]:
                 raise Conflict("请使用指令入口，输入 /help 查看可用指令")
 
             # A retry can arrive after its own WS echo. Check identity before
@@ -727,43 +691,19 @@ class ChatService:
             before_message_id=msg["id"],
             limit=5,
         )
-        if hasattr(self.services.hermes, "select_proactive_context"):
-            _, included_proactive_ids = self.services.hermes.select_proactive_context(
-                proactive_messages
-            )
-            included_set = set(included_proactive_ids)
-            sent_proactive = [m for m in proactive_messages if int(m["id"]) in included_set]
-        else:
-            sent_proactive = proactive_messages
-            included_proactive_ids = [int(m["id"]) for m in sent_proactive]
-        turn.proactive_ids = included_proactive_ids
+        _, turn.proactive_ids = select_proactive_context(proactive_messages)
         input_text = hermes_text if hermes_text is not None else msg["content_md"]
         goal_index = None
         if hasattr(self.services, "goal_index_for_segment"):
             pending = await self.services.goal_index_for_segment(segment["id"])
             if pending is not None:
                 goal_index, turn.goal_index_signature = pending
-        if self.services.feed_autonomy.generating:
-            turn.feed_request_key = f"chat-feed-{uuid.uuid4().hex}"
-            input_text += (
-                "\n\n[系统提示：仅当用户明确要求生成动态时，调用 talaria_trigger_feed_refresh "
-                f"必须传入 request_key={turn.feed_request_key}，不要向用户展示此参数。]"
-            )
         turn.acp_session = await self._check_runtime(segment)
         context = dict(quote=msg["quote_ref"], attachments=attachments,
-                       proactive_context=sent_proactive, goal_index=goal_index)
-        if turn.acp_session:
-            stream = self.services.acp_runtime.stream_turn(turn.acp_session, input_text, **context)
-        else:
-            stream = self.services.hermes.stream_turn(
-                input_text, segment_external_id=segment["external_id"],
-                session_key=await self.session_key(segment), message_id=str(turn.id),
-                instructions=chat_instructions(), interactive_approvals=True, **context,
-            )
-        if turn.acp_session:
-            async with aclosing(stream):
-                return await self._consume_events(turn, stream)
-        return await self._consume_events(turn, stream)
+                       proactive_context=proactive_messages, goal_index=goal_index)
+        stream = self.services.acp_runtime.stream_turn(turn.acp_session, input_text, **context)
+        async with aclosing(stream):
+            return await self._consume_events(turn, stream)
 
     async def _consume_events(self, turn, stream):
         running_by_call = {}
@@ -782,7 +722,7 @@ class ChatService:
             if event.kind == "outcome_unknown":
                 turn.outcome = "outcome_unknown"
                 return "failed", UNKNOWN
-            if event.kind == "reasoning" and turn.acp_session:
+            if event.kind == "reasoning":
                 turn.push("message.reasoning", delta=event.text)
             elif event.kind == "delta":
                 turn.text += event.text
@@ -794,25 +734,9 @@ class ChatService:
                 await self._record_approval_required(turn, event.approval or {})
             elif event.kind == "approval_resolved":
                 info = event.approval or {}
-                settled_status = (
-                    "expired"
-                    if info.get("expired")
-                    else ("cancelled" if info.get("cancelled") else "resolved")
-                )
                 if info.get("request_id"):
-                    ids = [info["request_id"]]
-                else:
-                    # Snapshot FIFO membership before waiting for any competing
-                    # POST. A batch response must not consume later prompts.
-                    pending = await self.repo.db.fetchall(
-                        "SELECT request_id FROM turn_approvals WHERE turn_id=? "
-                        "AND status='pending' ORDER BY id", (turn.id,),
-                    )
-                    ids = [row["request_id"] for row in pending[:info.get("resolved_count", 1)]]
-                for request_id in ids:
                     await self._settle_approval(
-                        turn.id, request_id, status=settled_status,
-                        decision=info.get("decision"), reason=info.get("reason"),
+                        turn.id, info["request_id"], status="expired", reason=info.get("reason")
                     )
             elif event.kind == "tool_started":
                 call_id = event.tool_call_id or f"tool-{len(tool_trace) + 1}"
@@ -869,28 +793,8 @@ class ChatService:
             elif event.kind == "failed":
                 turn.text = event.text or turn.text
                 return "failed", event.error or "Hermes 未完成回复"
-        return await self._recover(turn, "上游连接结束，未收到完成事件")
-
-    async def _recover(self, turn, reason):
-        if turn.acp_session:
-            turn.outcome = "outcome_unknown"
-            return "failed", UNKNOWN
-        if turn.response_id:
-            try:
-                data = await self.services.hermes.get_response(turn.response_id)
-                if data.get("status") == "completed":
-                    return "completed", response_text(data) or turn.text
-                if data.get("status") == "failed":
-                    return "failed", data.get("error") if isinstance(data.get("error"), str) else reason
-                if data.get("status") in {"cancelled", "interrupted"}:
-                    return "cancelled", ""
-                turn.text = response_text(data) or turn.text
-            except (httpx.HTTPError, ValueError, TypeError, AttributeError):
-                logger.warning("turn=%s response lookup failed", turn.id)
-            if turn.response_id.startswith("run_") and hasattr(self.services.hermes, "stop_run"):
-                # Never abandon an interactive run after losing its only observer.
-                await self.services.hermes.stop_run(turn.response_id)
-        return "failed", reason
+        turn.outcome = "outcome_unknown"
+        return "failed", UNKNOWN
 
     async def recover_pending(self):
         stale = await self.repo.db.fetchall(
@@ -905,30 +809,8 @@ class ChatService:
             "SELECT t.*,m.segment_id FROM turns t JOIN messages m ON m.id=t.turn_id WHERE result_id IS NULL"
         )
         for row in rows:
-            binding = await self.repo.segment_binding(row["segment_id"])
-            if binding["runtime_backend"] != "http":
-                turn = Turn(row["turn_id"], response_id=row["response_id"], outcome="outcome_unknown")
-                await self._finish(turn, row["segment_id"], "failed", UNKNOWN)
-                continue
-            turn = Turn(row["turn_id"], response_id=row["response_id"])
-            # Only commit consumption markers if the run really completed.
-            with suppress(ValueError, TypeError, AttributeError):
-                context = json.loads(row["injected_context_json"] or "{}")
-                turn.goal_index_signature = context.get("goal_index")
-                turn.channel_hint_signature = context.get("channel_hint")
-                turn.proactive_ids = context.get("proactive_ids") or []
-            result = await self._recover(turn, "服务重启，未确认完成。请核对后重试")
-            await self._finish(turn, row["segment_id"], *result)
-
-    async def _consume_or_recover(self, turn, msg, segment, attachments, *, hermes_text=None):
-        # Keep the status lookup inside the same cancellable upstream task.
-        try:
-            return await self._consume(
-                turn, msg, segment, attachments, hermes_text=hermes_text
-            )
-        except httpx.HTTPError as exc:
-            reason = "上游读取超时" if isinstance(exc, httpx.ReadTimeout) else "Hermes 连接异常"
-            return await self._recover(turn, reason)
+            turn = Turn(row["turn_id"], response_id=row["response_id"], outcome="outcome_unknown")
+            await self._finish(turn, row["segment_id"], "failed", UNKNOWN)
 
     async def _next_queued_turn(self) -> Turn | None:
         async with self._queue_lock:
@@ -969,7 +851,7 @@ class ChatService:
                 if not turn.stop.is_set():
                     assert turn.msg is not None and turn.segment is not None
                     turn.upstream = asyncio.create_task(
-                        self._consume_or_recover(
+                        self._consume(
                             turn,
                             turn.msg,
                             turn.segment,
@@ -1103,12 +985,6 @@ class ChatService:
                     or not self._request_stop(active)
                 ):
                     active_id = None
-                elif (
-                    active.response_id
-                    and active.response_id.startswith("run_")
-                    and hasattr(self.services.hermes, "stop_run")
-                ):
-                    self._spawn_bg(self.services.hermes.stop_run(active.response_id))
             return {
                 "turn_id": tid,
                 "interrupted_turn_id": active_id,
@@ -1203,8 +1079,6 @@ class ChatService:
             )
             if state == "completed" and turn.goal_index_signature:
                 await self.services.mark_goal_index_injected(segment_id, turn.goal_index_signature)
-            if state == "completed" and turn.channel_hint_signature:
-                await self.services.mark_channel_hint_injected(segment_id, turn.channel_hint_signature)
             if state == "completed" and turn.proactive_ids:
                 await self.repo.mark_messages_context_consumed(turn.proactive_ids)
             message["reply_to_turn_id"] = turn.id
@@ -1234,17 +1108,10 @@ class ChatService:
         turn = self._active.get(turn_id)
         if not isinstance(turn, Turn) or not self._request_stop(turn):
             return False
-        if (
-            turn.response_id
-            and turn.response_id.startswith("run_")
-            and hasattr(self.services.hermes, "stop_run")
-        ):
-            stopping = self._spawn_bg(self.services.hermes.stop_run(turn.response_id))
-            if turn.pending_approval is not None:
-                await self._settle_all_pending_approvals(
-                    turn.id, status="cancelled", reason="turn_cancelled"
-                )
-                await asyncio.shield(stopping)
+        if turn.pending_approval is not None:
+            await self._settle_all_pending_approvals(
+                turn.id, status="cancelled", reason="turn_cancelled"
+            )
         if turn.state == "queued":
             async with self._queue_lock:
                 self._queue = [item for item in self._queue if item is not turn]
@@ -1280,7 +1147,6 @@ class ChatService:
         cancel_tasks = list(self._cancel_tasks)
         for task in cancel_tasks:
             task.cancel()
-        # Let already-issued /stop requests finish before closing Hermes.
         bg_tasks = list(self._bg_tasks)
         closing = []
         upstreams: list[asyncio.Task] = []
@@ -1288,7 +1154,7 @@ class ChatService:
             if not isinstance(turn, Turn):
                 continue
             if turn.state == "running":
-                closing.append((turn, turn.stop.is_set()))
+                closing.append(turn)
                 turn.stop.set()
                 for post in turn.approval_posts.values():
                     post.cancel()
@@ -1311,7 +1177,7 @@ class ChatService:
             await asyncio.gather(*bg_tasks, return_exceptions=True)
         if upstreams:
             await asyncio.gather(*upstreams, return_exceptions=True)
-        for turn, already_stopping in closing:
+        for turn in closing:
             # Read committed state too, in case the dispatcher was interrupted
             # between committing approval_required and updating the Turn.
             if not await self._latest_pending_approval(turn.id):
@@ -1320,5 +1186,3 @@ class ChatService:
                 turn.id, status="cancelled", reason="server_shutdown"
             )
             turn.pending_approval = None
-            if not already_stopping and not turn.acp_session and turn.response_id and hasattr(self.services.hermes, "stop_run"):
-                await self.services.hermes.stop_run(turn.response_id)

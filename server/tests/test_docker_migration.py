@@ -3,7 +3,6 @@ from __future__ import annotations
 import http.server
 import json
 import os
-import re
 import sqlite3
 import stat
 import subprocess
@@ -293,7 +292,7 @@ def main():
                     "from talaria_server.config import Settings\\n"
                     "from talaria_server.main import create_app\\n"
                     "async def do_upload():\\n"
-                    f"    s = Settings(talaria_token={{envs.get('TALARIA_TOKEN', 'tok')!r}}, database_path=Path({{str(data_root / 'talaria.db')!r}}), attachments_dir=Path({{str(att_dir)!r}}), hermes_base_url='http://hermes.test', hermes_api_key='key')\\n"
+                    f"    s = Settings(talaria_token={{envs.get('TALARIA_TOKEN', 'tok')!r}}, database_path=Path({{str(data_root / 'talaria.db')!r}}), attachments_dir=Path({{str(att_dir)!r}}))\\n"
                     "    app = create_app(s)\\n"
                     "    async with app.router.lifespan_context(app):\\n"
                     "        async with httpx.AsyncClient(transport=ASGITransport(app=app), base_url='http://test') as c:\\n"
@@ -454,8 +453,6 @@ async def test_migration_happy_path_large_archive_proxy_bypass_staging_quarantin
             talaria_token="test-token",
             database_path=src_vol / "talaria.db",
             attachments_dir=src_att_dir,
-            hermes_base_url="http://hermes.test",
-            hermes_api_key="hermes-key",
         )
         seed_app = create_app(seed_settings)
         async with seed_app.router.lifespan_context(seed_app):
@@ -498,7 +495,6 @@ async def test_migration_happy_path_large_archive_proxy_bypass_staging_quarantin
                 "TALARIA_DATA_DIR": str(target_dir),
                 "TALARIA_BACKUP_DIR": str(backup_dir),
                 "TALARIA_TOKEN": "tok-123",
-                "HERMES_API_KEY": "hermes-123",
             },
         )
         assert proc.returncode == 0, f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"
@@ -555,8 +551,6 @@ async def test_migration_happy_path_large_archive_proxy_bypass_staging_quarantin
         database_path=migrated_db,
         attachments_dir=migrated_att_dir,
         host_attachments_dir=migrated_att_dir,
-        hermes_base_url="http://hermes.test",
-        hermes_api_key="hermes-123",
     )
     new_app = create_app(new_settings)
     async with new_app.router.lifespan_context(new_app):
@@ -633,7 +627,6 @@ def test_migration_refuses_non_empty_target_without_overwriting_or_stopping_cont
             "TALARIA_DATA_DIR": str(target_dir),
             "TALARIA_BACKUP_DIR": str(tmp_path / "srv-talaria" / "backups"),
             "TALARIA_TOKEN": "tok",
-            "HERMES_API_KEY": "key",
         },
     )
     assert proc.returncode != 0
@@ -672,7 +665,6 @@ def test_migration_refuses_autoremove_container_before_stopping(tmp_path: Path):
             "TALARIA_DATA_DIR": str(target_dir),
             "TALARIA_BACKUP_DIR": str(tmp_path / "srv-talaria" / "backups"),
             "TALARIA_TOKEN": "tok",
-            "HERMES_API_KEY": "key",
         },
     )
     assert proc.returncode != 0
@@ -721,7 +713,6 @@ def test_migration_rolls_back_and_cleans_staging_on_pre_switch_failures(
             "TALARIA_DATA_DIR": str(target_dir),
             "TALARIA_BACKUP_DIR": str(backup_dir),
             "TALARIA_TOKEN": "tok",
-            "HERMES_API_KEY": "key",
         },
     )
     assert proc.returncode != 0
@@ -756,8 +747,6 @@ async def test_migration_keeps_live_service_and_confirmed_upload_downloadable_wh
         talaria_token="tok",
         database_path=src_vol / "talaria.db",
         attachments_dir=src_att,
-        hermes_base_url="http://hermes.test",
-        hermes_api_key="key",
     )
     seed_app = create_app(seed_settings)
     async with seed_app.router.lifespan_context(seed_app):
@@ -782,7 +771,6 @@ async def test_migration_keeps_live_service_and_confirmed_upload_downloadable_wh
             "TALARIA_DATA_DIR": str(target_dir),
             "TALARIA_BACKUP_DIR": str(tmp_path / "srv-talaria" / "backups"),
             "TALARIA_TOKEN": "tok",
-            "HERMES_API_KEY": "key",
         },
     )
     assert proc.returncode != 0
@@ -803,8 +791,6 @@ async def test_migration_keeps_live_service_and_confirmed_upload_downloadable_wh
         talaria_token="tok",
         database_path=active_data_dir / "talaria.db",
         attachments_dir=active_data_dir / "attachments",
-        hermes_base_url="http://hermes.test",
-        hermes_api_key="key",
     )
     verify_app = create_app(verify_settings)
     async with verify_app.router.lifespan_context(verify_app):
@@ -841,7 +827,6 @@ def test_migration_rolls_back_cleanly_when_live_probe_fails_without_writes(tmp_p
             "TALARIA_DATA_DIR": str(target_dir),
             "TALARIA_BACKUP_DIR": str(tmp_path / "srv-talaria" / "backups"),
             "TALARIA_TOKEN": "tok",
-            "HERMES_API_KEY": "key",
         },
     )
     assert proc.returncode != 0
@@ -877,7 +862,6 @@ def test_migration_cleans_up_new_container_when_no_old_container_exists(
             "TALARIA_DATA_DIR": str(target_dir),
             "TALARIA_BACKUP_DIR": str(tmp_path / "srv-talaria" / "backups"),
             "TALARIA_TOKEN": "tok",
-            "HERMES_API_KEY": "key",
         },
     )
     assert proc.returncode != 0
@@ -905,7 +889,6 @@ def test_migration_aborts_when_source_volume_missing_db(tmp_path: Path):
             "TALARIA_DATA_DIR": str(target_dir),
             "TALARIA_BACKUP_DIR": str(tmp_path / "srv-talaria" / "backups"),
             "TALARIA_TOKEN": "tok",
-            "HERMES_API_KEY": "key",
         },
     )
     assert proc.returncode != 0
@@ -929,8 +912,6 @@ async def test_existing_group_owned_db_and_attachments_dir_start_and_upload_with
         talaria_token="test-token",
         database_path=db_path,
         attachments_dir=att_dir,
-        hermes_base_url="http://hermes.test",
-        hermes_api_key="hermes-key",
     )
     seed_app = create_app(seed_settings)
     async with seed_app.router.lifespan_context(seed_app):

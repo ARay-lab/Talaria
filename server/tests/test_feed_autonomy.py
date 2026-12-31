@@ -1,15 +1,13 @@
 from __future__ import annotations
 
+from conftest import use_fake_acp
 import asyncio
 import json
-import re
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 import aiosqlite
-import httpx
 import pytest
-from mcp.server.mcpserver.exceptions import ToolError
 
 from talaria_server.config import Settings
 from talaria_server.feed_autonomy import (
@@ -17,8 +15,8 @@ from talaria_server.feed_autonomy import (
     normalize_source_url,
     parse_feed_candidates,
 )
-from talaria_server.hermes import HermesClient, HermesError, HermesEvent
-from talaria_server.hermes.client import HermesStreamInterrupted
+from talaria_server.hermes import HermesEvent
+from talaria_server.hermes import HermesStreamInterrupted
 from talaria_server.mcp.tools import (
     get_feed_preferences_tool,
     publish_feed_tool,
@@ -40,7 +38,7 @@ class FakeFeedHermes:
         self.on_call = None
 
     async def feed_generation_turn(
-        self, prompt: str, *, conversation: str, session_key: str, instructions=None
+        self, prompt: str, *, conversation: str, instructions=None
     ) -> str:
         self.active += 1
         self.max_active = max(self.max_active, self.active)
@@ -49,11 +47,10 @@ class FakeFeedHermes:
                 {
                     "prompt": prompt,
                     "conversation": conversation,
-                    "session_key": session_key,
                 }
             )
             if self.on_call is not None:
-                result = self.on_call(prompt, conversation, session_key)
+                result = self.on_call(prompt, conversation)
                 if asyncio.iscoroutine(result):
                     await result
             if self.delay:
@@ -333,7 +330,6 @@ async def test_run_auto_prompt_contains_required_context_and_publishes_silently(
     assert "敏感目标细节不要外传" not in prompt or "不要" in prompt
     assert "禁止调用" in prompt and "talaria_publish_feed" in prompt
     assert call["conversation"].startswith("talaria-feed-2026-12-30-")
-    assert call["session_key"] == f"{services.settings.hermes_session_key}:feed"
 
     assert goal  # keep variable meaningful
     items = await services.repo.list_feed()
@@ -550,7 +546,7 @@ async def test_trigger_refresh_count_range_idempotency_nonblocking_and_recursive
     entered = asyncio.Event()
     release = asyncio.Event()
 
-    async def hold(prompt, conversation, session_key):
+    async def hold(prompt, conversation):
         entered.set()
         await release.wait()
 
@@ -594,7 +590,7 @@ async def test_trigger_refresh_count_range_idempotency_nonblocking_and_recursive
 
 
 @pytest.mark.asyncio
-async def test_foreground_mcp_refresh_queues_during_auto_generation(app, monkeypatch):
+async def test_foreground_mcp_refresh_queues_during_auto_generation(app, client, auth_headers):
     services = app.state.services
     fake = _setup_engine(app, '{"items": []}')
     entered, release = asyncio.Event(), asyncio.Event()
@@ -605,15 +601,23 @@ async def test_foreground_mcp_refresh_queues_during_auto_generation(app, monkeyp
         await release.wait()
 
     async def chat(text, **kwargs):
-        key = re.search(r"request_key=(chat-feed-[0-9a-f]+)", text).group(1)
-        for args in ({}, {"request_key": "unrelated"}):
-            with pytest.raises(ToolError):
-                await app.state.mcp.call_tool(name, args)
-        result = await app.state.mcp.call_tool(name, {"request_key": key})
-        assert not result.is_error
+        from talaria_server.runtime.acp import Session
+
+        assert text == "来点动态"
+        services.acp_runtime._sessions[1] = Session(kwargs["session_id"], False, "current")
+        for marker in ("background", "current"):
+            response = await client.post(
+                "/mcp",
+                headers={**auth_headers, "Accept": "application/json, text/event-stream",
+                         "X-Talaria-Probe": marker},
+                json={"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                      "params": {"name": name, "arguments": {}}},
+            )
+            assert response.json()["result"].get("isError", False) == (marker == "background")
         yield HermesEvent(kind="completed", text="已安排")
 
-    monkeypatch.setattr(services.hermes, "stream_turn", chat)
+    from types import SimpleNamespace
+    use_fake_acp(services, SimpleNamespace(stream_turn=chat))
     fake.on_call = hold
     auto = asyncio.create_task(services.feed_autonomy.run_auto())
     try:
@@ -623,7 +627,10 @@ async def test_foreground_mcp_refresh_queues_during_auto_generation(app, monkeyp
         await asyncio.wait_for(turn.task, 2)
         assert turn.state == "completed"
         assert len(fake.calls) == 1
-        queued = await services.repo.get_autonomous_run_by_request_key(turn.feed_request_key)
+        queued = await services.repo.db.fetchone(
+            "SELECT job_type FROM autonomous_runs WHERE request_key LIKE ?",
+            (f"chat-turn-{turn.id}-%",),
+        )
         assert queued["job_type"] == "chat_trigger"
     finally:
         release.set()
@@ -639,7 +646,7 @@ async def test_trigger_refresh_recursive_and_total_hard_cap_and_serial_queue(app
     now = datetime(2026, 12, 30, 4, 0, tzinfo=timezone.utc)
     services.feed_autonomy.clock = lambda: now
 
-    async def try_recursive(prompt, conversation, session_key):
+    async def try_recursive(prompt, conversation):
         with pytest.raises(ValueError, match="递归"):
             await trigger_feed_refresh_tool(services, count=1)
 
@@ -675,63 +682,6 @@ async def test_trigger_refresh_recursive_and_total_hard_cap_and_serial_queue(app
     assert fake.calls == []
 
 
-@pytest.mark.asyncio
-async def test_hermes_feed_generation_client_payload_headers_and_eof(settings):
-    captured = {}
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        captured["json"] = json.loads(request.content)
-        captured["headers"] = dict(request.headers)
-        sse = (
-            'data: {"type":"response.output_text.delta","delta":"{\\"items\\":"}\n\n'
-            'data: {"type":"response.completed","response":{"id":"r",'
-            '"status":"completed","output":[{"type":"message","content":'
-            '[{"type":"output_text","text":"{\\"items\\":[]}"}]}]}}\n\n'
-        )
-        return httpx.Response(
-            200, headers={"content-type": "text/event-stream"}, content=sse.encode()
-        )
-
-    hermes = HermesClient(settings, transport=httpx.MockTransport(handler))
-    try:
-        text = await hermes.feed_generation_turn(
-            "生成动态", conversation="talaria-feed-2026-12-30-x", session_key="talaria-test:feed"
-        )
-        assert text == '{"items":[]}'
-        assert captured["json"]["store"] is False
-        assert captured["json"]["stream"] is True
-        assert captured["json"]["conversation"] == "talaria-feed-2026-12-30-x"
-        assert captured["headers"]["x-hermes-session-key"] == "talaria-test:feed"
-    finally:
-        await hermes.close()
-
-    def eof_handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(
-            200,
-            headers={"content-type": "text/event-stream"},
-            content=b'data: {"type":"response.created","response":{"id":"r"}}\n\n',
-        )
-
-    hermes2 = HermesClient(settings, transport=httpx.MockTransport(eof_handler))
-    try:
-        with pytest.raises(HermesStreamInterrupted):
-            await hermes2.feed_generation_turn(
-                "生成动态", conversation="c", session_key="k:feed"
-            )
-    finally:
-        await hermes2.close()
-
-    def error_handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(500, content=b"boom")
-
-    hermes3 = HermesClient(settings, transport=httpx.MockTransport(error_handler))
-    try:
-        with pytest.raises(HermesError):
-            await hermes3.feed_generation_turn("x", conversation="c", session_key="k:feed")
-    finally:
-        await hermes3.close()
-
-
 def test_feed_autonomy_scheduler_env_toggle(monkeypatch):
     monkeypatch.delenv("TALARIA_FEED_AUTONOMY_SCHEDULER_ENABLED", raising=False)
     assert Settings.from_env().feed_autonomy_scheduler_enabled is True
@@ -753,9 +703,6 @@ async def test_feed_autonomy_scheduler_starts_only_when_enabled(settings):
         talaria_token=settings.talaria_token,
         database_path=settings.database_path,
         attachments_dir=settings.attachments_dir,
-        hermes_base_url=settings.hermes_base_url,
-        hermes_api_key=settings.hermes_api_key,
-        hermes_session_key=settings.hermes_session_key,
         wakeup_scheduler_enabled=False,
         feed_autonomy_scheduler_enabled=True,
     )

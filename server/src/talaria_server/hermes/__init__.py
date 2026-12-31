@@ -1,14 +1,28 @@
-from .client import HermesApprovalConflict, HermesClient, HermesError, HermesStreamInterrupted
-from .commands import BASELINE_COMMANDS, CommandService
-from .parser import HermesEvent, iter_hermes_events
+"""Events and safe errors shared by Talaria and the ACP adapter."""
+from dataclasses import dataclass
+from typing import Any
 
-__all__ = [
-    "BASELINE_COMMANDS",
-    "CommandService",
-    "HermesApprovalConflict",
-    "HermesClient",
-    "HermesError",
-    "HermesStreamInterrupted",
-    "HermesEvent",
-    "iter_hermes_events",
-]
+
+class HermesError(RuntimeError):
+    """Upstream error safe for display."""
+
+
+class HermesApprovalConflict(HermesError):
+    """Approval is no longer pending."""
+
+
+class HermesStreamInterrupted(HermesError):
+    """The result of a background run is unknown."""
+
+
+@dataclass(slots=True)
+class HermesEvent:
+    kind: str
+    text: str = ""
+    tool_call_id: str | None = None
+    tool_name: str | None = None
+    arguments: str = ""
+    output: str = ""
+    response_id: str | None = None
+    error: str | None = None
+    approval: dict[str, Any] | None = None

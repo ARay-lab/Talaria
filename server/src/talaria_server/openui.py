@@ -1,8 +1,7 @@
-"""Talaria channel capability hint and inline OpenUI block extraction."""
+"""Inline OpenUI block extraction."""
 
 from __future__ import annotations
 
-import hashlib
 import json
 import re
 from dataclasses import dataclass
@@ -16,17 +15,6 @@ from .interactions import (
     _scan_statements,
     parse_openui_metadata,
 )
-
-TALARIA_CHANNEL_HINT = (
-    "[通道能力：Talaria 原生 OpenUI] 当前在 Talaria 客户端对话。"
-    "需要用户做选择、确认、填表，或展示指标/表格/链接等结构化信息时，"
-    "可在回复中直接输出 ```openui 代码块（单行语句，以 root = Card([...]) 为入口，"
-    "支持 Title/Text/Metric/Table/KeyValue/Progress/List/Callout/LinkCard/"
-    "ChoiceList/ActionButtons/QuickForm；常规聊天无需使用）。"
-)
-TALARIA_CHANNEL_HINT_SIGNATURE = hashlib.sha1(
-    TALARIA_CHANNEL_HINT.encode("utf-8")
-).hexdigest()
 
 _OPEN_FENCE_RE = re.compile(r"^[ ]{0,3}(`{3,}|~{3,})(.*)$")
 _CLOSE_FENCE_RE = re.compile(r"^[ ]{0,3}(`{3,}|~{3,})[ \t]*$")

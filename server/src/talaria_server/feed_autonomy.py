@@ -14,11 +14,8 @@ from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from zoneinfo import ZoneInfo
 
-import aiosqlite
-import httpx
 
 from .channel_skill import feed_autonomy_instructions
-from .db.repository import utc_now
 from .goal_context import parse_iso
 from .hermes import HermesError, HermesStreamInterrupted
 from .runtime import AgentRuntime
@@ -44,7 +41,7 @@ POLICY_DEFAULTS: dict[str, Any] = {
     "max_items_per_auto_run": 2,
     "max_total_items_per_day": 12,
     "max_items_per_chat_trigger": 5,
-    "timeout_seconds": 180,
+    "timeout_seconds": 3600,
 }
 
 POLICY_DESCRIPTION = (
@@ -255,7 +252,7 @@ class FeedAutonomyService:
     def hermes(self) -> AgentRuntime:
         if self._hermes is not None:
             return self._hermes
-        return self.services.hermes
+        return self.services.acp_runtime
 
     @hermes.setter
     def hermes(self, value: AgentRuntime) -> None:
@@ -748,7 +745,6 @@ class FeedAutonomyService:
             return await self._finish_failed(run_id, exc)
         local = await self._local_now()
         conversation = f"talaria-feed-{local.date().isoformat()}-{uuid.uuid4().hex}"
-        session_key = f"{self.settings.hermes_session_key}:feed"
         timeout = max(0.001, float(self.settings.feed_autonomy_timeout_seconds))
         context_token = _IN_BACKGROUND_CONTEXT.set(True)
         try:
@@ -757,13 +753,10 @@ class FeedAutonomyService:
                     prompt,
                     conversation=conversation,
                     instructions=feed_autonomy_instructions(),
-                    session_key=session_key,
                 )
-        except (TimeoutError, httpx.TimeoutException):
+        except TimeoutError:
             return await self._finish_unknown(run_id, "timeout")
         except HermesStreamInterrupted as exc:
-            return await self._finish_unknown(run_id, "stream_interrupted", str(exc))
-        except httpx.HTTPError as exc:
             return await self._finish_unknown(run_id, "stream_interrupted", str(exc))
         except HermesError as exc:
             return await self._finish_failed(run_id, exc)
@@ -1102,20 +1095,20 @@ class FeedAutonomyService:
     def generating(self) -> bool:
         return self._active_run_id is not None
 
-    async def check_mcp_trigger(self, request_key: str | None) -> None:
-        # HTTP callbacks do not inherit the generation task's ContextVar.
-        # Only an overlapping foreground turn receives a fresh request key.
+    async def check_mcp_trigger(self, request_key: str | None, marker: str) -> None:
+        # The authenticated tool request carries a random per-attach marker.
+        # A background session never shares the active chat's MCP mount.
         if not self.generating:
             return
-        key = (request_key or "").strip()
-        if key and any(
-            getattr(turn, "feed_request_key", None) == key
+        if any(
+            self.services.acp_runtime.matches_chat_session(turn.acp_session, marker)
             for turn in self.services.chat._active.values()
         ):
             return
+        key = (request_key or "").strip()
         if key and await self.repo.get_autonomous_run_by_request_key(key):
             return  # Safe retry: trigger_refresh returns the existing run.
-        raise ValueError("后台动态生成期间仅允许使用当前聊天回合的 request_key")
+        raise ValueError("后台动态生成期间仅允许当前聊天会话触发刷新")
 
     def _validate_trigger_count(self, count: Any) -> int:
         if isinstance(count, bool) or not isinstance(count, int):

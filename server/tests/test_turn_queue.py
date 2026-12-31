@@ -1,12 +1,13 @@
 from __future__ import annotations
 
+from conftest import use_fake_acp
 import asyncio
 
 import aiosqlite
 import pytest
 
 from talaria_server.db import Database
-from talaria_server.hermes.parser import HermesEvent
+from talaria_server.hermes import HermesEvent
 
 
 async def _collect(app, turn_id: int):
@@ -93,7 +94,7 @@ async def test_reorder_changes_execution_order_updates_db_event_and_pending(
 ):
     services = app.state.services
     fake = RecordingHermes()
-    services.hermes = fake
+    use_fake_acp(services, fake)
     first = await services.chat.submit("first")
     await asyncio.wait_for(fake.started.wait(), 2)
     second = await services.chat.submit("second")
@@ -190,7 +191,7 @@ async def test_send_now_interrupts_active_turn_and_preserves_remaining_queue_ord
 ):
     services = app.state.services
     fake = RecordingHermes()
-    services.hermes = fake
+    use_fake_acp(services, fake)
     first = await services.chat.submit("first")
     await asyncio.wait_for(fake.started.wait(), 2)
     second = await services.chat.submit("second")
@@ -241,7 +242,7 @@ async def test_send_now_and_reorder_boundary_errors_and_running_idempotency(
 ):
     services = app.state.services
     fake = RecordingHermes()
-    services.hermes = fake
+    use_fake_acp(services, fake)
     first = await services.chat.submit("first")
     await asyncio.wait_for(fake.started.wait(), 2)
 
@@ -292,7 +293,7 @@ async def test_send_now_and_reorder_boundary_errors_and_running_idempotency(
 async def test_cancel_during_media_processing(app, settings, monkeypatch, promote):
     services = app.state.services
     chat = services.chat
-    services.hermes = RecordingHermes()
+    use_fake_acp(services, RecordingHermes())
     started = asyncio.Event()
     original = services.extract_inline_media
 
@@ -323,9 +324,9 @@ async def test_cancel_during_media_processing(app, settings, monkeypatch, promot
 async def test_order_write_failure_keeps_queue(app, monkeypatch, promote):
     services = app.state.services
     chat = services.chat
-    services.hermes = RecordingHermes()
+    fake = use_fake_acp(services, RecordingHermes())
     await chat.submit("first")
-    await asyncio.wait_for(services.hermes.started.wait(), 2)
+    await asyncio.wait_for(fake.started.wait(), 2)
     await chat.submit("second")
     last = (await chat.submit("third"))["turn_id"]
     before = await chat.pending_turns()
@@ -343,9 +344,9 @@ async def test_order_write_failure_keeps_queue(app, monkeypatch, promote):
         else:
             await chat.reorder_turns([last])
     assert await chat.pending_turns() == before
-    services.hermes.gate.set()
+    fake.gate.set()
     await asyncio.wait_for(done, 2)
-    assert services.hermes.calls == ["first", "second", "third"]
+    assert fake.calls == ["first", "second", "third"]
 
 
 async def test_send_now_target_cancelled_during_event_keeps_running_turn(app, monkeypatch):
@@ -353,9 +354,9 @@ async def test_send_now_target_cancelled_during_event_keeps_running_turn(app, mo
 
     services = app.state.services
     chat = services.chat
-    services.hermes = RecordingHermes()
+    fake = use_fake_acp(services, RecordingHermes())
     first = (await chat.submit("first"))["turn_id"]
-    await asyncio.wait_for(services.hermes.started.wait(), 2)
+    await asyncio.wait_for(fake.started.wait(), 2)
     second = (await chat.submit("second"))["turn_id"]
     first_done = chat._active[first].task
     second_done = chat._active[second].task
@@ -371,19 +372,19 @@ async def test_send_now_target_cancelled_during_event_keeps_running_turn(app, mo
     with pytest.raises(Conflict, match="停止"):
         await asyncio.wait_for(chat.send_now(second), 3)
     assert not chat._active[first].stop.is_set()
-    services.hermes.gate.set()
+    fake.gate.set()
     await asyncio.wait_for(first_done, 2)
     assert (await chat.status(first))["status"] == "completed"
     assert (await chat.status(second))["status"] == "cancelled"
-    assert services.hermes.calls == ["first"]
+    assert fake.calls == ["first"]
 
 
 async def test_cancel_reorder_during_commit_preserves_execution_order(app, monkeypatch):
     services = app.state.services
     chat = services.chat
-    services.hermes = RecordingHermes()
+    fake = use_fake_acp(services, RecordingHermes())
     first = (await chat.submit("first"))["turn_id"]
-    await asyncio.wait_for(services.hermes.started.wait(), 2)
+    await asyncio.wait_for(fake.started.wait(), 2)
     second = (await chat.submit("second"))["turn_id"]
     third = (await chat.submit("third"))["turn_id"]
     done = [turn.task for turn in chat._active.values()]
@@ -421,6 +422,6 @@ async def test_cancel_reorder_during_commit_preserves_execution_order(app, monke
     assert event.type == "chat.queue_reordered"
     assert event.payload["queued_turn_ids"] == [third, second]
     assert [row["turn_id"] for row in await chat.pending_turns()] == [first, third, second]
-    services.hermes.gate.set()
+    fake.gate.set()
     await asyncio.wait_for(asyncio.gather(*done), 2)
-    assert services.hermes.calls == ["first", "third", "second"]
+    assert fake.calls == ["first", "third", "second"]

@@ -3,16 +3,15 @@ import base64
 import json
 from pathlib import Path
 
-from ..channel_skill import CHAT_CORE, SKILL_VERSION
-from ..hermes.client import HermesClient, _should_inline_text, _decode_text_preview, _extract_charset
-from ..hermes.parser import HermesEvent
+from .context import context_text, _should_inline_text, _decode_text_preview, _extract_charset
+from ..hermes import HermesEvent
 
 FRAME_LIMIT = 16 * 1024 * 1024
 
 
 def prompt_blocks(settings, text, quote, proactive_context, goal_index, attachments):
-    context = HermesClient.context_text(text, quote, proactive_context, goal_index)
-    blocks = [{"type": "text", "text": f"Talaria v{SKILL_VERSION}\n{CHAT_CORE}\n\n{context}"}]
+    context = context_text(text, quote, proactive_context, goal_index)
+    blocks = [{"type": "text", "text": context}]
     if len(attachments) > 10:
         raise ValueError("单轮最多发送 10 个附件")
     remaining = settings.max_attachment_bytes

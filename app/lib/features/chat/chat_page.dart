@@ -33,6 +33,8 @@ class ChatPage extends ConsumerStatefulWidget {
 class _ChatPageState extends ConsumerState<ChatPage> with WidgetsBindingObserver {
   final ScrollController _scrollController = ScrollController();
   final Map<int, GlobalKey> _messageKeys = {};
+  final _timelineCenter = GlobalKey();
+  int? _firstPageId;
   double _drawerSwipeDx = 0.0;
   bool _drawerOpenedInSwipe = false;
   bool _showScrollToBottom = false;
@@ -137,6 +139,15 @@ class _ChatPageState extends ConsumerState<ChatPage> with WidgetsBindingObserver
 
   bool _onScrollNotification(ScrollNotification notification) {
     if (notification.depth != 0) return false;
+    if (notification is ScrollUpdateNotification &&
+        _programmaticScrollDepth == 0 &&
+        (notification.scrollDelta ?? 0) < 0 &&
+        notification.metrics.extentBefore < 180) {
+      final chat = ref.read(chatControllerProvider);
+      if (chat.hasOlder && !chat.loadingOlder && !chat.olderFailed) {
+        unawaited(ref.read(chatControllerProvider.notifier).loadOlder());
+      }
+    }
     if (notification is ScrollStartNotification) {
       if (notification.dragDetails != null) {
         _userDragging = true;
@@ -297,14 +308,14 @@ class _ChatPageState extends ConsumerState<ChatPage> with WidgetsBindingObserver
 
     // Monotonic binary search over [low, high] scroll extent converges in O(log H)
     // even across hundreds of messages with extreme height variance.
-    double low = 0.0;
+    double low = _scrollController.position.minScrollExtent;
     double high = _scrollController.position.maxScrollExtent;
-    double nextOffset = high * (idx / (total - 1)).clamp(0.0, 1.0);
+    double nextOffset = low + (high - low) * (idx / (total - 1)).clamp(0.0, 1.0);
 
     for (var attempt = 0; attempt < 36; attempt++) {
       if (!mounted || !_scrollController.hasClients) return;
       final pos = _scrollController.position;
-      final clamped = nextOffset.clamp(0.0, pos.maxScrollExtent);
+      final clamped = nextOffset.clamp(pos.minScrollExtent, pos.maxScrollExtent);
 
       _programmaticScrollDepth++;
       try {
@@ -339,7 +350,7 @@ class _ChatPageState extends ConsumerState<ChatPage> with WidgetsBindingObserver
         low = updated.pixels;
         if (updated.maxScrollExtent > high) high = updated.maxScrollExtent;
         if (high - low <= step * 0.6) {
-          nextOffset = (updated.pixels + step).clamp(0.0, updated.maxScrollExtent);
+          nextOffset = (updated.pixels + step).clamp(updated.minScrollExtent, updated.maxScrollExtent);
           high = updated.maxScrollExtent;
         } else {
           nextOffset = (low + high) / 2;
@@ -350,8 +361,8 @@ class _ChatPageState extends ConsumerState<ChatPage> with WidgetsBindingObserver
       } else {
         high = updated.pixels;
         if (high - low <= step * 0.6) {
-          nextOffset = (updated.pixels - step).clamp(0.0, updated.maxScrollExtent);
-          low = 0.0;
+          nextOffset = (updated.pixels - step).clamp(updated.minScrollExtent, updated.maxScrollExtent);
+          low = updated.minScrollExtent;
         } else {
           nextOffset = (low + high) / 2;
         }
@@ -503,10 +514,12 @@ class _ChatPageState extends ConsumerState<ChatPage> with WidgetsBindingObserver
     ref.listen<ChatState>(chatControllerProvider, (previous, next) {
       if (previous?.generation != next.generation) {
         _messageKeys.clear();
+        _firstPageId = null;
         _highlightedMessageId = null;
       }
       final addedMessage = (previous?.messages.length ?? 0) < next.messages.length;
-      final userSent = addedMessage && next.messages.isNotEmpty && next.messages.last.isUser;
+      final userSent = addedMessage && next.messages.isNotEmpty && next.messages.last.isUser &&
+          previous?.messages.lastOrNull?.id != next.messages.last.id;
       if (userSent) {
         _autoFollow = true;
         _scheduleScroll(animate: true);
@@ -632,7 +645,7 @@ class _ChatPageState extends ConsumerState<ChatPage> with WidgetsBindingObserver
                           ),
                         ),
                       )
-                    : state.isEmpty
+                    : state.isEmpty && !state.hasOlder
                         ? SelectionContainer.disabled(
                             child: Padding(
                               padding: EdgeInsets.only(
@@ -657,74 +670,122 @@ class _ChatPageState extends ConsumerState<ChatPage> with WidgetsBindingObserver
                                   : state.messages.indexWhere((m) => m.id == activeTurn);
                               final streamIndex =
                                   anchor >= 0 ? anchor + 1 : state.messages.length;
+                              final count = state.messages.length + (state.streaming ? 1 : 0);
+                              Widget row(BuildContext context, int index) {
+                                if (state.streaming && index == streamIndex) {
+                                  return StreamingBubble(
+                                    text: state.streamingText,
+                                    commentary: state.streamingCommentary,
+                                    tools: state.streamingTools,
+                                    assistantName: assistantName,
+                                  );
+                                }
+                                final msgIndex =
+                                    state.streaming && index > streamIndex
+                                        ? index - 1
+                                        : index;
+                                final message = state.messages[msgIndex];
+                                final showTime = _shouldShowTimestamp(state.messages, msgIndex);
+                                final grouped = _isGroupedWithPrevious(
+                                  state.messages,
+                                  msgIndex,
+                                  showTime,
+                                );
+                                final label = showTime ? _formatTimestamp(message.createdAt) : '';
+                                final itemKey = message.id > 0
+                                    ? _messageKeys.putIfAbsent(message.id, GlobalKey.new)
+                                    : null;
+                                return Column(
+                                  key: itemKey ?? ValueKey('msg-${message.id}-$msgIndex'),
+                                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    if (label.isNotEmpty)
+                                      SelectionContainer.disabled(
+                                        child: Padding(
+                                          padding: const EdgeInsets.fromLTRB(0, 10, 0, 10),
+                                          child: Text(
+                                            label,
+                                            textAlign: TextAlign.center,
+                                            style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                                                  color: p.textSubtle,
+                                                  fontSize: 11.5,
+                                                  fontFeatures: const [FontFeature.tabularFigures()],
+                                                ),
+                                          ),
+                                        ),
+                                      ),
+                                    MessageBubble(
+                                      message: message,
+                                      grouped: grouped,
+                                      highlighted: _highlightedMessageId == message.id && message.id > 0,
+                                    ),
+                                  ],
+                                );
+                              }
+
+                              // Slivers before the center grow upwards. Prepending
+                              // variable-height Markdown or images keeps the same
+                              // viewport without estimating the inserted height.
+                              if (state.hasOlder && state.messages.isNotEmpty) {
+                                _firstPageId ??= state.messages.first.id;
+                              }
+                              var split = state.messages.indexWhere((m) => m.id == _firstPageId);
+                              if (split < 0) {
+                                _firstPageId = state.hasOlder ? state.messages.firstOrNull?.id : null;
+                                split = 0;
+                              }
+                              final padding = EdgeInsets.fromLTRB(
+                                16, listTopPadding, 16, listBottomPadding,
+                              );
                               return NotificationListener<ScrollNotification>(
                                 onNotification: _onScrollNotification,
                                 child: NotificationListener<ScrollMetricsNotification>(
                                   onNotification: _onScrollMetricsNotification,
-                                  child: ListView.builder(
-                                  controller: _scrollController,
-                                  keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-                                  padding: EdgeInsets.fromLTRB(
-                                    16,
-                                    listTopPadding,
-                                    16,
-                                    listBottomPadding,
-                                  ),
-                                  itemCount: state.messages.length + (state.streaming ? 1 : 0),
-                                  itemBuilder: (context, index) {
-                                    if (state.streaming && index == streamIndex) {
-                                      return StreamingBubble(
-                                        text: state.streamingText,
-                                        commentary: state.streamingCommentary,
-                                        tools: state.streamingTools,
-                                        assistantName: assistantName,
-                                      );
-                                    }
-                                    final msgIndex =
-                                        state.streaming && index > streamIndex
-                                            ? index - 1
-                                            : index;
-                                    final message = state.messages[msgIndex];
-                                    final showTime = _shouldShowTimestamp(state.messages, msgIndex);
-                                    final grouped = _isGroupedWithPrevious(
-                                      state.messages,
-                                      msgIndex,
-                                      showTime,
-                                    );
-                                    final label = showTime ? _formatTimestamp(message.createdAt) : '';
-                                    final itemKey = message.id > 0
-                                        ? _messageKeys.putIfAbsent(message.id, GlobalKey.new)
-                                        : null;
-                                    return Column(
-                                      key: itemKey ?? ValueKey('msg-${message.id}-$msgIndex'),
-                                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: [
-                                        if (label.isNotEmpty)
-                                          SelectionContainer.disabled(
-                                            child: Padding(
-                                              padding: const EdgeInsets.fromLTRB(0, 10, 0, 10),
-                                              child: Text(
-                                                label,
-                                                textAlign: TextAlign.center,
-                                                style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                                                      color: p.textSubtle,
-                                                      fontSize: 11.5,
-                                                      fontFeatures: const [FontFeature.tabularFigures()],
-                                                    ),
+                                  child: _firstPageId == null && !state.hasOlder
+                                      ? ListView.builder(
+                                          controller: _scrollController,
+                                          keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+                                          padding: padding,
+                                          itemCount: count,
+                                          itemBuilder: row,
+                                        )
+                                      : CustomScrollView(
+                                          controller: _scrollController,
+                                          keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+                                          center: _timelineCenter,
+                                          slivers: [
+                                            SliverToBoxAdapter(
+                                              child: Padding(
+                                                padding: EdgeInsets.only(top: listTopPadding),
+                                                child: state.hasOlder
+                                                    ? Center(child: TextButton(
+                                                        onPressed: state.loadingOlder ? null : controller.loadOlder,
+                                                        child: Text(state.loadingOlder
+                                                            ? '正在加载…'
+                                                            : state.olderFailed ? '加载失败，点此重试' : '加载更早消息'),
+                                                      ))
+                                                    : null,
                                               ),
                                             ),
-                                          ),
-                                        MessageBubble(
-                                          message: message,
-                                          grouped: grouped,
-                                          highlighted: _highlightedMessageId == message.id && message.id > 0,
+                                            SliverPadding(
+                                              padding: const EdgeInsets.symmetric(horizontal: 16),
+                                              sliver: SliverList.builder(
+                                                itemCount: split,
+                                                itemBuilder: (context, i) => row(context, split - 1 - i),
+                                              ),
+                                            ),
+                                            SliverPadding(
+                                              key: _timelineCenter,
+                                              padding: EdgeInsets.fromLTRB(16, 0, 16, listBottomPadding),
+                                              sliver: SliverList.builder(
+                                                itemCount: count - split,
+                                                itemBuilder: (context, i) => row(context, split + i),
+                                              ),
+                                            ),
+                                          ],
                                         ),
-                                      ],
-                                    );
-                                  },
                                 ),
-                              ),
                               );
                             },
                           ),

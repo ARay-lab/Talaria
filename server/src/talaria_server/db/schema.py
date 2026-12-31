@@ -42,7 +42,6 @@ CREATE TABLE IF NOT EXISTS turn_approvals (
     turn_id INTEGER NOT NULL REFERENCES turns(turn_id) ON DELETE CASCADE,
     run_id TEXT NOT NULL,
     request_id TEXT NOT NULL,
-    execution_generation INTEGER,
     tool_name TEXT NOT NULL DEFAULT '',
     command TEXT NOT NULL DEFAULT '',
     description TEXT NOT NULL DEFAULT '',
@@ -63,7 +62,7 @@ CREATE INDEX IF NOT EXISTS idx_turn_approvals_turn ON turn_approvals(turn_id, id
 CREATE TABLE IF NOT EXISTS segment_keys (
     segment_id INTEGER PRIMARY KEY REFERENCES context_segments(id),
     session_key TEXT NOT NULL,
-    runtime_backend TEXT NOT NULL DEFAULT 'http',
+    runtime_backend TEXT NOT NULL DEFAULT 'acp',
     upstream_session_id TEXT
 );
 

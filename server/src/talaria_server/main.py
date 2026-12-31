@@ -20,10 +20,10 @@ from talaria_server.api import profile as profile_api
 from talaria_server.api import share as share_api
 from talaria_server.api import wakeup as wakeup_api
 from talaria_server.api import ws as ws_api
+from talaria_server.compression import JsonCompression
 from talaria_server.config import Settings
 from talaria_server.db import Database, Repository
 from talaria_server.events import EventBus
-from talaria_server.hermes import CommandService, HermesClient
 from talaria_server.mcp import create_mcp_server
 from talaria_server.services import Services
 from talaria_server.turns import Conflict
@@ -94,15 +94,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         await db.connect()
         repo = Repository(db)
         bus = EventBus()
-        hermes = HermesClient(settings)
-        commands = CommandService(settings, hermes_client=hermes)
-        services = Services(
-            settings,
-            repo,
-            bus,
-            hermes=hermes,
-            commands=commands,
-        )
+        services = Services(settings, repo, bus)
         await services.chat.recover_pending()
         await services.feed_autonomy.recover_stale_runs()
         await repo.ensure_profile(
@@ -114,8 +106,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.repo = repo
         app.state.bus = bus
         app.state.events = bus
-        app.state.hermes = hermes
-        app.state.commands = commands
         app.state.services = services
         app.state.wakeup = services.wakeup
         app.state.feed_autonomy = services.feed_autonomy
@@ -152,21 +142,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             await db.close()
             raise mcp_errors[0]
 
-        async def log_diagnostics() -> None:
-            result = await services.hermes_diagnostics()
-            logger.info(
-                "Hermes transport=%s capabilities=%s model_valid=%s mcp_seen=%s warnings=%s",
-                result["transport"], result["capabilities"], result["model_valid"],
-                result["mcp"]["seen"], result["warnings"],
-            )
-
-        diagnostics_task = asyncio.create_task(log_diagnostics())
         try:
             yield
         finally:
-            diagnostics_task.cancel()
-            with suppress(asyncio.CancelledError):
-                await diagnostics_task
             mcp_stop.set()
             with suppress(Exception):
                 await mcp_task
@@ -175,6 +153,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app = FastAPI(title="Talaria Server", version=__version__, lifespan=lifespan)
     app.state.settings = settings
+    app.add_middleware(JsonCompression)
     # Bind authentication to the matched route, including behind a URL prefix.
     for route in mcp_asgi.routes:
         route.app = McpBearerMiddleware(route.app, settings.mcp_token or settings.talaria_token, services_ref)

@@ -1,6 +1,9 @@
 import 'dart:async';
+import 'dart:io';
+import 'dart:math' show max, min;
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:http/http.dart' show ClientException;
 
 import 'api_client.dart';
 import 'config.dart';
@@ -59,11 +62,38 @@ final profileProvider = FutureProvider<ProfileInfo?>((ref) async {
   if (api == null) return null;
   try {
     final profile = await api.getProfile();
+    if (!ref.mounted) return null;
     ref.read(serverHealthProvider.notifier).syncFromProfile(profile);
+    if (ref.read(cacheEnabledProvider)) {
+      try {
+        await ref.read(sharedPreferencesProvider).setStringList(
+          'assistant::${api.config.cacheKey}',
+          [profile.assistantName, profile.avatarUrl ?? ''],
+        );
+      } catch (_) {
+        // A cache write must not invalidate a successful profile request.
+      }
+    }
     return profile;
   } on TalariaApiException {
     return null;
   }
+});
+
+// Keep the avatar address available while offline. Settings and health
+// continue to read the live profile so stale data is never submitted.
+final displayProfileProvider = Provider<ProfileInfo?>((ref) {
+  final profile = ref.watch(profileProvider);
+  if (!profile.isLoading && profile.hasValue) return profile.value;
+  final api = ref.watch(apiProvider);
+  if (api == null || !ref.watch(cacheEnabledProvider)) return null;
+  final cached = ref.watch(sharedPreferencesProvider)
+      .getStringList('assistant::${api.config.cacheKey}');
+  if (cached == null || cached.length != 2) return null;
+  return ProfileInfo(
+    assistantName: cached.first,
+    avatarUrl: cached.last.isEmpty ? null : cached.last,
+  );
 });
 
 class PendingQuote {
@@ -167,6 +197,10 @@ class ChatState {
     this.messages = const [],
     this.queuedMessages = const {},
     this.loading = false,
+    this.hasOlder = false,
+    this.loadingOlder = false,
+    this.olderFailed = false,
+    this.syncError = false,
     this.streaming = false,
     this.turns = const [],
     this.cards = const {},
@@ -190,6 +224,10 @@ class ChatState {
   final List<Message> messages;
   final Map<int, Message> queuedMessages;
   final bool loading;
+  final bool hasOlder;
+  final bool loadingOlder;
+  final bool olderFailed;
+  final bool syncError;
   final bool streaming;
   final List<int> turns;
   final Set<String> cards;
@@ -217,6 +255,10 @@ class ChatState {
     List<Message>? messages,
     Map<int, Message>? queuedMessages,
     bool? loading,
+    bool? hasOlder,
+    bool? loadingOlder,
+    bool? olderFailed,
+    bool syncError = false,
     bool? streaming,
     List<int>? turns,
     Set<String>? cards,
@@ -243,6 +285,10 @@ class ChatState {
       messages: messages ?? this.messages,
       queuedMessages: queuedMessages ?? this.queuedMessages,
       loading: loading ?? this.loading,
+      hasOlder: hasOlder ?? this.hasOlder,
+      loadingOlder: loadingOlder ?? this.loadingOlder,
+      olderFailed: olderFailed ?? this.olderFailed,
+      syncError: !clearError && (error == null ? this.syncError : syncError),
       streaming: streaming ?? this.streaming,
       turns: turns ?? this.turns,
       cards: cards ?? this.cards,
@@ -278,6 +324,7 @@ class ChatController extends Notifier<ChatState> {
   @override
   ChatState build() {
     ref.onDispose(_cancelApprovalTimers);
+    ref.onDispose(() => _retryTimer?.cancel());
     return const ChatState();
   }
   int _generation = 0;
@@ -289,7 +336,16 @@ class ChatController extends Notifier<ChatState> {
   final _settledApprovals = <(int, String)>{};
   Timer? _approvalExpiryTimer;
   Timer? _approvalCollapseTimer;
+  static const _pageSize = 40;
+  int? _syncedThrough;
+  int? _oldest;
+  int _window = 0;
+  Timer? _retryTimer;
+  int _retryCount = 0;
+  bool _permanentSyncError = false;
+  bool get _recoverableError => state.syncError && !_permanentSyncError;
   Future<void>? _refresh;
+  int _syncEpoch = 0;
   bool _current(int gen) => ref.mounted && gen == _generation;
 
   void _cancelApprovalTimers() {
@@ -301,13 +357,18 @@ class ChatController extends Notifier<ChatState> {
 
   TalariaApi? _api() => ref.read(apiProvider);
   AppDatabase? _db() => ref.read(databaseProvider);
-  String _serverKey() => _api()?.config.baseUrl ?? ref.read(configProvider).baseUrl;
+  String _serverKey() => _api()?.config.cacheKey ?? ref.read(configProvider).cacheKey;
 
   Future<void> resetAndLoad() async {
     _initialized = false;
     _generation++;
     _watch++;
     _refresh = null;
+    _oldest = _syncedThrough = null;
+    _window++;
+    _retryTimer?.cancel();
+    _retryCount = 0;
+    _permanentSyncError = false;
     _ended.clear();
     _cancelledQueued.clear();
     _acceptedRequests.clear();
@@ -323,7 +384,9 @@ class ChatController extends Notifier<ChatState> {
 
   void setOnline(bool value) {
     if (value && !state.online && state.activity == '等待恢复') _subscribe();
-    if (state.online != value) state = state.copyWith(online: value, clearError: value);
+    if (state.online == value) return;
+    state = state.copyWith(online: value);
+    if (value && _initialized && (_retryCount > 0 || _api()?.cursor == null)) unawaited(refresh());
   }
 
   void clearError() => state = state.copyWith(clearError: true);
@@ -396,12 +459,23 @@ class ChatController extends Notifier<ChatState> {
       if (db != null) {
         try {
           final cachedCancelled = await db.readCancelledQueuedTurns(serverKey);
-          final cached = await db.readCachedMessages(serverKey: serverKey);
+          final cached = await db.readCachedMessages(serverKey: serverKey, limit: _pageSize);
+          int? through;
+          if (cached.isNotEmpty) {
+            try {
+              through = await db.messageCursor(serverKey);
+            } catch (_) {}
+          }
           if (_current(gen)) {
             _cancelledQueued.addAll(cachedCancelled);
             final visible = _filterHiddenMessages(cached, _cancelledQueued);
             if (visible.isNotEmpty && state.messages.isEmpty) {
-              state = state.copyWith(messages: _sorted(visible, activeTurnId: state.turns.firstOrNull));
+              _oldest = cached.map((m) => m.id).reduce(min);
+              _syncedThrough = through;
+              state = state.copyWith(
+                messages: _sorted(visible, activeTurnId: state.turns.firstOrNull),
+                hasOlder: _oldest! > 1,
+              );
             }
           }
         } catch (_) {}
@@ -418,24 +492,105 @@ class ChatController extends Notifier<ChatState> {
     if (_current(gen)) await refresh();
   }
 
+  Future<void> loadOlder() async {
+    final api = _api();
+    final before = _oldest;
+    if (api == null || before == null || !state.hasOlder || state.loadingOlder) return;
+    final gen = _generation;
+    final window = _window;
+    final key = _serverKey();
+    bool current() => _current(gen) && _window == window && identical(api, _api());
+    state = state.copyWith(loadingOlder: true, olderFailed: false);
+    try {
+      List<Message> page = const [];
+      if (ref.read(cacheEnabledProvider)) {
+        try {
+          page = await _db()?.readCachedMessages(
+            serverKey: key, beforeId: before, limit: _pageSize,
+          ) ?? const [];
+        } catch (_) {}
+      }
+      if (!current()) return;
+      var more = true;
+      if (page.isEmpty) {
+        final result = await api.getOlderMessages(beforeId: before, limit: _pageSize);
+        if (!current()) return;
+        page = result.messages.where((m) => m.id < before).toList();
+        more = result.more;
+        if (page.isNotEmpty) {
+          unawaited(_cacheMessages(gen, key, _filterHiddenMessages(page, _cancelledQueued),
+              cancelledSnapshot: Set.of(_cancelledQueued)));
+        }
+      }
+      if (page.isNotEmpty) _oldest = page.map((m) => m.id).reduce(min);
+      final merged = {
+        for (final m in _filterHiddenMessages(page, _cancelledQueued))
+          if (!state.queuedMessages.containsKey(m.id)) m.id: m,
+        for (final m in state.messages) m.id: m,
+      };
+      state = state.copyWith(
+        loadingOlder: false,
+        hasOlder: more && page.isNotEmpty && _oldest! > 1,
+        messages: _sorted(merged.values.toList(), activeTurnId: state.turns.firstOrNull),
+      );
+    } catch (_) {
+      if (current()) state = state.copyWith(loadingOlder: false, olderFailed: true);
+    }
+  }
+
   Future<void> refresh() {
     final gen = _generation;
-    return _refresh ??= _load(gen).whenComplete(() {
-      if (_current(gen)) _refresh = null;
+    final epoch = _syncEpoch;
+    return _refresh ??= _load(gen, epoch).whenComplete(() {
+      if (_current(gen) && epoch == _syncEpoch) _refresh = null;
     });
   }
 
-  Future<void> _load(int gen) async {
+  Future<void> _load(int gen, int epoch) async {
     final api = _api();
     if (api == null) return;
-    final serverKey = api.config.baseUrl;
+    final serverKey = api.config.cacheKey;
     final turnsBeforeLoad = state.turns.toSet();
     final approvalBeforeLoad = state.pendingApproval;
     final queueRevision = _queueRevision;
-    state = state.copyWith(loading: state.messages.isEmpty);
+    if (state.messages.isEmpty) state = state.copyWith(loading: true);
     try {
-      final messages = await api.getMessages();
-      if (!_current(gen)) return;
+      final after = _syncedThrough;
+      var messages = await api.getMessages(limit: _pageSize, afterId: after);
+      if (!_current(gen) || epoch != _syncEpoch || !identical(api, _api())) return;
+      // A long absence must not turn a foreground refresh into an unbounded
+      // catch-up. Rebase on the newest page and page backwards on demand.
+      final rebase = after != null && api.hasMoreMessages == true;
+      if (rebase) {
+        messages = await api.getMessages(limit: _pageSize);
+        if (!_current(gen) || epoch != _syncEpoch || !identical(api, _api())) return;
+      }
+      _retryTimer?.cancel();
+      _retryCount = 0;
+      _permanentSyncError = false;
+      // A foreground sync usually has nothing to merge. Keep the existing
+      // timeline and avoid a sort, rebuild, and disk writes for this case.
+      if (after != null && !rebase && messages.isEmpty &&
+          state.turns.isEmpty && api.pending.isEmpty &&
+          state.cards.containsAll(api.submitted) &&
+          _cancelledQueued.containsAll(api.cancelledQueuedTurns) &&
+          state.supportsTurns == api.turns) {
+        if (state.loading || state.syncError) {
+          state = state.copyWith(loading: false, clearError: state.syncError);
+        }
+        return;
+      }
+      if (rebase) _window++;
+      final ids = messages.map((m) => m.id).where((id) => id > 0);
+      if (after == null || rebase) {
+        _oldest = ids.isEmpty ? null : ids.reduce(min);
+      } else if (ids.isNotEmpty) {
+        _oldest = min(_oldest ?? ids.first, ids.reduce(min));
+      }
+      if (ids.isNotEmpty) _syncedThrough = ids.reduce(max);
+      final hasOlder = after == null || rebase
+          ? api.hasMoreMessages == true
+          : state.hasOlder;
 
       for (final id in api.cancelledQueuedTurns) {
         _cancelledQueued.add(id);
@@ -496,7 +651,10 @@ class ChatController extends Notifier<ChatState> {
             ];
       final liveQueuedIds = liveTurns.length > 1 ? liveTurns.skip(1).toSet() : const <int>{};
 
-      final visibleExisting = _filterHiddenMessages(state.messages, _cancelledQueued);
+      final visibleExisting = _filterHiddenMessages([
+        ...state.queuedMessages.values,
+        ...state.messages.where((m) => !rebase || m.id > (_syncedThrough ?? 0)),
+      ], _cancelledQueued);
       final visibleFetched = _filterHiddenMessages(messages, _cancelledQueued);
       final merged = {
         for (final m in [...visibleExisting, ...visibleFetched]) m.id: m,
@@ -513,13 +671,16 @@ class ChatController extends Notifier<ChatState> {
       );
       state = state.copyWith(
         messages: visibleMessages,
+        hasOlder: hasOlder,
+        loadingOlder: rebase ? false : null,
+        olderFailed: rebase ? false : null,
         queuedMessages: nextQueued,
         turns: liveTurns,
         streaming: liveTurns.isNotEmpty && (state.streaming || previousActive != liveTurns.firstOrNull),
         loading: false,
         cards: {...state.cards, ...api.submitted},
         supportsTurns: api.turns,
-        clearError: true,
+        clearError: state.syncError,
       );
       final approvalUnchanged = identical(state.pendingApproval, approvalBeforeLoad);
       for (final turn in api.pending) {
@@ -531,7 +692,7 @@ class ChatController extends Notifier<ChatState> {
       if (previousActive != state.turns.firstOrNull) {
         _subscribe();
       }
-      final cacheable = visibleFetched.where((m) => !liveQueuedIds.contains(m.id)).toList();
+      final cacheable = visibleFetched;
       final cancelledSnapshot = Set<int>.of(_cancelledQueued);
       unawaited(
         _cacheMessages(
@@ -539,11 +700,29 @@ class ChatController extends Notifier<ChatState> {
           serverKey,
           cacheable,
           pruneIds: hiddenMessageIds,
+          syncedThrough: _syncedThrough,
+          replace: rebase,
           cancelledSnapshot: cancelledSnapshot,
         ),
       );
     } catch (e) {
-      if (_current(gen)) state = state.copyWith(loading: false, error: e, errorPrefix: '加载消息失败');
+      if (!_current(gen) || epoch != _syncEpoch || !identical(api, _api())) return;
+      final transient = e is TimeoutException || e is SocketException || e is ClientException ||
+          (e is TalariaApiException && (e.statusCode ?? 0) >= 500);
+      _retryTimer?.cancel();
+      if (!transient) _retryCount = 0;
+      if (transient && _retryCount < 3) {
+        _retryTimer = Timer(Duration(seconds: 2 << _retryCount++), () {
+          if (_current(gen)) unawaited(refresh());
+        });
+      }
+      if ((transient && state.messages.isNotEmpty) ||
+          (state.error != null && !state.syncError)) {
+        state = state.copyWith(loading: false);
+      } else {
+        _permanentSyncError = !transient;
+        state = state.copyWith(loading: false, error: e, errorPrefix: '加载消息失败', syncError: true);
+      }
     }
   }
 
@@ -552,15 +731,17 @@ class ChatController extends Notifier<ChatState> {
     String serverKey,
     List<Message> messages, {
     Set<int> pruneIds = const {},
+    int? syncedThrough,
+    bool replace = false,
     required Set<int> cancelledSnapshot,
   }) async {
     if (!ref.read(cacheEnabledProvider)) return;
     final db = _db();
     if (db == null) return;
     try {
-      await db.cacheCancelledQueuedTurns(serverKey, cancelledSnapshot);
+      await db.cacheMessages(messages, serverKey: serverKey, syncedThrough: syncedThrough, replace: replace);
       if (!_current(gen)) return;
-      await db.cacheMessages(messages, serverKey: serverKey);
+      await db.cacheCancelledQueuedTurns(serverKey, cancelledSnapshot);
       if (!_current(gen)) return;
       if (pruneIds.isNotEmpty) {
         await db.deleteCachedMessages(pruneIds, serverKey: serverKey);
@@ -715,7 +896,14 @@ class ChatController extends Notifier<ChatState> {
 
   void addIncomingMessage(Message message, {int? activeTurnId}) {
     if (message.id <= 0) return;
+    if (_recoverableError) clearError();
     if (state.messages.any((m) => m.id == message.id)) return;
+    // A single notification lookup outside the loaded window must not
+    // create a hole in the backward cache.
+    if (_initialized && (_oldest == null || message.id >= _oldest!)) {
+      unawaited(_cacheMessages(_generation, _serverKey(), [message],
+          cancelledSnapshot: Set.of(_cancelledQueued)));
+    }
     state = state.copyWith(
       messages: _sorted(
         [...state.messages, message],
@@ -1034,17 +1222,23 @@ class ChatController extends Notifier<ChatState> {
     if (api == null) return;
     final gen = _generation;
     final activeId = state.turns.firstOrNull;
+    final epoch = ++_syncEpoch;
+    _retryTimer?.cancel();
+    _retryCount = 0;
+    _refresh = null;
+    api.resumeConnections();
+    // A slow approval/status lookup must not delay the history delta.
+    final sync = refresh();
     if (activeId != null) {
       try {
         final latest = await _queryTurn(api, activeId);
-        if (_current(gen)) accept(latest);
+        if (_current(gen) && epoch == _syncEpoch) accept(latest);
       } catch (_) {}
     }
-    if (_current(gen)) {
-      await refresh();
-      if (_current(gen) && state.activity == '等待恢复' && state.turns.isNotEmpty) {
-        _subscribe();
-      }
+    await sync;
+    if (_current(gen) && epoch == _syncEpoch &&
+        state.activity == '等待恢复' && state.turns.isNotEmpty) {
+      _subscribe();
     }
   }
 
@@ -1284,7 +1478,9 @@ class ChatController extends Notifier<ChatState> {
           if (!current()) return;
           final data = frame.data;
           if (data['seq'] is int) seq = data['seq'];
-          if (state.activity == '正在恢复') state = state.copyWith(activity: '');
+          if (state.activity == '正在恢复' || _recoverableError) {
+            state = state.copyWith(activity: '', clearError: _recoverableError);
+          }
           failures = 0;
           if (frame.event == 'message.snapshot') {
             state = state.copyWith(
@@ -1334,12 +1530,19 @@ class ChatController extends Notifier<ChatState> {
         if (!current()) return;
         accept(result);
         if (!current()) return;
-      } catch (_) {}
-      if (++failures >= 3) {
-        state = state.copyWith(streaming: false, activity: '等待恢复', error: '连接中断，回复可能仍在生成。请重新连接查看。');
+        // A successful status lookup confirms the turn is still alive
+        // even if a proxy keeps closing the event stream.
+        failures = 0;
+        state = state.copyWith(activity: '', clearError: _recoverableError);
+      } catch (_) {
+        if (!current()) return;
+        failures++;
+      }
+      if (failures >= 3) {
+        state = state.copyWith(streaming: false, activity: '等待恢复', syncError: true, error: '连接中断，回复可能仍在生成。请重新连接查看。');
         return;
       }
-      await Future<void>.delayed(Duration(seconds: failures));
+      await Future<void>.delayed(Duration(seconds: max(1, failures)));
     }
   }
 

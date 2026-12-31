@@ -8,7 +8,6 @@ import '../core/brand.dart';
 import '../core/config.dart';
 import '../core/models.dart'
     show
-        Message,
         ProfileInfo,
         AttachmentInfo,
         ServerConnectionStatus,
@@ -25,6 +24,7 @@ import '../core/theme.dart';
 import '../core/ui_primitives.dart';
 import 'chat/chat_page.dart';
 import 'chat/message_bubble.dart';
+import 'chat/message_search.dart';
 import 'feed/feed_page.dart' as feed_page;
 import 'goals/goals_page.dart';
 import 'settings/settings_page.dart';
@@ -81,6 +81,7 @@ class _HomeShellState extends ConsumerState<HomeShell> with WidgetsBindingObserv
     if (state == AppLifecycleState.resumed &&
         mounted &&
         ref.read(configProvider).isConfigured) {
+      _realtime?.resume();
       unawaited(ref.read(chatControllerProvider.notifier).refreshOnResume());
     }
   }
@@ -112,7 +113,7 @@ class _HomeShellState extends ConsumerState<HomeShell> with WidgetsBindingObserv
 
   void _connectRealtime(AppConfig config) {
     _disposeRealtime();
-    final profile = ref.read(profileProvider).value;
+    final profile = ref.read(displayProfileProvider);
     _syncNativeConfig(
       config,
       profile,
@@ -123,7 +124,7 @@ class _HomeShellState extends ConsumerState<HomeShell> with WidgetsBindingObserv
       ref.read(chatControllerProvider.notifier).setOnline(false);
       return;
     }
-    final realtime = TalariaRealtime(config, since: ref.read(apiProvider)?.cursor ?? 0);
+    final realtime = TalariaRealtime(config, since: ref.read(apiProvider)?.cursor ?? -1);
     _realtime = realtime;
     _eventSub = realtime.events.listen(_onRealtimeEvent);
     _statusSub = realtime.status.listen((online) {
@@ -367,7 +368,7 @@ class _HomeShellState extends ConsumerState<HomeShell> with WidgetsBindingObserv
           final p = ctx.talaria;
           final config = sheetRef.watch(configProvider);
           final chat = sheetRef.watch(chatControllerProvider);
-          final profile = sheetRef.watch(profileProvider).value;
+          final profile = sheetRef.watch(displayProfileProvider);
           final connection = sheetRef.watch(serverConnectionStatusProvider);
           final health = sheetRef.watch(serverHealthProvider);
           final name = effectiveAssistantName(config, profile);
@@ -476,20 +477,14 @@ class _HomeShellState extends ConsumerState<HomeShell> with WidgetsBindingObserv
   void _openSearch() {
     _dismissKeyboard();
     final config = ref.read(configProvider);
-    final profile = ref.read(profileProvider).value;
+    final profile = ref.read(displayProfileProvider);
     final assistantName = effectiveAssistantName(config, profile);
     showModalBottomSheet<void>(
       isScrollControlled: true,
       useSafeArea: true,
       shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(26))),
       context: context,
-      builder: (_) => _MessageSearchSheet(
-        messages: ref.read(chatControllerProvider).messages,
-        assistantName: assistantName,
-        onSelect: (id) {
-          if (id > 0) ref.read(focusMessageProvider.notifier).focus(id);
-        },
-      ),
+      builder: (_) => MessageSearchSheet(assistantName: assistantName),
     );
   }
 
@@ -518,7 +513,7 @@ class _HomeShellState extends ConsumerState<HomeShell> with WidgetsBindingObserv
     final archivedGoalCount = ref.watch(
       goalsControllerProvider.select((state) => state.archivedCount),
     );
-    final profile = ref.watch(profileProvider).value;
+    final profile = ref.watch(displayProfileProvider);
     final p = context.talaria;
 
     ref.listen<AsyncValue<ProfileInfo?>>(profileProvider, (previous, next) {
@@ -1381,126 +1376,6 @@ class _DrawerItem extends StatelessWidget {
               ],
             ),
           ),
-        ),
-      ),
-    );
-  }
-}
-
-class _MessageSearchSheet extends StatefulWidget {
-  const _MessageSearchSheet({required this.messages, required this.assistantName, this.onSelect});
-
-  final List<Message> messages;
-  final String assistantName;
-  final ValueChanged<int>? onSelect;
-
-  @override
-  State<_MessageSearchSheet> createState() => _MessageSearchSheetState();
-}
-
-class _MessageSearchSheetState extends State<_MessageSearchSheet> {
-  final _controller = TextEditingController();
-  String _query = '';
-
-  @override
-  void dispose() {
-    _controller.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final p = context.talaria;
-    final query = _query.trim().toLowerCase();
-    final results = query.isEmpty
-        ? const <Message>[]
-        : widget.messages
-              .where((m) => m.id > 0 && m.contentMd.toLowerCase().contains(query))
-              .toList()
-              .reversed
-              .toList();
-    return Padding(
-      padding: EdgeInsets.fromLTRB(18, 12, 18, MediaQuery.viewInsetsOf(context).bottom),
-      child: FractionallySizedBox(
-        heightFactor: .86,
-        child: Column(
-          children: [
-            Row(
-              children: [
-                Expanded(child: Text('搜索历史消息', style: Theme.of(context).textTheme.titleMedium)),
-                if (query.isNotEmpty) Text('${results.length} 条'),
-                IconButton(
-                  tooltip: '关闭',
-                  onPressed: () => Navigator.pop(context),
-                  icon: const Icon(Icons.close),
-                ),
-              ],
-            ),
-            TextField(
-              controller: _controller,
-              autofocus: true,
-              onChanged: (value) => setState(() => _query = value),
-              decoration: InputDecoration(
-                suffixIcon: _query.isEmpty
-                    ? null
-                    : IconButton(
-                        tooltip: '清空',
-                        icon: const Icon(Icons.clear),
-                        onPressed: () {
-                          _controller.clear();
-                          setState(() => _query = '');
-                        },
-                      ),
-                hintText: '输入关键词…',
-                prefixIcon: Icon(Icons.search_rounded, size: 20),
-              ),
-            ),
-            const SizedBox(height: 12),
-            Expanded(
-              child: query.isEmpty
-                  ? Center(
-                      child: Text(
-                        '输入关键词搜索',
-                        style: Theme.of(context).textTheme.bodySmall?.copyWith(color: p.textSubtle),
-                      ),
-                    )
-                  : results.isEmpty
-                  ? Center(
-                      child: Text(
-                        '没有匹配「${_controller.text.trim()}」的消息',
-                        style: Theme.of(context).textTheme.bodySmall?.copyWith(color: p.textSubtle),
-                      ),
-                    )
-                  : ListView.separated(
-                      itemCount: results.length,
-                      separatorBuilder: (_, _) => Divider(height: 1, color: p.hairline),
-                      itemBuilder: (context, index) {
-                        final message = results[index];
-                        final snippet = message.contentMd.replaceAll(RegExp(r'\s+'), ' ').trim();
-                        return ListTile(
-                          dense: true,
-                          contentPadding: const EdgeInsets.symmetric(horizontal: 4),
-                          leading: message.isUser
-                              ? Icon(Icons.person_outline_rounded, size: 19, color: p.textMuted)
-                              : const TalariaWingMark(size: 18),
-                          title: Text(snippet, maxLines: 2, overflow: TextOverflow.ellipsis),
-                          subtitle: Text(
-                            [
-                              message.isUser ? '你' : widget.assistantName,
-                              if (DateTime.tryParse(message.createdAt) case final time?)
-                                time.toLocal().toString().substring(0, 16),
-                            ].join(' · '),
-                            style: Theme.of(context).textTheme.labelSmall,
-                          ),
-                          onTap: () {
-                            Navigator.of(context).pop();
-                            widget.onSelect?.call(message.id);
-                          },
-                        );
-                      },
-                    ),
-            ),
-          ],
         ),
       ),
     );

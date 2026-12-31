@@ -122,10 +122,21 @@ class Database:
         keys = await self._table_columns(conn, "segment_keys")
         if "runtime_backend" not in keys:
             await conn.execute(
-                "ALTER TABLE segment_keys ADD COLUMN runtime_backend TEXT NOT NULL DEFAULT 'http'"
+                "ALTER TABLE segment_keys ADD COLUMN runtime_backend TEXT NOT NULL DEFAULT 'acp'"
             )
         if "upstream_session_id" not in keys:
             await conn.execute("ALTER TABLE segment_keys ADD COLUMN upstream_session_id TEXT")
+
+        # Keep historical keys and message/turn IDs. Only confirmed ACP
+        # session IDs are safe to pass to session/load.
+        await conn.execute(
+            "UPDATE segment_keys SET runtime_backend='acp', upstream_session_id=NULL "
+            "WHERE runtime_backend IS NOT 'acp'"
+        )
+        await conn.execute(
+            "INSERT OR IGNORE INTO segment_keys(segment_id,session_key,runtime_backend) "
+            "SELECT id,external_id,'acp' FROM context_segments"
+        )
 
         msg_cols = await self._table_columns(conn, "messages")
         if "context_consumed_at" not in msg_cols:
@@ -147,6 +158,12 @@ class Database:
         await conn.execute("UPDATE turns SET queue_order = turn_id WHERE queue_order IS NULL")
         await conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_turns_queue ON turns(status, queue_order)"
+        )
+
+        await conn.execute("CREATE INDEX IF NOT EXISTS idx_turns_result ON turns(result_id)")
+        await conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_messages_cancelled ON messages(id) "
+            "WHERE source_type='cancelled_queued'"
         )
 
         feed_cols = await self._table_columns(conn, "feed_items")
@@ -571,6 +588,16 @@ class Database:
                 raise
             finally:
                 self._owner = None
+
+    @asynccontextmanager
+    async def history_reader(self) -> AsyncIterator[aiosqlite.Connection]:
+        """Keep long scans off the writer. In-memory databases need their original connection."""
+        if str(self.path) == ":memory:" or self._owner is asyncio.current_task():
+            async with self.transaction() as conn:
+                yield conn
+        else:
+            async with aiosqlite.connect(self.path.resolve().as_uri() + "?mode=ro", uri=True) as conn:
+                yield conn
 
     async def fetchone(self, sql: str, params: tuple[Any, ...] = ()) -> aiosqlite.Row | None:
         if self._owner is asyncio.current_task():

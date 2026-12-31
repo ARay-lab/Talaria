@@ -48,7 +48,7 @@ class _IssueTestApi extends TalariaApi {
   int _nextTurnId = 100;
 
   @override
-  Future<List<Message>> getMessages({int limit = 300}) async {
+  Future<List<Message>> getMessages({int limit = 40, int? afterId}) async {
     turns = true;
     atomicInterrupt = true;
     return initialMessages;
@@ -1086,7 +1086,7 @@ void main() {
     expect(idsAfterRefresh, [10, 11, 20, 21]);
     expect(db.storedMessages.keys, isNot(contains(30)));
     expect(db.storedMessages.keys, isNot(contains(31)));
-    expect(db.storedCancelledByServer['http://fake.test'], contains(30));
+    expect(db.storedCancelledByServer[const AppConfig(serverUrl: 'http://fake.test', token: 'tok').cacheKey], contains(30));
 
     // 2. Cold start from cache (even if stale cache still had 30/31) hides them before network finishes.
     db.storedMessages[30] = cancelledQueuedUser;
@@ -1238,7 +1238,7 @@ void main() {
     }));
     await Future<void>.delayed(Duration.zero);
     expect(container.read(chatControllerProvider).messages.map((m) => m.id).toList(), [100, 105]);
-    expect(db.storedCancelledByServer['http://fake.test'], contains(101));
+    expect(db.storedCancelledByServer[const AppConfig(serverUrl: 'http://fake.test', token: 'tok').cacheKey], contains(101));
 
     // Subcase B: C (110) finishes via SSE without cancelled_queued marker, then late WS delivers cancelled_queued -> cleans up 110 & 111.
     chat.accept({
@@ -1270,7 +1270,7 @@ void main() {
     });
     await Future<void>.delayed(Duration.zero);
     expect(container.read(chatControllerProvider).messages.any((m) => m.id == 110 || m.id == 111), isFalse);
-    expect(db.storedCancelledByServer['http://fake.test'], contains(110));
+    expect(db.storedCancelledByServer[const AppConfig(serverUrl: 'http://fake.test', token: 'tok').cacheKey], contains(110));
 
     // Subcase C: Running turn D (120) stopped via SSE (source_type='stopped') stays visible.
     chat.accept({
@@ -1355,7 +1355,7 @@ void main() {
     await container.read(chatControllerProvider.notifier).initialize();
     await Future<void>.delayed(Duration.zero);
     expect(container.read(chatControllerProvider).messages, isEmpty);
-    expect(db.storedCancelledByServer['http://server-a.test'], {30});
+    expect(db.storedCancelledByServer[const AppConfig(serverUrl: 'http://server-a.test', token: 'tok-a').cacheKey], {30});
 
     // 2. Switch to Server B where IDs 30 & 31 are legitimate normal messages.
     activeApi = apiB;
@@ -1366,7 +1366,7 @@ void main() {
     await Future<void>.delayed(Duration.zero);
 
     expect(container.read(chatControllerProvider).messages.map((m) => m.id).toList(), [30, 31]);
-    expect(db.storedCancelledByServer['http://server-b.test'], isEmpty);
+    expect(db.storedCancelledByServer[const AppConfig(serverUrl: 'http://server-b.test', token: 'tok-b').cacheKey], isEmpty);
 
     // Subsequent refresh on Server B keeps 30 & 31 visible.
     await container.read(chatControllerProvider.notifier).refresh();
@@ -1473,8 +1473,8 @@ void main() {
     await Future<void>.delayed(const Duration(milliseconds: 20));
     expect(c1.read(chatControllerProvider).messages.map((m) => m.id).toList(), [1, 2]);
     expect(c1.read(chatControllerProvider).messages.first.contentMd, 'server-B-msg-1');
-    expect(await db.getMeta('cached_messages_server'), 'http://server-b.test');
-    expect((await db.readCachedMessages(serverKey: 'http://server-b.test')).map((m) => m.id).toList(), [1, 2]);
+    expect(await db.getMeta('cached_messages_server'), const AppConfig(serverUrl: 'http://server-b.test', token: 'tok-b').cacheKey);
+    expect((await db.readCachedMessages(serverKey: const AppConfig(serverUrl: 'http://server-b.test', token: 'tok-b').cacheKey)).map((m) => m.id).toList(), [1, 2]);
 
     // 3. Cold start on B: reads only B's cached messages (no legacy A rows).
     final coldGate = Completer<List<Message>>();
@@ -2145,7 +2145,7 @@ class _ControlledRefreshApi extends _IssueTestApi {
   List<Message> nextMessages = const [];
 
   @override
-  Future<List<Message>> getMessages({int limit = 300}) async {
+  Future<List<Message>> getMessages({int limit = 40, int? afterId}) async {
     turns = true;
     atomicInterrupt = true;
     if (nextRefreshGate != null) {
@@ -2166,7 +2166,7 @@ class _FakeMemoryDatabase implements AppDatabase {
   final Map<String, Set<int>> storedCancelledByServer = {};
 
   @override
-  Future<void> cacheMessages(List<Message> messages, {String? serverKey}) async {
+  Future<void> cacheMessages(List<Message> messages, {String? serverKey, int? syncedThrough, bool replace = false}) async {
     if (serverKey != null && serverKey.isNotEmpty) {
       if (currentMessagesServer != serverKey) {
         storedMessages.clear();
@@ -2191,7 +2191,7 @@ class _FakeMemoryDatabase implements AppDatabase {
   }
 
   @override
-  Future<List<Message>> readCachedMessages({int limit = 300, String? serverKey}) async {
+  Future<List<Message>> readCachedMessages({int limit = 40, String? serverKey, int? beforeId}) async {
     if (serverKey != null &&
         serverKey.isNotEmpty &&
         currentMessagesServer != serverKey) {

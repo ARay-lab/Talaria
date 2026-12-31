@@ -164,6 +164,13 @@ class RequestIdentity(BaseModel):
     client_request_id: str | None = Field(default=None, min_length=1, max_length=128)
 
 
+class MessageSearch(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+    query: str = Field(min_length=1, max_length=200)
+    before_id: int | None = Field(default=None, ge=1, le=9223372036854775807)
+    limit: int = Field(default=20, ge=1, le=50)
+
+
 class MessageCreate(RequestIdentity):
     interrupt_turn_id: int | None = Field(default=None, ge=1)
     text: str = ""

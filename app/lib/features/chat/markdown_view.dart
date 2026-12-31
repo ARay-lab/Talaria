@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:markdown/markdown.dart' as md;
 import 'package:material_ui/material_ui.dart';
 
+import '../../core/media_cache.dart';
 import '../../core/links.dart';
 import '../../core/theme.dart';
 import '../../core/ui_primitives.dart';
@@ -954,7 +955,7 @@ class _MarkdownImage extends StatelessWidget {
             )
         else
           ImagePreviewItem(
-            image: NetworkImage(specs[i].src),
+            image: DiskNetworkImage(specs[i].src),
             semanticLabel: specs[i].alt,
           ),
     ];
@@ -1069,8 +1070,8 @@ class _MarkdownImage extends StatelessWidget {
 
     return _frame(
       context,
-      Image.network(
-        src,
+      Image(
+        image: DiskNetworkImage(src),
         fit: BoxFit.cover,
         semanticLabel: alt,
         loadingBuilder: (context, child, progress) =>

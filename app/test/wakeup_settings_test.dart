@@ -137,7 +137,7 @@ class _WakeupTestApi extends TalariaApi {
       const FeedPage(items: [], unreadCount: 0);
 
   @override
-  Future<List<Message>> getMessages({int limit = 300}) async => const [];
+  Future<List<Message>> getMessages({int limit = 40, int? afterId}) async => const [];
 }
 
 void main() {

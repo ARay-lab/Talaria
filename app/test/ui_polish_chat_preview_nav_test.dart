@@ -60,7 +60,7 @@ class _PolishTestApi extends TalariaApi {
   int _nextId = 100;
 
   @override
-  Future<List<Message>> getMessages({int limit = 300}) async => initialMessages;
+  Future<List<Message>> getMessages({int limit = 40, int? afterId}) async => initialMessages;
 
   @override
   Future<ProfileInfo> getProfile() async =>
