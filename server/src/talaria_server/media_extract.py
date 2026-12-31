@@ -12,10 +12,11 @@ import ipaddress
 import logging
 import mimetypes
 import re
+import tempfile
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 from urllib.parse import urljoin, urlsplit
 
 import httpx
@@ -286,14 +287,12 @@ async def _attachment_from_local_path(services: Any, raw_path: str) -> dict[str,
     if stat.st_size > max_bytes:
         logger.info("MEDIA local file rejected: too large")
         return None
-    try:
-        data = resolved.read_bytes()
-    except OSError:
-        return None
-    if len(data) > max_bytes:
-        return None
     mime_type = mimetypes.guess_type(resolved.name)[0] or "application/octet-stream"
-    return await services.save_attachment(resolved.name, mime_type, data)
+    try:
+        with resolved.open("rb") as stream:
+            return await services.save_attachment(resolved.name, mime_type, stream)
+    except (OSError, ValueError):
+        return None
 
 
 # ------------------------------------------------------------------ network
@@ -362,6 +361,7 @@ async def fetch_url_limited(
     timeout: float | None = None,
     allowed_mimes: set[str] | None = None,
     min_bytes: int = 0,
+    destination: BinaryIO | None = None,
 ) -> tuple[bytes, str, str]:
     if not bool(getattr(services.settings, "media_fetch_enabled", True)):
         raise ValueError("远程媒体抓取已关闭")
@@ -401,11 +401,16 @@ async def fetch_url_limited(
                 if int(response.headers.get("content-length") or 0) > max_bytes:
                     raise ValueError("响应体积超过上限")
                 data = bytearray()
+                received = 0
                 async for chunk in response.aiter_bytes():
-                    if len(data) + len(chunk) > max_bytes:
+                    received += len(chunk)
+                    if received > max_bytes:
                         raise ValueError("响应体积超过上限")
-                    data.extend(chunk)
-                if len(data) < min_bytes:
+                    if destination is None:
+                        data.extend(chunk)
+                    else:
+                        await asyncio.to_thread(destination.write, chunk)
+                if received < min_bytes:
                     raise ValueError("响应内容过小")
                 return bytes(data), content_type, current
     raise ValueError("重定向次数过多")
@@ -422,18 +427,20 @@ def _filename_for_image(url: str, mime_type: str, fallback_prefix: str = "image"
     return f"{fallback_prefix}.{suffix}"
 
 
-async def _attachment_from_remote_url(services: Any, url: str) -> dict[str, Any] | None:
-    max_bytes = int(services.settings.max_attachment_bytes)
-    data, content_type, final_url = await fetch_url_limited(
-        services,
-        url,
-        max_bytes=max_bytes,
-        allowed_mimes=set(ALLOWED_IMAGE_MIMES),
-    )
-    if not data:
-        return None
-    filename = _filename_for_image(final_url or url, content_type)
-    return await services.save_attachment(filename, content_type, data)
+async def _attachment_from_remote_url(services: Any, url: str, *, feed=False) -> dict[str, Any] | None:
+    limit = services.settings.max_attachment_bytes
+    if feed:
+        limit = min(limit, 5 * 1024 * 1024)
+    with tempfile.TemporaryFile() as stream:
+        _, content_type, final_url = await fetch_url_limited(
+            services, url, max_bytes=limit, allowed_mimes=set(ALLOWED_IMAGE_MIMES),
+            destination=stream,
+        )
+        if not stream.tell():
+            return None
+        stream.seek(0)
+        filename = _filename_for_image(final_url or url, content_type)
+        return await services.save_attachment(filename, content_type, stream)
 
 
 async def process_media_text(services: Any, text: str) -> MediaExtractionResult:
@@ -628,7 +635,7 @@ async def localize_feed_media(services: Any, media: list[dict[str, Any]]) -> lis
             localized.append(dict(item))
             continue
         try:
-            meta = await _attachment_from_remote_url(services, url)
+            meta = await _attachment_from_remote_url(services, url, feed=True)
         except Exception as exc:  # noqa: BLE001 - keep safe original URL on failure
             logger.info("explicit feed media download skipped: %s", exc)
             meta = None
@@ -654,7 +661,7 @@ async def discover_feed_media(
     if not bool(getattr(services.settings, "media_fetch_enabled", True)):
         return []
     timeout = float(getattr(services.settings, "media_fetch_timeout_seconds", 6.0))
-    max_bytes = int(services.settings.max_attachment_bytes)
+    max_bytes = min(5 * 1024 * 1024, int(services.settings.max_attachment_bytes))
     results: list[dict[str, Any]] = []
     seen_images: set[str] = set()
     seen_pages: set[str] = set()

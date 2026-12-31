@@ -44,7 +44,7 @@ async def patch_profile(payload: ProfilePatch, request: Request):
 @router.post("/api/v1/profile/avatar", dependencies=[Depends(require_auth)])
 async def upload_profile_avatar(request: Request, file: UploadFile = File(...)):
     services = request.app.state.services
-    limit = services.settings.max_attachment_bytes
+    limit = min(services.settings.max_attachment_bytes, 5 * 1024 * 1024)
     data = await file.read(limit + 1)
     if len(data) > limit:
         limit_mb = limit / (1024 * 1024)

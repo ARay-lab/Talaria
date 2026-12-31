@@ -19,6 +19,8 @@ async def share(payload: ShareRequest, request: Request):
         attachments = await services.chat.resolve_attachments(payload.attachment_ids)
     except AttachmentNotFound as exc:
         raise HTTPException(status_code=422, detail=f"Unknown attachment: {exc}") from exc
+    except ValueError as exc:
+        raise HTTPException(413, detail=str(exc)) from exc
 
     try:
         result = await services.share(payload.model_dump(), attachments)

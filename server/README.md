@@ -163,7 +163,7 @@ Images (PNG, JPEG, WebP or GIF) are passed as ACP image blocks. Common text file
 with their path when their encoding is unambiguous (explicit `charset`, UTF-8 BOM, or unique
 strict decode); ambiguous text files and all other formats (such as `.xlsx`, `.pdf`, or larger
 files) are passed to Hermes as metadata and a readable local path.
-Default upload and per-turn limit is 5 MB (`TALARIA_MAX_ATTACHMENT_BYTES`). The selected model must support vision for images.
+Default limits are 100 MiB per file (`TALARIA_MAX_ATTACHMENT_BYTES`), 200 MiB per turn (`TALARIA_MAX_TURN_ATTACHMENT_BYTES`) and 20 files (`TALARIA_MAX_TURN_ATTACHMENTS`). Raise any reverse proxy body limit above 100 MiB to allow multipart overhead. Existing explicit settings override these defaults. Original images are retained, while ACP may receive a compressed preview. The selected model must support vision for images.
 
 ### Inline OpenUI cards & `MEDIA:` extraction
 
@@ -267,7 +267,7 @@ All REST and WS endpoints require Bearer auth. WSS accepts `Authorization` heade
 | `GET /api/v1/attachments/{id}/thumbnail` | Authenticated JPEG preview, up to 384 px |
 | `GET /api/v1/commands`, `POST /api/v1/commands/exec` | Local and advertised ACP commands |
 | `POST /api/v1/interactions` | OpenUI card action / form submission |
-| `POST /api/v1/attachments`, `GET /api/v1/attachments/{id}` | Upload / authenticated download (default 5 MB limit) |
+| `POST /api/v1/attachments`, `GET /api/v1/attachments/{id}` | Upload / authenticated download (default 100 MiB per file) |
 | `POST /api/v1/share` | Share to `chat` (background Hermes turn) |
 | `GET/POST /api/v1/feed`, `PATCH /api/v1/feed/{id}`, `POST /api/v1/feed/{id}/feedback`, `POST /api/v1/feed/{id}/read`, `POST /api/v1/feed/read-batch`, `POST /api/v1/feed/read-all`, `GET /api/v1/feed/feedback/by-topic` | Silent Feed stream, preference feedback (`like`/`dislike`), read state & per-topic stats |
 | `GET/PATCH /api/v1/feed/autonomy`, `DELETE /api/v1/feed/preferences` | Autonomous Feed generation settings, recent runs & taste profile reset |

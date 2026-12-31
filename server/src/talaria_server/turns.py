@@ -542,6 +542,13 @@ class ChatService:
             """, (id_, id_)):
                 raise AttachmentNotFound(id_)
             files.append(item)
+        settings = self.services.settings
+        if len(files) > settings.max_turn_attachments:
+            raise ValueError(f"单轮最多发送 {settings.max_turn_attachments} 个附件")
+        if any(item["size"] > settings.max_attachment_bytes for item in files):
+            raise ValueError("附件超过单文件大小限制")
+        if sum(item["size"] for item in files) > settings.max_turn_attachment_bytes:
+            raise ValueError(f"单轮附件总大小不能超过 {settings.max_turn_attachment_bytes / 1048576:g} MB")
         return files
 
     async def _check_runtime(self, segment):

@@ -33,12 +33,12 @@ async def test_attachment_upload_download_auth_and_size_limit(app, client, auth_
 
 
 @pytest.mark.asyncio
-async def test_attachment_defaults_to_5mb_and_guesses_mime_for_octet_stream(
+async def test_attachment_defaults_to_100mb_and_guesses_mime_for_octet_stream(
     app, client, auth_headers
 ):
     from talaria_server.config import Settings
 
-    assert Settings().max_attachment_bytes == 5 * 1024 * 1024
+    assert Settings().max_attachment_bytes == 100 * 1024 * 1024
 
     r = await client.post(
         "/api/v1/attachments",
@@ -308,3 +308,49 @@ async def test_docker_data_migration_preserves_history_downloads_and_hermes_host
     assert opened_by_hermes[0][1] == legacy_xlsx
     # Original named-volume data remains intact until the operator explicitly removes it.
     assert (old_volume / "talaria.db").is_file()
+
+
+async def test_chat_limits_before_submission(app, client, auth_headers, settings):
+    settings.max_attachment_bytes = 12
+    settings.max_turn_attachment_bytes = 20
+    settings.max_turn_attachments = 2
+    ids = [(await app.state.services.save_attachment(f"{i}.txt", "text/plain", b"x" * 11))["id"]
+           for i in range(3)]
+    for endpoint in ("turns", "share"):
+        for count in (2, 3):
+            result = await client.post("/api/v1/" + endpoint, headers=auth_headers,
+                                       json={"attachment_ids": ids[:count]})
+            assert result.status_code == 413
+    assert not await app.state.db.fetchall("SELECT id FROM messages")
+
+
+async def test_large_upload_and_preview_preserve_original(app, client, auth_headers):
+    import io
+    from PIL import Image
+    from talaria_server.runtime.acp_events import prompt_blocks
+
+    buf = io.BytesIO()
+    Image.new("RGB", (2300, 1100), "blue").save(buf, format="PNG", compress_level=0)
+    original = buf.getvalue()
+    assert len(original) > 5 * 1024**2
+    result = await client.post("/api/v1/attachments", headers=auth_headers,
+                               files={"file": ("large.png", original, "image/png")})
+    assert result.status_code == 201
+    data = result.json()
+    assert data["size"] == len(original)
+    item = await app.state.repo.get_attachment(data["id"])
+    blocks = prompt_blocks(app.state.settings, "", None, None, None, [item])
+    assert blocks[1]["mimeType"] == "image/jpeg"
+    assert len(blocks[1]["data"]) < len(original)
+    preview = await client.get(data["url"] + "?preview=true", headers=auth_headers)
+    assert preview.headers["content-type"] == "image/jpeg"
+    assert (await client.get(data["url"], headers=auth_headers)).content == original
+
+
+async def test_stream_limits_cleanup(app, settings):
+    import io
+    settings.max_attachment_bytes = 1024 * 1024
+    with pytest.raises(ValueError, match="too large"):
+        await app.state.services.save_attachment("oversize.bin", None, io.BytesIO(b"x" * (1024**2+1)))
+    assert not list(settings.attachments_dir.iterdir())
+    assert not await app.state.db.fetchall("SELECT id FROM attachments")

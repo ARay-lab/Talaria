@@ -31,7 +31,9 @@ class Settings:
     wakeup_timeout_seconds: float = 3600.0
     assistant_name: str = "Hermes"
     assistant_avatar_url: str | None = None
-    max_attachment_bytes: int = 5 * 1024 * 1024
+    max_attachment_bytes: int = 100 * 1024 * 1024
+    max_turn_attachment_bytes: int = 200 * 1024 * 1024
+    max_turn_attachments: int = 20
     media_roots: list[Path] = field(default_factory=list)
     media_fetch_enabled: bool = True
     media_fetch_timeout_seconds: float = 6.0
@@ -46,6 +48,8 @@ class Settings:
     mcp_token: str | None = field(default=None, repr=False)
 
     def __post_init__(self):
+        if min(self.max_attachment_bytes, self.max_turn_attachment_bytes, self.max_turn_attachments) <= 0:
+            raise ValueError("Attachment limits must be positive")
         if not self.mcp_internal_url:
             self.mcp_internal_url = f"http://127.0.0.1:{self.port}/mcp"
         self.acp_cwd = self.acp_cwd.expanduser().resolve()
@@ -73,7 +77,9 @@ class Settings:
             wakeup_timeout_seconds=float(os.getenv("TALARIA_WAKEUP_TIMEOUT_SECONDS", "3600")),
             assistant_name=os.getenv("TALARIA_ASSISTANT_NAME", "Hermes"),
             assistant_avatar_url=os.getenv("TALARIA_ASSISTANT_AVATAR_URL"),
-            max_attachment_bytes=int(os.getenv("TALARIA_MAX_ATTACHMENT_BYTES", str(5 * 1024 * 1024))),
+            max_attachment_bytes=int(os.getenv("TALARIA_MAX_ATTACHMENT_BYTES", str(100 * 1024 * 1024))),
+            max_turn_attachment_bytes=int(os.getenv("TALARIA_MAX_TURN_ATTACHMENT_BYTES", str(200 * 1024 * 1024))),
+            max_turn_attachments=int(os.getenv("TALARIA_MAX_TURN_ATTACHMENTS", "20")),
             media_roots=media_roots,
             media_fetch_enabled=_bool_env("TALARIA_MEDIA_FETCH_ENABLED", True),
             media_fetch_timeout_seconds=float(

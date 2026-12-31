@@ -10,7 +10,7 @@ import uuid
 from contextlib import asynccontextmanager, suppress
 from contextvars import ContextVar
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
 from talaria_server.config import Settings
 from talaria_server.db import Event, Repository, utc_now
@@ -327,9 +327,9 @@ class Services:
         self,
         filename: str,
         mime_type: str | None,
-        data: bytes,
+        data: bytes | BinaryIO,
     ) -> dict[str, Any]:
-        if len(data) > self.settings.max_attachment_bytes:
+        if isinstance(data, bytes) and len(data) > self.settings.max_attachment_bytes:
             raise ValueError("attachment too large")
         safe_name = Path(filename or "file").name or "file"
         attachment_id = uuid.uuid4().hex
@@ -359,39 +359,36 @@ class Services:
             os.chmod(self.settings.attachments_dir, 0o750)
         path = self.settings.attachments_dir / f"{attachment_id}{suffix}"
         staged = self._staged_media.get()
-        if os.name == "posix":
-            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o640)
-            if staged is not None:
-                staged[attachment_id] = path
-            with os.fdopen(fd, "wb") as f:
-                f.write(data)
-            os.chmod(path, 0o640)
-        else:
-            if staged is not None:
-                staged[attachment_id] = path
-            path.write_bytes(data)
+        def write_file():
+            size = 0
+            with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o640), "wb") as out:
+                if isinstance(data, bytes):
+                    return out.write(data)
+                while chunk := data.read(512 * 1024):
+                    size += len(chunk)
+                    if size > self.settings.max_attachment_bytes:
+                        raise ValueError("attachment too large")
+                    out.write(chunk)
+            return size
+
         if staged is not None:
-            meta = {
-                "id": attachment_id,
-                "filename": safe_name,
-                "mime_type": type_,
-                "size": len(data),
-                "kind": kind,
-                "created_at": utc_now(),
-            }
-        else:
-            meta = await self.repo.add_attachment(
-                attachment_id, safe_name, type_, len(data), str(path), kind
-            )
-        return {
-            "id": meta["id"],
-            "filename": meta["filename"],
-            "mime_type": meta["mime_type"],
-            "size": meta["size"],
-            "kind": meta["kind"],
-            "created_at": meta["created_at"],
-            "url": f"/api/v1/attachments/{meta['id']}",
-        }
+            staged[attachment_id] = path
+        writer = asyncio.create_task(asyncio.to_thread(write_file))
+        try:
+            size = await asyncio.shield(writer)
+            if staged is None:
+                meta = await self.repo.add_attachment(
+                    attachment_id, safe_name, type_, size, str(path), kind
+                )
+            else:
+                meta = dict(id=attachment_id, filename=safe_name, mime_type=type_,
+                            size=size, kind=kind, created_at=utc_now())
+        except BaseException:
+            await asyncio.gather(writer, return_exceptions=True)
+            if await self.repo.get_attachment(attachment_id) is None:
+                path.unlink(missing_ok=True)
+            raise
+        return public_attachment(meta)
 
     async def get_attachment(self, attachment_id: str) -> dict[str, Any]:
         meta = await self.repo.get_attachment(attachment_id)
