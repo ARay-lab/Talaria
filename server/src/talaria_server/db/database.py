@@ -136,6 +136,10 @@ class Database:
             await conn.execute("ALTER TABLE messages ADD COLUMN content_blocks_json TEXT")
 
         turn_cols = await self._table_columns(conn, "turns")
+        if "outcome" not in turn_cols:
+            await conn.execute("ALTER TABLE turns ADD COLUMN outcome TEXT")
+        if "acp_options_json" not in await self._table_columns(conn, "turn_approvals"):
+            await conn.execute("ALTER TABLE turn_approvals ADD COLUMN acp_options_json TEXT")
         if "injected_context_json" not in turn_cols:
             await conn.execute("ALTER TABLE turns ADD COLUMN injected_context_json TEXT")
         if "queue_order" not in turn_cols:

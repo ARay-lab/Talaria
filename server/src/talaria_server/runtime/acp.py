@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import shlex
 import shutil
 import uuid
@@ -15,6 +16,10 @@ from typing import Any, Awaitable, Callable
 from ..config import Settings
 from ..db import Repository
 from . import RuntimeCapabilities
+from .acp_events import FRAME_LIMIT, events, prompt_blocks
+from .acp_permissions import Permission, preview
+from ..hermes.client import HermesError, HermesApprovalConflict
+from ..hermes.parser import HermesEvent
 
 Handler = Callable[[dict, bool], Awaitable[Any]]
 POLICY = {
@@ -24,7 +29,15 @@ POLICY = {
 }
 
 
-class ACPError(RuntimeError):
+class ACPError(HermesError):
+    pass
+
+
+class ACPUnconfirmed(ACPError):
+    """Observation was lost after a possible submission."""
+
+
+class ACPRejected(ACPError):
     pass
 
 
@@ -51,6 +64,7 @@ class StdioRPC:
 
     def __init__(self, process: asyncio.subprocess.Process, handlers: dict[str, Handler]):
         self.process = process
+        self.connection_generation = uuid.uuid4().hex
         self.handlers = handlers
         self.pending: dict[int, asyncio.Future] = {}
         self.serial = 0
@@ -87,18 +101,37 @@ class StdioRPC:
                 future.exception()
 
     async def _dispatch(self, frame, replay):
+        card = None
         handler = self.handlers.get(frame["method"])
         try:
             if handler:
                 result = await handler(frame.get("params", {}), replay)
+                if isinstance(result, Permission):
+                    card = result
+                    try:
+                        decision = await card.answer
+                    except asyncio.CancelledError:
+                        card.sent.set()
+                        raise
+                    outcome = (dict(outcome="selected", optionId=decision)
+                               if decision else dict(outcome="cancelled"))
+                    result = {"outcome": outcome}
                 reply = {"result": result}
             else:
                 reply = {"error": {"code": -32601, "message": "Unsupported method"}}
         except Exception:
             reply = {"error": {"code": -32603, "message": "Callback failed"}}
         if "id" in frame:
-            with suppress(ACPError):
-                await self._send({"id": frame["id"], **reply})
+            try:
+                async with asyncio.timeout(5):
+                    await self._send({"id": frame["id"], **reply})
+                if card:
+                    card.delivered = True
+            except (TimeoutError, ACPError):
+                pass
+            finally:
+                if card:
+                    card.sent.set()
 
     async def _read(self):
         try:
@@ -109,7 +142,14 @@ class StdioRPC:
                 if "method" in frame:
                     if not isinstance(frame["method"], str):
                         break
+                    if frame["method"] == "session/request_permission" and "id" not in frame:
+                        continue
                     sid = (frame.get("params") or {}).get("sessionId")
+                    # Queue chunks in wire order, including the last chunk before EOF.
+                    # Permission requests wait independently so the reader can progress.
+                    if frame["method"] == "session/update" and "id" not in frame:
+                        await self._dispatch(frame, sid in self.replaying)
+                        continue
                     # Capture at receipt, before a load response can clear replay.
                     task = asyncio.create_task(self._dispatch(frame, sid in self.replaying))
                     self.tasks.add(task)
@@ -122,7 +162,10 @@ class StdioRPC:
                     raw = json.dumps(frame["error"])
                     reason = next((f"{k} {v}" for k, v in POLICY.items() if k in raw),
                                   "ACP request rejected")
-                    future.set_exception(ACPError(reason))
+                    if "outcome_unknown" in raw:
+                        future.set_exception(ACPUnconfirmed("ACP 执行结果未确认"))
+                    else:
+                        future.set_exception(ACPRejected(reason))
                 elif "result" in frame:
                     future.set_result(frame["result"])
                 else:
@@ -169,7 +212,15 @@ class HermesACPBackend:
         if any(secret and secret in arg for arg in self.argv
                for secret in (settings.talaria_token, settings.mcp_token)):
             self.argv = []
-        self.handlers: dict[str, Handler] = {}
+        self.handlers: dict[str, Handler] = {
+            "session/update": self._update,
+            "session/request_permission": self._permission,
+        }
+        self.streams: dict[str, tuple[asyncio.Queue[HermesEvent], str | None]] = {}
+        self.models: dict[str, str] = {}
+        self.commands: dict[str, dict[str, str]] = {}
+        self.commands_updated = asyncio.Event()
+        self.cards: dict[str, tuple[str, Permission]] = {}
         self.rpc: StdioRPC | None = None
         self.agent_capabilities: dict = {}
         self._initialized = False
@@ -185,7 +236,7 @@ class HermesACPBackend:
             self._seen = True
 
     async def capabilities(self):
-        return RuntimeCapabilities(dynamic_mcp=True)
+        return RuntimeCapabilities(dynamic_mcp=True, interactive_approvals=True)
 
     async def diagnostics(self):
         running = bool(self.rpc and self.rpc.running)
@@ -221,7 +272,7 @@ class HermesACPBackend:
             proc = await asyncio.create_subprocess_exec(
                 *self.argv, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.DEVNULL, env=env, cwd=self.settings.acp_cwd,
-                limit=16 * 1024 * 1024,
+                limit=FRAME_LIMIT,
             )
         except (OSError, ValueError):
             raise ACPError("ACP 启动失败，请检查命令和工作目录") from None
@@ -243,6 +294,8 @@ class HermesACPBackend:
             if binding["runtime_backend"] != "acp":
                 raise ACPError("当前段未绑定 ACP")
             current = self._sessions.get(segment_id)
+            if current and current.session_id in self.streams and rebind:
+                raise ACPError("ACP 回合进行中，无法重新绑定")
             try:
                 rpc = await self._connect()
                 if current and segment_id in self._sessions:
@@ -274,7 +327,7 @@ class HermesACPBackend:
         if sid:
             rpc.replaying.add(sid)
             try:
-                await rpc.request("session/load", dict(params, sessionId=sid))
+                result = await rpc.request("session/load", dict(params, sessionId=sid))
             finally:
                 rpc.replaying.discard(sid)
         else:
@@ -286,6 +339,13 @@ class HermesACPBackend:
             await self.repo.bind_acp_session(binding["segment_id"], sid)
         if not rpc.running:
             raise ACPError("ACP connection lost")
+        if isinstance(result, dict):
+            mode = (result.get("modes") or {}).get("currentModeId")
+            if mode and mode not in {"default", "ask"}:
+                raise ACPError("ACP 文件编辑策略必须为 ask，请检查会话配置")
+            model = (result.get("models") or {}).get("currentModelId")
+            if model:
+                self.models[sid] = self.clean(model)
         self.mcp_degraded = not self._seen
         self.reason = "未观测到本次 MCP 工具发现，请检查地址、鉴权后重新绑定" if not self._seen else None
         session = Session(sid, self.mcp_degraded)
@@ -295,6 +355,9 @@ class HermesACPBackend:
     async def _detach(self, session_id):
         if self.rpc and self.rpc.running:
             await self.rpc.request("session/close", {"sessionId": session_id}, timeout=5)
+        self.models.pop(session_id, None)
+        self.commands.pop(session_id, None)
+        self.commands_updated.clear()
         self._sessions = {k: v for k, v in self._sessions.items() if v.session_id != session_id}
         if not self._sessions:
             self.mcp_degraded = None
@@ -312,6 +375,9 @@ class HermesACPBackend:
     async def _shutdown(self):
         self._initialized = False
         self.agent_capabilities = {}
+        self.models.clear()
+        self.commands.clear()
+        self.commands_updated.clear()
         self._sessions.clear()
         self.mcp_degraded = None
         if self.rpc:
@@ -321,3 +387,164 @@ class HermesACPBackend:
     async def close(self):
         async with self._lock:
             await self._shutdown()
+
+    def clean(self, value):
+        text = str(value)
+        for secret in (self.settings.talaria_token, self.settings.mcp_token,
+                       self.settings.hermes_api_key):
+            if secret:
+                text = text.replace(secret, "[redacted]")
+        text = re.sub(r"(?i)\b(bearer|basic)\s+[^\s'\"]+", r"\1 [redacted]", text)
+        return re.sub(r"(?i)((?:\b[\w-]*token|api[_-]?key|password|secret)[\"']?\s*[:=]\s*[\"']?)[^\s,\"']+",
+                      r"\1[redacted]", text)
+
+    async def _update(self, params, replay):
+        sid = params.get("sessionId")
+        update = params.get("update") or {}
+        if update.get("sessionUpdate") == "config_option_update" and not replay:
+            for opt in update.get("configOptions", []):
+                if opt.get("category") == "model" and opt.get("currentValue"):
+                    self.models[sid] = self.clean(opt["currentValue"])
+        elif update.get("sessionUpdate") == "available_commands_update":
+            self.commands[sid] = {
+                c["name"].lstrip("/"): self.clean(c.get("description", ""))
+                for c in update.get("availableCommands", [])
+            }
+            self.commands_updated.set()
+        elif not replay and sid in self.streams:
+            queue, stream_id = self.streams[sid]
+            for event in events(update):
+                if event.kind == "tool_completed":
+                    for key, (owner, card) in list(self.cards.items()):
+                        if owner == stream_id and event.tool_call_id and card.tool_id == event.tool_call_id:
+                            self.dismiss(key)
+                            queue.put_nowait(HermesEvent("approval_resolved", approval={
+                                "request_id": key, "expired": True, "reason": "upstream_closed",
+                            }))
+                if event.kind.startswith("tool_"):
+                    for field in ("tool_name", "arguments", "output", "error"):
+                        if value := getattr(event, field):
+                            setattr(event, field, self.clean(value))
+                queue.put_nowait(event)
+
+    async def _permission(self, params, replay):
+        sid = params.get("sessionId")
+        stream = self.streams.get(sid)
+        if not replay and stream and stream[1] and self.rpc.running:
+            queue, run_id = stream
+            data = preview(params, self.clean)
+            if data["allowed_decisions"]:
+                key = f"acp-{self.rpc.connection_generation}-{uuid.uuid4().hex}"
+                card = Permission(data["allowed_decisions"], (params.get("toolCall") or {}).get("toolCallId"))
+                self.cards[key] = (run_id, card)
+                if data["approval_kind"] == "clarify":
+                    # The current mobile dock renders only the three approval buttons.
+                    # Keep real choice IDs and provide copyable, card-scoped commands.
+                    commands = "\n".join(f"/answer {key[-12:]} {option}" for option in card.options)
+                    data["command"] += "\n复制对应指令回答：\n" + commands
+                data.update(request_id=key, run_id=run_id)
+                queue.put_nowait(HermesEvent("approval_required", approval=data))
+                return card
+        return {"outcome": {"outcome": "cancelled"}}
+
+    def dismiss(self, key):
+        entry = self.cards.pop(key, None)
+        if entry and not entry[1].answer.done():
+            entry[1].answer.set_result(None)
+
+    async def submit_approval(self, run_id, *, decision, request_id, **kwargs):
+        entry = self.cards.get(request_id)
+        if (not entry or entry[0] != run_id or entry[1].answer.done()
+                or not self.rpc or not self.rpc.running
+                or not request_id.startswith(f"acp-{self.rpc.connection_generation}-")):
+            raise HermesApprovalConflict("审批已失效")
+        card = entry[1]
+        if decision not in card.options:
+            raise ValueError("当前请求不支持该选项")
+        card.answer.set_result(decision)
+        await card.sent.wait()
+        if not card.delivered:
+            self.dismiss(request_id)
+            raise ACPError("ACP 审批发送失败，结果未确认")
+
+    async def cancel_turn(self, session_id):
+        if not self.rpc or not self.rpc.running or session_id not in self.streams:
+            raise ACPUnconfirmed("ACP 连接已断开，停止结果未确认")
+        try:
+            async with asyncio.timeout(3):
+                await self.rpc._send(dict(method="session/cancel", params={"sessionId": session_id}))
+        except (TimeoutError, ACPError):
+            raise ACPUnconfirmed("ACP 停止结果未确认") from None
+
+    async def stream_turn(self, session_id, text, *, quote=None, attachments=None,
+                          proactive_context=None, goal_index=None, command=False):
+        blocks = ([dict(type="text", text=text)] if command else
+                  await asyncio.to_thread(prompt_blocks, self.settings, text, quote,
+                                          proactive_context, goal_index, attachments or []))
+        rpc = self.rpc
+        if not rpc or not rpc.running or session_id in self.streams:
+            raise ACPError("ACP 连接不可用或会话忙")
+        if not any(s.session_id == session_id and not s.mcp_degraded for s in self._sessions.values()):
+            raise ACPError("ACP 会话未挂载 MCP")
+        if (any(block["type"] == "image" for block in blocks)
+                and self.agent_capabilities.get("promptCapabilities", {}).get("image") is False):
+            raise ValueError("当前 ACP 后端不支持图片，未发送本轮请求")
+        params = dict(sessionId=session_id, prompt=blocks)
+        if len(json.dumps(params)) + 128 > FRAME_LIMIT:
+            raise ValueError("输入及附件编码后超过 ACP 帧大小限制")
+        queue = asyncio.Queue()
+        run_id = None if command else "acp-" + uuid.uuid4().hex
+        # Let the consumer persist the local correlation ID before any wire submission.
+        yield HermesEvent("started", response_id=run_id)
+        if self.rpc is not rpc or not rpc.running or session_id in self.streams:
+            raise ACPError("ACP 连接已更换，未发送请求")
+        self.streams[session_id] = (queue, run_id)
+
+        async def prompt():
+            try:
+                result = await rpc.request("session/prompt", params, self.settings.hermes_timeout_seconds)
+                reason = result.get("stopReason") if isinstance(result, dict) else None
+                if reason == "end_turn":
+                    terminal = HermesEvent("completed")
+                elif reason == "cancelled":
+                    terminal = HermesEvent("cancelled")
+                elif reason:
+                    terminal = HermesEvent("failed", error="ACP 未正常完成回复")
+                else:
+                    terminal = HermesEvent("outcome_unknown")
+            except ACPRejected:
+                terminal = HermesEvent("failed", error="ACP 拒绝请求")
+            except ACPError:
+                terminal = HermesEvent("outcome_unknown")
+            queue.put_nowait(terminal)
+            return terminal.kind
+
+        task = asyncio.create_task(prompt())
+        confirmed = False
+        try:
+            while True:
+                event = await queue.get()
+                if event.kind in ("completed", "cancelled", "failed", "outcome_unknown"):
+                    confirmed = event.kind != "outcome_unknown"
+                    break
+                yield event
+        except (asyncio.CancelledError, GeneratorExit):
+            if not task.done():
+                await self.cancel_turn(session_id)
+            elif not task.cancelled() and task.result() == "outcome_unknown":
+                raise ACPUnconfirmed("ACP 执行结果未确认") from None
+            raise
+        finally:
+            if not task.done():
+                task.cancel()
+            self.streams.pop(session_id, None)
+            for key, (owner, _) in list(self.cards.items()):
+                if owner == run_id:
+                    self.dismiss(key)
+            await asyncio.gather(task, return_exceptions=True)
+            # Late chunks cannot be attributed to the next turn on this observer.
+            if not confirmed:
+                async with self._lock:
+                    if self.rpc is rpc:
+                        await self._shutdown()
+        yield event

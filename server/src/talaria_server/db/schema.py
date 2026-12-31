@@ -33,6 +33,7 @@ CREATE TABLE IF NOT EXISTS turns (
     interaction_id INTEGER REFERENCES interactions(id),
     card_id TEXT UNIQUE,
     queue_order INTEGER,
+    outcome TEXT,
     injected_context_json TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_turns_status ON turns(status);
@@ -47,6 +48,7 @@ CREATE TABLE IF NOT EXISTS turn_approvals (
     description TEXT NOT NULL DEFAULT '',
     why TEXT NOT NULL DEFAULT '',
     pattern_key TEXT NOT NULL DEFAULT '',
+    acp_options_json TEXT,
     allow_session INTEGER NOT NULL DEFAULT 1,
     status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','resolved','expired','cancelled')),
     decision TEXT,

@@ -201,7 +201,7 @@ class TurnReorder(BaseModel):
 class TurnApprovalCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    decision: Literal["allow_once", "allow_session", "deny"]
+    decision: str = Field(pattern=r"^(allow_once|allow_session|deny|choice-[0-9]+|skip)$")
     approval_id: str | None = Field(default=None, min_length=1, max_length=256)
     request_id: str | None = Field(default=None, min_length=1, max_length=256)
 

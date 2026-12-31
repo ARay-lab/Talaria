@@ -246,4 +246,6 @@ async def test_unconfirmed_acp_turn_never_recovers_over_http(foundation, monkeyp
     monkeypatch.setattr(services.hermes, "get_response", forbidden)
     monkeypatch.setattr(services.hermes, "stop_run", forbidden)
     await services.chat.recover_pending()
-    assert (await services.chat.status(message["id"]))["result_id"] is None
+    status = await services.chat.status(message["id"])
+    assert status["result_id"] and status["outcome"] == "outcome_unknown"
+    assert "未确认" in status["result"]["content_md"]
