@@ -22,7 +22,7 @@ Widget _bubbleHarness(Message message, {ThemeData? theme}) {
 }
 
 void main() {
-  testWidgets('ToolCapsule expands on tap and auto-collapses when tool completes', (tester) async {
+  testWidgets('ToolCapsule expands on tap and stays open when tool completes', (tester) async {
     final running = ToolTraceEntry(
       id: 't1',
       name: 'terminal',
@@ -55,11 +55,7 @@ void main() {
       finishedAt: '2026-12-26T10:00:02.000Z',
     )));
     await tester.pump();
-    expect(find.text('参数'), findsNothing);
-    expect(find.text('结果'), findsNothing);
-
-    await tester.tap(find.textContaining('terminal'));
-    await tester.pump();
+    expect(find.text('参数'), findsOneWidget);
     expect(find.text('结果'), findsOneWidget);
     expect(find.textContaining('README.md'), findsOneWidget);
   });

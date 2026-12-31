@@ -4,6 +4,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 
+import '../../core/ui_primitives.dart';
+import '../../core/error_format.dart';
 import '../../core/brand.dart';
 import '../../core/config.dart';
 import '../../core/native_bridge.dart';
@@ -11,7 +13,8 @@ import '../../core/providers.dart';
 import '../../core/theme.dart';
 
 class ShareIntakeSheet extends ConsumerStatefulWidget {
-  const ShareIntakeSheet({super.key, required this.content});
+  const ShareIntakeSheet({super.key, required this.content, this.onSettings});
+  final VoidCallback? onSettings;
 
   final SharedContent content;
 
@@ -28,6 +31,7 @@ class _ShareIntakeSheetState extends ConsumerState<ShareIntakeSheet> {
   String? _lastTarget;
   final _uploaded = <String, String>{};
   String? _error;
+  String? _detail;
 
   String _newRequestId() => '${DateTime.now().microsecondsSinceEpoch}-${++_seq}';
 
@@ -59,10 +63,7 @@ class _ShareIntakeSheetState extends ConsumerState<ShareIntakeSheet> {
         final file = File(path);
         if (!await file.exists()) continue;
         final bytes = await file.readAsBytes();
-        final uploaded = await api.uploadAttachment(
-          filename: p.basename(path),
-          bytes: bytes,
-        );
+        final uploaded = await api.uploadAttachment(filename: p.basename(path), bytes: bytes);
         _uploaded[path] = uploaded.id;
         attachmentIds.add(uploaded.id);
       }
@@ -73,7 +74,10 @@ class _ShareIntakeSheetState extends ConsumerState<ShareIntakeSheet> {
       final response = await api.share(
         requestId: _requestId,
         target: target,
-        text: widget.content.text,
+        text: {
+          widget.content.subject.trim(),
+          widget.content.text.trim(),
+        }.where((part) => part.isNotEmpty).join('\n'),
         url: widget.content.url.isEmpty ? null : widget.content.url,
         note: _note.text.trim().isEmpty ? null : _note.text.trim(),
         attachmentIds: attachmentIds,
@@ -85,7 +89,8 @@ class _ShareIntakeSheetState extends ConsumerState<ShareIntakeSheet> {
       if (mounted) {
         setState(() {
           _sendingTarget = null;
-          _error = '发送失败：$e';
+          _detail = e.toString();
+          _error = formatUserError(e, prefix: '发送失败');
         });
       }
     }
@@ -102,160 +107,152 @@ class _ShareIntakeSheetState extends ConsumerState<ShareIntakeSheet> {
     final assistantAvatar = effectiveAssistantAvatar(config, profile);
     final content = widget.content;
 
-    return Padding(
-      padding: EdgeInsets.fromLTRB(
-        20,
-        4,
-        20,
-        MediaQuery.viewInsetsOf(context).bottom + 20,
-      ),
-      child: SingleChildScrollView(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Row(
-              children: [
-                AssistantAvatar(
-                  avatarUrl: assistantAvatar,
-                  size: 36,
-                  elevated: false,
-                  circular: true,
-                ),
-                const SizedBox(width: 11),
-                Expanded(
-                  child: Text(
-                    '分享给 $assistantName',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
-                  ),
-                ),
-                IconButton(
-                  tooltip: '取消',
-                  onPressed: _busy ? null : () => Navigator.of(context).pop(),
-                  icon: Icon(Icons.close_rounded, color: palette.textSubtle, size: 20),
-                ),
-              ],
-            ),
-            const SizedBox(height: 14),
-            Container(
-              padding: const EdgeInsets.all(15),
-              decoration: BoxDecoration(
-                color: palette.surfaceSoft,
-                borderRadius: BorderRadius.circular(20),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
+    return PopScope(
+      canPop: !_busy,
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(20, 4, 20, MediaQuery.viewInsetsOf(context).bottom + 20),
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
                 children: [
-                  if (content.subject.trim().isNotEmpty)
-                    Padding(
-                      padding: const EdgeInsets.only(bottom: 6),
-                      child: Text(
-                        content.subject.trim(),
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w700),
-                      ),
-                    ),
-                  if (content.text.trim().isNotEmpty)
-                    Text(
-                      content.text.trim(),
-                      maxLines: 5,
+                  AssistantAvatar(avatarUrl: assistantAvatar, size: 36, elevated: false, circular: true),
+                  const SizedBox(width: 11),
+                  Expanded(
+                    child: Text(
+                      '分享给 $assistantName',
+                      maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: textTheme.bodyMedium?.copyWith(height: 1.45),
+                      style: textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
                     ),
-                  if (content.url.trim().isNotEmpty)
-                    Padding(
-                      padding: const EdgeInsets.only(top: 6),
-                      child: Text(
-                        content.url.trim(),
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: textTheme.bodySmall?.copyWith(color: palette.accent),
-                      ),
-                    ),
-                  if (content.filePaths.isNotEmpty)
-                    Padding(
-                      padding: const EdgeInsets.only(top: 8),
-                      child: Wrap(
-                        spacing: 6,
-                        runSpacing: 6,
-                        children: [
-                          for (final path in content.filePaths)
-                            Chip(
-                              backgroundColor: palette.elevated,
-                              side: BorderSide.none,
-                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(999)),
-                              avatar: Icon(Icons.attach_file_rounded, size: 15, color: palette.accent),
-                              label: Text(p.basename(path), overflow: TextOverflow.ellipsis),
-                              visualDensity: VisualDensity.compact,
-                            ),
-                        ],
-                      ),
-                    ),
+                  ),
+                  IconButton(
+                    tooltip: '取消',
+                    onPressed: _busy ? null : () => Navigator.of(context).pop(),
+                    icon: Icon(Icons.close_rounded, color: palette.textSubtle, size: 20),
+                  ),
                 ],
               ),
-            ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: _note,
-              enabled: !_busy,
-              onChanged: (_) => _requestId = _newRequestId(),
-              decoration: const InputDecoration(
-                labelText: '附言（可选）',
-                hintText: '添加说明…',
-              ),
-              maxLines: 2,
-            ),
-            if (_error != null) ...[
-              const SizedBox(height: 10),
+              const SizedBox(height: 14),
               Container(
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                padding: const EdgeInsets.all(15),
                 decoration: BoxDecoration(
-                  color: palette.dangerSoft,
-                  borderRadius: BorderRadius.circular(14),
+                  color: palette.surfaceSoft,
+                  borderRadius: BorderRadius.circular(20),
                 ),
-                child: Text(
-                  _error!,
-                  style: textTheme.bodySmall?.copyWith(color: palette.danger),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (content.subject.trim().isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 6),
+                        child: Text(
+                          content.subject.trim(),
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w700),
+                        ),
+                      ),
+                    if (content.text.trim().isNotEmpty)
+                      Text(
+                        content.text.trim(),
+                        maxLines: 5,
+                        overflow: TextOverflow.ellipsis,
+                        style: textTheme.bodyMedium?.copyWith(height: 1.45),
+                      ),
+                    if (content.url.trim().isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 6),
+                        child: Text(
+                          content.url.trim(),
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: textTheme.bodySmall?.copyWith(color: palette.accent),
+                        ),
+                      ),
+                    if (content.filePaths.isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 8),
+                        child: Wrap(
+                          spacing: 6,
+                          runSpacing: 6,
+                          children: [
+                            for (final path in content.filePaths)
+                              Chip(
+                                backgroundColor: palette.elevated,
+                                side: BorderSide.none,
+                                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(999)),
+                                avatar: Icon(Icons.attach_file_rounded, size: 15, color: palette.accent),
+                                label: Text(p.basename(path), overflow: TextOverflow.ellipsis),
+                                visualDensity: VisualDensity.compact,
+                              ),
+                          ],
+                        ),
+                      ),
+                  ],
                 ),
               ),
-            ],
-            if (!configured) ...[
               const SizedBox(height: 12),
+              TextField(
+                controller: _note,
+                enabled: !_busy,
+                onChanged: (_) => _requestId = _newRequestId(),
+                decoration: const InputDecoration(labelText: '附言（可选）', hintText: '添加说明…'),
+                maxLines: 2,
+              ),
+              if (_error != null) ...[
+                const SizedBox(height: 10),
+                TalariaFloatingBanner(
+                  message: _error!,
+                  detail: _detail,
+                  onClose: () => setState(() => _error = null),
+                ),
+              ],
+              if (!configured) ...[
+                const SizedBox(height: 12),
+                FilledButton.tonalIcon(
+                  onPressed: _busy
+                      ? null
+                      : widget.onSettings ?? () => Navigator.of(context).pop('settings'),
+                  icon: const Icon(Icons.tune_rounded, size: 17),
+                  label: const Text('去设置服务器'),
+                ),
+              ],
+              const SizedBox(height: 16),
+              FilledButton.icon(
+                onPressed: _busy || !configured ? null : () => _send('chat'),
+                style: FilledButton.styleFrom(padding: const EdgeInsets.symmetric(vertical: 14)),
+                icon: _sendingTarget == 'chat'
+                    ? const SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.send_rounded, size: 17),
+                label: const Text('发给助手'),
+              ),
+              const SizedBox(height: 10),
               FilledButton.tonalIcon(
-                onPressed: _busy ? null : () => Navigator.of(context).pop('settings'),
-                icon: const Icon(Icons.tune_rounded, size: 17),
-                label: const Text('去设置服务器'),
+                style: FilledButton.styleFrom(
+                  backgroundColor: palette.surfaceSoft,
+                  foregroundColor: palette.textPrimary,
+                  padding: const EdgeInsets.symmetric(vertical: 13),
+                ),
+                onPressed: _busy || !configured ? null : () => _send('space'),
+                icon: _sendingTarget == 'space'
+                    ? const SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.folder_outlined, size: 17),
+                label: const Text('存入空间'),
               ),
             ],
-            const SizedBox(height: 16),
-            FilledButton.icon(
-              onPressed: _busy || !configured ? null : () => _send('chat'),
-              style: FilledButton.styleFrom(
-                padding: const EdgeInsets.symmetric(vertical: 14),
-              ),
-              icon: _sendingTarget == 'chat'
-                  ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
-                  : const Icon(Icons.send_rounded, size: 17),
-              label: const Text('发给助手'),
-            ),
-            const SizedBox(height: 10),
-            FilledButton.tonalIcon(
-              style: FilledButton.styleFrom(
-                backgroundColor: palette.surfaceSoft,
-                foregroundColor: palette.textPrimary,
-                padding: const EdgeInsets.symmetric(vertical: 13),
-              ),
-              onPressed: _busy || !configured ? null : () => _send('space'),
-              icon: _sendingTarget == 'space'
-                  ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
-                  : const Icon(Icons.folder_outlined, size: 17),
-              label: const Text('存入空间'),
-            ),
-          ],
+          ),
         ),
       ),
     );

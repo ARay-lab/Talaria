@@ -8,6 +8,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../core/links.dart';
 import '../../core/theme.dart';
+import '../../core/ui_primitives.dart';
 import 'image_preview.dart';
 
 class MarkdownView extends StatelessWidget {
@@ -283,10 +284,10 @@ List<Widget> _buildBlocks(
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                SizedBox(
-                  width: 22,
+                ConstrainedBox(
+                  constraints: const BoxConstraints(minWidth: 22),
                   child: Padding(
-                    padding: const EdgeInsets.only(top: 1),
+                    padding: const EdgeInsets.only(top: 1, right: 6),
                     child: checkbox != null
                         ? Icon(
                             checkbox
@@ -577,7 +578,9 @@ class _MarkdownTable extends StatelessWidget {
     final p = context.talaria;
 
     return Container(
+      clipBehavior: Clip.antiAlias,
       decoration: BoxDecoration(
+        border: Border.all(color: p.hairline),
         color: p.elevated,
         borderRadius: BorderRadius.circular(16),
       ),
@@ -610,10 +613,7 @@ class _MarkdownTable extends StatelessWidget {
                               child: SelectionArea(
                                 child: SingleChildScrollView(
                                   padding: const EdgeInsets.all(16),
-                                  child: SingleChildScrollView(
-                                    scrollDirection: Axis.horizontal,
-                                    child: _buildTable(context, headerRow.cells, body, columns),
-                                  ),
+                                  child: _buildTable(context, headerRow.cells, body, columns),
                                 ),
                               ),
                             ),
@@ -626,11 +626,7 @@ class _MarkdownTable extends StatelessWidget {
               ),
             ),
           ),
-          SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.fromLTRB(10, 0, 10, 10),
-            child: table,
-          ),
+          table,
         ],
       ),
     );
@@ -643,44 +639,25 @@ class _MarkdownTable extends StatelessWidget {
     int columns,
   ) {
     final p = context.talaria;
-    final cellStyle = baseStyle.copyWith(fontSize: (baseStyle.fontSize ?? 14) * 0.9);
-    return DataTable(
-      headingRowHeight: 38,
-      dataRowMinHeight: 36,
-      dataRowMaxHeight: 72,
-      horizontalMargin: 10,
-      columnSpacing: 20,
-      dividerThickness: 0.7,
-      headingRowColor: WidgetStatePropertyAll(p.surfaceSoft),
-      columns: [
+    List<Widget> cells(List<md.Element> values, {bool header = false}) {
+      final style = baseStyle.copyWith(
+        fontSize: header ? 12 : 13,
+        height: 1.45,
+        color: header ? p.textMuted : p.textPrimary,
+        fontWeight: header ? FontWeight.w700 : FontWeight.normal,
+        fontFeatures: const [FontFeature.tabularFigures()],
+      );
+      return [
         for (var i = 0; i < columns; i++)
-          DataColumn(
-            label: i < headers.length
-                ? _RichParagraph(
-                    spans: _inlineSpans(
-                      context,
-                      _childrenOf(headers[i]),
-                      cellStyle.copyWith(fontWeight: FontWeight.w700),
-                    ),
-                  )
-                : const Text(''),
-          ),
-      ],
-      rows: [
-        for (final row in body)
-          DataRow(
-            cells: [
-              for (var i = 0; i < columns; i++)
-                DataCell(
-                  i < row.cells.length
-                      ? _RichParagraph(
-                          spans: _inlineSpans(context, _childrenOf(row.cells[i]), cellStyle),
-                        )
-                      : const Text(''),
-                ),
-            ],
-          ),
-      ],
+          i < values.length
+              ? _RichParagraph(spans: _inlineSpans(context, _childrenOf(values[i]), style))
+              : const Text(''),
+      ];
+    }
+
+    return CompactTable(
+      headers: cells(headers, header: true),
+      rows: [for (final row in body) cells(row.cells)],
     );
   }
 }
@@ -738,14 +715,15 @@ class _CodeBlockViewState extends State<CodeBlockView> {
               padding: const EdgeInsets.fromLTRB(14, 4, 4, 0),
               child: Row(
                 children: [
-                  Text(
-                    widget.language.isEmpty ? 'code' : widget.language,
-                    style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                          color: p.textSubtle,
-                          fontWeight: FontWeight.w600,
-                        ),
+                  Expanded(
+                    child: Text(
+                      widget.language.isEmpty ? 'code' : widget.language,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.labelSmall
+                          ?.copyWith(color: p.textSubtle, fontWeight: FontWeight.w600),
+                    ),
                   ),
-                  const Spacer(),
                   IconButton(
                     tooltip: _wrap ? '取消自动换行' : '自动换行',
                     visualDensity: VisualDensity.compact,

@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'api_client.dart';
 import 'config.dart';
 import 'db/app_database.dart';
+import 'error_format.dart';
 import 'models.dart';
 
 final apiProvider = Provider<TalariaApi?>((ref) {
@@ -182,6 +183,7 @@ class ChatState {
     this.submittingApproval = false,
     this.submittingApprovalDecision,
     this.error,
+    this.errorDetail,
   });
 
   final int generation;
@@ -204,6 +206,7 @@ class ChatState {
   final bool submittingApproval;
   final String? submittingApprovalDecision;
   final String? error;
+  final String? errorDetail;
 
   bool get isEmpty => messages.isEmpty && !streaming;
 
@@ -231,7 +234,8 @@ class ChatState {
     bool? submittingApproval,
     String? submittingApprovalDecision,
     bool clearSubmittingApprovalDecision = false,
-    String? error,
+    Object? error,
+    String? errorPrefix,
     bool clearError = false,
   }) {
     return ChatState(
@@ -258,7 +262,12 @@ class ChatState {
       submittingApprovalDecision: clearSubmittingApprovalDecision
           ? null
           : (submittingApprovalDecision ?? this.submittingApprovalDecision),
-      error: clearError ? null : (error ?? this.error),
+      error: clearError
+          ? null
+          : error == null
+          ? this.error
+          : formatUserError(error, prefix: errorPrefix),
+      errorDetail: clearError ? null : error?.toString() ?? errorDetail,
     );
   }
 }
@@ -314,7 +323,7 @@ class ChatController extends Notifier<ChatState> {
 
   void setOnline(bool value) {
     if (value && !state.online && state.activity == '等待恢复') _subscribe();
-    if (state.online != value) state = state.copyWith(online: value);
+    if (state.online != value) state = state.copyWith(online: value, clearError: value);
   }
 
   void clearError() => state = state.copyWith(clearError: true);
@@ -534,7 +543,7 @@ class ChatController extends Notifier<ChatState> {
         ),
       );
     } catch (e) {
-      if (_current(gen)) state = state.copyWith(loading: false, error: '加载消息失败：$e');
+      if (_current(gen)) state = state.copyWith(loading: false, error: e, errorPrefix: '加载消息失败');
     }
   }
 
@@ -980,7 +989,7 @@ class ChatController extends Notifier<ChatState> {
         state = state.copyWith(
           submittingApproval: false,
           clearSubmittingApprovalDecision: true,
-          error: e.message,
+          error: e,
         );
         try {
           final latest = await _queryTurn(api, approval.turnId);
@@ -991,7 +1000,8 @@ class ChatController extends Notifier<ChatState> {
       state = state.copyWith(
         submittingApproval: false,
         clearSubmittingApprovalDecision: true,
-        error: '提交审批失败：${e.message}',
+        error: e,
+        errorPrefix: '提交审批失败',
       );
       return false;
     } catch (e) {
@@ -999,7 +1009,8 @@ class ChatController extends Notifier<ChatState> {
         state = state.copyWith(
           submittingApproval: false,
           clearSubmittingApprovalDecision: true,
-          error: '提交审批失败：$e',
+          error: e,
+          errorPrefix: '提交审批失败',
         );
       }
       return false;
@@ -1466,7 +1477,7 @@ class ChatController extends Notifier<ChatState> {
       }
       return true;
     } catch (e) {
-      if (_current(gen)) state = state.copyWith(error: '发送未确认，请核对后重试：$e');
+      if (_current(gen)) state = state.copyWith(error: e, errorPrefix: '发送未确认，请核对后重试');
       return false;
     } finally {
       if (_current(gen)) state = state.copyWith(accepting: false);
@@ -1493,7 +1504,7 @@ class ChatController extends Notifier<ChatState> {
       await refresh();
       return true;
     } catch (e) {
-      if (_current(gen)) state = state.copyWith(error: e is TimeoutException ? '指令超时，请先核对执行结果' : '$e');
+      if (_current(gen)) state = state.copyWith(error: e is TimeoutException ? '指令超时，请先核对执行结果' : e);
       return false;
     } finally {
       if (_current(gen)) state = state.copyWith(command: '');
@@ -1524,7 +1535,7 @@ class ChatController extends Notifier<ChatState> {
         }
       }
     } catch (e) {
-      if (_current(gen)) state = state.copyWith(error: '停止未确认：$e', activity: '');
+      if (_current(gen)) state = state.copyWith(error: e, errorPrefix: '停止未确认', activity: '');
     }
   }
 
@@ -1568,12 +1579,9 @@ class ChatController extends Notifier<ChatState> {
             for (final id in liveQueued)
               if (!previousTurns.contains(id)) id,
           ];
-          state = state.copyWith(
-            turns: [currentActive, ...restored],
-            error: '调整排队顺序失败：$e',
-          );
+          state = state.copyWith(turns: [currentActive, ...restored], error: e, errorPrefix: '调整排队顺序失败');
         } else {
-          state = state.copyWith(error: '调整排队顺序失败：$e');
+          state = state.copyWith(error: e, errorPrefix: '调整排队顺序失败');
         }
       }
       return false;
@@ -1654,7 +1662,7 @@ class ChatController extends Notifier<ChatState> {
       }
       return true;
     } catch (e) {
-      if (_current(gen)) state = state.copyWith(error: '立即发送失败：$e');
+      if (_current(gen)) state = state.copyWith(error: e, errorPrefix: '立即发送失败');
       return false;
     }
   }
@@ -1699,6 +1707,7 @@ class FeedState {
     this.unreadCount = 0,
     this.loading = false,
     this.error,
+    this.errorDetail,
   });
 
   final int generation;
@@ -1706,13 +1715,15 @@ class FeedState {
   final int unreadCount;
   final bool loading;
   final String? error;
+  final String? errorDetail;
 
   FeedState copyWith({
     int? generation,
     List<FeedItem>? items,
     int? unreadCount,
     bool? loading,
-    String? error,
+    Object? error,
+    String? errorPrefix,
     bool clearError = false,
   }) {
     return FeedState(
@@ -1720,7 +1731,12 @@ class FeedState {
       items: items ?? this.items,
       unreadCount: unreadCount ?? this.unreadCount,
       loading: loading ?? this.loading,
-      error: clearError ? null : (error ?? this.error),
+      error: clearError
+          ? null
+          : error == null
+          ? this.error
+          : formatUserError(error, prefix: errorPrefix),
+      errorDetail: clearError ? null : error?.toString() ?? errorDetail,
     );
   }
 }
@@ -1898,10 +1914,7 @@ class FeedController extends Notifier<FeedState> {
       _scheduleCache(FeedPage(items: visible, unreadCount: unread), gen, serverKey);
     } catch (e) {
       if (_current(gen) && reqSeq == _refreshSeq) {
-        state = state.copyWith(
-          loading: false,
-          error: preserveError && state.error != null ? state.error : '$e',
-        );
+        state = state.copyWith(loading: false, error: preserveError && state.error != null ? null : e);
       }
     }
   }
@@ -2112,7 +2125,7 @@ class FeedController extends Notifier<FeedState> {
         preserveExistingError: true,
       );
     } catch (e) {
-      if (_current(gen)) state = state.copyWith(error: '$e');
+      if (_current(gen)) state = state.copyWith(error: e);
     } finally {
       _endItemMutation(item.id, gen);
     }
@@ -2278,12 +2291,12 @@ class FeedController extends Notifier<FeedState> {
             return false;
           }
           if (_current(gen)) {
-            state = state.copyWith(error: '$e');
+            state = state.copyWith(error: e);
             if (e.statusCode == 409) _refreshNeededAfterMutations = true;
           }
           return false;
         } catch (e) {
-          if (_current(gen)) state = state.copyWith(error: '$e');
+          if (_current(gen)) state = state.copyWith(error: e);
           return false;
         } finally {
           _endItemMutation(item.id, gen);
@@ -2355,12 +2368,12 @@ class FeedController extends Notifier<FeedState> {
               return false;
             }
             if (_current(gen)) {
-              state = state.copyWith(error: '$e');
+              state = state.copyWith(error: e);
               if (e.statusCode == 409) _refreshNeededAfterMutations = true;
             }
             return false;
           } catch (e) {
-            if (_current(gen)) state = state.copyWith(error: '$e');
+            if (_current(gen)) state = state.copyWith(error: e);
             return false;
           } finally {
             _endItemMutation(item.id, gen);
@@ -2388,7 +2401,7 @@ class FeedController extends Notifier<FeedState> {
       if (!_current(gen)) return;
       _applyFieldMutation(updated, opSeq: opSeq, ownedFields: fields, gen: gen, serverKey: serverKey);
     } catch (e) {
-      if (_current(gen)) state = state.copyWith(error: '$e');
+      if (_current(gen)) state = state.copyWith(error: e);
     } finally {
       _endItemMutation(item.id, gen);
     }
@@ -2413,7 +2426,7 @@ class FeedController extends Notifier<FeedState> {
         serverKey: serverKey,
       );
     } catch (e) {
-      if (_current(gen)) state = state.copyWith(error: '$e');
+      if (_current(gen)) state = state.copyWith(error: e);
     } finally {
       _endItemMutation(item.id, gen);
     }
@@ -2434,6 +2447,7 @@ class GoalsState {
     this.archivedLoading = false,
     this.archivedError,
     this.error,
+    this.errorDetail,
     this.details = const {},
   });
 
@@ -2447,6 +2461,7 @@ class GoalsState {
   final bool archivedLoading;
   final String? archivedError;
   final String? error;
+  final String? errorDetail;
   final Map<int, GoalDetail> details;
 
   GoalsState copyWith({
@@ -2460,7 +2475,8 @@ class GoalsState {
     bool? archivedLoading,
     String? archivedError,
     bool clearArchivedError = false,
-    String? error,
+    Object? error,
+    String? errorPrefix,
     bool clearError = false,
     Map<int, GoalDetail>? details,
   }) {
@@ -2474,7 +2490,12 @@ class GoalsState {
       loading: loading ?? this.loading,
       archivedLoading: archivedLoading ?? this.archivedLoading,
       archivedError: clearArchivedError ? null : (archivedError ?? this.archivedError),
-      error: clearError ? null : (error ?? this.error),
+      error: clearError
+          ? null
+          : error == null
+          ? this.error
+          : formatUserError(error, prefix: errorPrefix),
+      errorDetail: clearError ? null : error?.toString() ?? errorDetail,
       details: details ?? this.details,
     );
   }
@@ -2497,6 +2518,7 @@ List<GoalItem> _sortedGoals(List<GoalItem> items) {
 }
 
 class GoalsController extends Notifier<GoalsState> {
+  void clearError() => state = state.copyWith(clearError: true);
   bool _initialized = false;
   int _generation = 0;
   int _refreshSeq = 0;
@@ -2640,7 +2662,7 @@ class GoalsController extends Notifier<GoalsState> {
       await _cacheGoals(result, 'archived', serverKey, gen);
     } catch (e) {
       if (current()) {
-        state = state.copyWith(archivedLoading: false, archivedError: '$e');
+        state = state.copyWith(archivedLoading: false, archivedError: formatUserError(e));
       }
     }
   }
@@ -2729,10 +2751,7 @@ class GoalsController extends Notifier<GoalsState> {
       await _cacheGoals(result, filter, serverKey, gen);
     } catch (e) {
       if (_current(gen) && reqSeq == _refreshSeq) {
-        state = state.copyWith(
-          loading: false,
-          error: preserveError && state.error != null ? state.error : '$e',
-        );
+        state = state.copyWith(loading: false, error: preserveError && state.error != null ? null : e);
       }
     }
   }
@@ -2764,7 +2783,7 @@ class GoalsController extends Notifier<GoalsState> {
     } catch (_) {}
   }
 
-  Future<void> loadDetail(int goalId, {bool refreshDetail = true}) async {
+  Future<void> loadDetail(int goalId, {bool refreshDetail = true, bool reportFailure = false}) async {
     final gen = _generation;
     final serverKey = _serverKey();
     if (!state.details.containsKey(goalId) &&
@@ -2788,7 +2807,10 @@ class GoalsController extends Notifier<GoalsState> {
     }
     if (!refreshDetail) return;
     final api = _api();
-    if (api == null) return;
+    if (api == null) {
+      if (reportFailure) throw Exception('请先配置服务器');
+      return;
+    }
     try {
       final response = await api.getGoal(goalId);
       if (!_current(gen)) return;
@@ -2804,10 +2826,10 @@ class GoalsController extends Notifier<GoalsState> {
       if (detail.goal.parentId == null) {
         items = _applyGoalToList(items, detail.goal, state.filter);
       }
-      state = state.copyWith(details: details, items: items, clearError: true);
+      state = state.copyWith(details: details, items: items);
       await _cacheDetail(detail, serverKey, gen);
     } catch (e) {
-      if (_current(gen)) state = state.copyWith(error: '$e');
+      if (_current(gen) && reportFailure) rethrow;
     }
   }
 
@@ -2845,7 +2867,7 @@ class GoalsController extends Notifier<GoalsState> {
       );
       await _cacheDetail(updated, serverKey, gen);
     } catch (e) {
-      if (_current(gen)) state = state.copyWith(error: '$e');
+      if (_current(gen)) rethrow;
     } finally {
       _loadingMore.remove(goalId);
     }
@@ -3369,7 +3391,7 @@ class GoalsController extends Notifier<GoalsState> {
     }
     state = next;
     _schedulePersistCache();
-    if (type.startsWith('goal.')) unawaited(refresh(preserveError: true));
+    if (type.startsWith('goal.')) unawaited(refresh());
   }
 }
 

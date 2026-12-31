@@ -368,7 +368,10 @@ void main() {
     expect(avatar.avatarUrl, '/api/v1/attachments/old.png');
 
     await tester.enterText(find.byType(TextField).first, '新名字');
-    await tester.tap(find.text('恢复默认'));
+    await tester.tap(find.byType(AssistantAvatar).first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('恢复默认头像'));
+    await tester.pumpAndSettle();
     await tester.pump();
     await tester.ensureVisible(find.text('保存形象设置'));
     await tester.tap(find.text('保存形象设置'));
@@ -422,7 +425,7 @@ void main() {
 
     health.applyEvent({'hermes_reachable': true, 'hermes_status': 'ok'});
     await tester.pump();
-    expect(find.textContaining('在线'), findsOneWidget);
+    expect(find.textContaining('· 正常'), findsOneWidget);
     expect(tester.widget<StatusDot>(find.byType(StatusDot).first).color, light.success);
 
     chat.setOnline(false);
@@ -469,17 +472,16 @@ void main() {
     await tester.tap(find.byTooltip('打开导航'));
     await tester.pumpAndSettle();
     expect(find.text('Hermes 未连接'), findsOneWidget);
-    expect(find.textContaining('Talaria 已连接，Hermes 不可用'), findsOneWidget);
-    await tester.tapAt(const Offset(360, 400));
-    await tester.pumpAndSettle();
-
-    await tester.tap(find.text('ServerBot').first);
+    expect(find.text('异常'), findsOneWidget);
+    await tester.tap(find.text('异常'));
     await tester.pumpAndSettle();
     expect(find.text('Hermes 未连接'), findsWidgets);
 
     health.applyEvent({'hermes_reachable': true, 'hermes_status': 'ok'});
     await tester.pump();
-    expect(find.textContaining('在线 · Hermes 正常'), findsOneWidget);
+    expect(find.text('正常'), findsWidgets);
+    expect(find.text('ok'), findsNothing);
+    expect(find.text('Hermes 正常'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump(const Duration(seconds: 12));
   });

@@ -46,12 +46,10 @@ class SettingsPage extends ConsumerWidget {
       ServerConnectionStatus.offline => p.textSubtle,
     };
     final model = profile?.model ?? 'hermes-agent';
-    final statusLine = switch (connectionStatus) {
-      ServerConnectionStatus.online => '$model · 在线 · ${hermesHealthLabel(health)}',
-      ServerConnectionStatus.degraded => '$model · ${hermesHealthLabel(health)}',
-      ServerConnectionStatus.offline =>
-        config.isConfigured ? 'Talaria Server 未连接' : '未配置',
-    };
+    final status =
+        serverConnectionAnomalyDetail(connectionStatus, health, configured: config.isConfigured) ??
+        serverConnectionTitle(connectionStatus, configured: config.isConfigured);
+    final statusLine = '$model · $status';
     final bottomInset = MediaQuery.viewPaddingOf(context).bottom;
 
     return SettingsScaffold(

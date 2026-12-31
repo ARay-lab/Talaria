@@ -200,17 +200,17 @@ void main() {
     expect(pillDecoration.border, isNull);
     expect(find.text('Aria'), findsOneWidget);
 
-    // 2) Status bar keeps lightweight top fade (statusBarHeight + 14px) without a tall header veil.
+    // The fade covers the avatar and name.
     final topFadeRect = tester.getRect(find.byKey(const ValueKey('top-status-bar-fade')));
     expect(topFadeRect.top, closeTo(0.0, 0.5));
-    expect(topFadeRect.height, closeTo(44.0 + 14.0, 1.0));
+    expect(topFadeRect.bottom, greaterThanOrEqualTo(44 + 122));
 
-    // Bottom composer has no background gradient veil and ListView spans full screen height.
+    // The unconfigured banner reserves its measured height above the list.
     final composerFinder = find.byType(Composer);
     final composerRect = tester.getRect(composerFinder);
     final listViewFinder = find.byType(ListView);
     final listRect = tester.getRect(listViewFinder);
-    expect(listRect.top, closeTo(0.0, 1.0));
+    expect(listRect.top, greaterThanOrEqualTo(tester.getBottomLeft(find.text('尚未连接服务器')).dy));
     expect(listRect.bottom, closeTo(844.0, 1.0));
 
     // No LinearGradient wrapper directly inside Composer root (outside send button).
@@ -589,7 +589,7 @@ void main() {
     expect(find.text('附件已保存'), findsOneWidget);
   });
 
-  testWidgets('6 & 7: Feed page has no filter/input bar, and back navigation from Feed or Settings returns to Chat',
+  testWidgets('6 & 7: Feed page has no filter/input bar, and settings preserves the Feed tab',
       (tester) async {
     SharedPreferences.setMockInitialValues({});
     final prefs = await SharedPreferences.getInstance();
@@ -661,7 +661,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('和 Hermes 聊聊吧'), findsOneWidget);
 
-    // Go to Feed -> swipe open Drawer -> open Settings -> enter subpage -> back -> Settings home -> back -> Chat!
+    // Go to Feed -> swipe open Drawer -> open Settings -> enter subpage -> back -> Settings home -> back -> Feed
     await tester.tap(find.byTooltip('打开导航'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('动态').last);
@@ -684,17 +684,14 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(SettingsPage), findsOneWidget);
 
-    // System back on Settings home -> returns directly to Chat (not Feed!).
+    // Returning from settings preserves Feed.
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
-    expect(find.text('和 Hermes 聊聊吧'), findsOneWidget);
-    expect(rootPopScope().canPop, isTrue);
+    expect(find.text('未读动态'), findsOneWidget);
+    expect(rootPopScope().canPop, isFalse);
 
     // Same when tapping top-left back on Settings home after coming from Feed.
-    await tester.tap(find.byTooltip('打开导航'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('动态').last);
-    await tester.pumpAndSettle();
+
     await tester.dragFrom(const Offset(10, 400), const Offset(220, 0));
     await tester.pumpAndSettle();
     await tester.ensureVisible(find.byTooltip('设置'));
@@ -702,7 +699,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('返回'));
     await tester.pumpAndSettle();
-    expect(find.text('和 Hermes 聊聊吧'), findsOneWidget);
+    expect(find.text('未读动态'), findsOneWidget);
   });
 
   testWidgets('8: Copy across settings subpages and share sheet stays concise without verbose manuals',

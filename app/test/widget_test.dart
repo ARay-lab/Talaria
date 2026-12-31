@@ -138,8 +138,8 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('动态').last);
     await tester.pumpAndSettle();
-    expect(find.text('暂无动态'), findsOneWidget);
-    expect(find.text('新动态会出现在这里'), findsOneWidget);
+    expect(find.text('去设置'), findsOneWidget);
+    expect(find.text('新动态会出现在这里'), findsNothing);
     expect(find.textContaining('调整动态方向'), findsNothing);
   });
 
@@ -161,7 +161,7 @@ void main() {
         child: MaterialApp(
           home: Scaffold(
             body: ShareIntakeSheet(
-              content: const SharedContent(text: 'shared body'),
+              content: const SharedContent(subject: 'shared title', text: 'shared body'),
             ),
           ),
         ),
@@ -260,6 +260,7 @@ class _ShareRetryApi extends TalariaApi {
     int? spaceId,
     String? requestId,
   }) async {
+    expect(text, 'shared title\nshared body');
     seen.add((requestId, note));
     if (seen.length < 3) throw TalariaApiException('timeout');
     return {'target': target, 'space_entry': {'id': 'e1'}};

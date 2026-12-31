@@ -104,23 +104,23 @@ class TalariaPalette extends ThemeExtension<TalariaPalette> {
 
   static const dark = TalariaPalette(
     canvas: Color(0xFF0F1221),
-    elevated: Color(0xFF191E36),
-    surfaceSoft: Color(0xFF151A2F),
-    aiBubble: Color(0xFF1A2038),
+    elevated: Color(0xFF252C48),
+    surfaceSoft: Color(0xFF14182B),
+    aiBubble: Color(0xFF1B2139),
     userBubble: Color(0xFF26356A),
     userBubbleText: Color(0xFFEEF3FF),
     textPrimary: Color(0xFFEFF2FA),
     textMuted: Color(0xFFAEB7D4),
     textSubtle: Color(0xFF8D97B8),
-    hairline: Color(0x18EFF2FA),
+    hairline: Color(0x32EFF2FA),
     dashedStroke: Color(0x42A7B8F0),
-    accent: Color(0xFF859BFF),
+    accent: Color(0xFF9DAFFF),
     accentSoft: Color(0x26859BFF),
     success: Color(0xFF34D399),
     successSoft: Color(0x2234D399),
     warning: Color(0xFFFBBF24),
     warningSoft: Color(0x22FBBF24),
-    danger: Color(0xFFF87171),
+    danger: Color(0xFFFF9191),
     onDanger: Color(0xFF2B0707),
     dangerSoft: Color(0x22F87171),
     codeSurface: Color(0xFF12172A),
@@ -335,11 +335,11 @@ class TalariaTheme {
         fillColor: p.surfaceSoft,
         border: OutlineInputBorder(
           borderRadius: BorderRadius.circular(18),
-          borderSide: BorderSide.none,
+          borderSide: BorderSide(color: p.hairline),
         ),
         enabledBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(18),
-          borderSide: BorderSide.none,
+          borderSide: BorderSide(color: p.hairline),
         ),
         focusedBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(18),
@@ -436,9 +436,14 @@ class TalariaTheme {
           ),
         ),
       ),
+      dialogTheme: DialogThemeData(
+        backgroundColor: palette.elevated,
+        surfaceTintColor: Colors.transparent,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+      ),
       outlinedButtonTheme: OutlinedButtonThemeData(
         style: OutlinedButton.styleFrom(
-          side: BorderSide(color: palette.hairline, width: 1.1),
+          side: BorderSide(color: palette.textMuted.withValues(alpha: 0.4), width: 1.2),
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(999),

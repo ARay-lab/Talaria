@@ -16,14 +16,6 @@ class ToolCapsule extends StatefulWidget {
 class _ToolCapsuleState extends State<ToolCapsule> {
   bool _expanded = false;
 
-  @override
-  void didUpdateWidget(covariant ToolCapsule oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.entry.isRunning && !widget.entry.isRunning && _expanded) {
-      setState(() => _expanded = false);
-    }
-  }
-
   String get _duration {
     final start = DateTime.tryParse(widget.entry.startedAt ?? '');
     final end = DateTime.tryParse(widget.entry.finishedAt ?? '') ?? DateTime.now().toUtc();
@@ -42,8 +34,8 @@ class _ToolCapsuleState extends State<ToolCapsule> {
     final statusColor = entry.isError
         ? p.danger
         : entry.isRunning
-            ? p.accent
-            : p.success;
+        ? p.accent
+        : p.success;
 
     return AnimatedSize(
       duration: const Duration(milliseconds: 200),
@@ -54,6 +46,7 @@ class _ToolCapsuleState extends State<ToolCapsule> {
         margin: const EdgeInsets.only(top: 6),
         decoration: BoxDecoration(
           color: p.elevated,
+          border: Border.all(color: p.hairline),
           borderRadius: BorderRadius.circular(16),
         ),
         child: Column(
@@ -120,51 +113,60 @@ class _ToolCapsuleState extends State<ToolCapsule> {
               ),
             ),
             if (_expanded)
-              Padding(
-                padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Divider(height: 12, color: p.hairline),
-                    if (entry.arguments.trim().isNotEmpty) ...[
-                      Text('参数', style: textTheme.labelSmall?.copyWith(color: p.textSubtle)),
-                      const SizedBox(height: 3),
-                      Container(
-                        width: double.infinity,
-                        padding: const EdgeInsets.all(9),
-                        decoration: BoxDecoration(
-                          color: p.codeSurface,
-                          borderRadius: BorderRadius.circular(10),
-                        ),
-                        child: SelectableText(
-                          entry.arguments,
-                          style: textTheme.bodySmall?.copyWith(
-                            fontFamily: 'monospace',
-                            color: p.textPrimary,
-                            height: 1.4,
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxHeight: 320),
+                child: SingleChildScrollView(
+                  primary: false,
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Divider(height: 12, color: p.hairline),
+                        if (entry.arguments.trim().isNotEmpty) ...[
+                          Text('参数', style: textTheme.labelSmall?.copyWith(color: p.textSubtle)),
+                          const SizedBox(height: 3),
+                          Container(
+                            width: double.infinity,
+                            padding: const EdgeInsets.all(9),
+                            decoration: BoxDecoration(
+                              color: p.codeSurface,
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                            child: SelectableText(
+                              entry.arguments,
+                              style: textTheme.bodySmall?.copyWith(
+                                fontFamily: 'monospace',
+                                color: p.textPrimary,
+                                height: 1.4,
+                              ),
+                            ),
                           ),
-                        ),
-                      ),
-                      const SizedBox(height: 8),
-                    ],
-                    if (entry.output.trim().isNotEmpty) ...[
-                      Text('结果', style: textTheme.labelSmall?.copyWith(color: p.textSubtle)),
-                      const SizedBox(height: 3),
-                      SelectableText(
-                        _truncate(entry.output, 1200),
-                        style: textTheme.bodySmall?.copyWith(color: p.textPrimary, height: 1.45),
-                      ),
-                    ],
-                    if (entry.error != null && entry.error!.trim().isNotEmpty) ...[
-                      const SizedBox(height: 4),
-                      Text(entry.error!, style: textTheme.bodySmall?.copyWith(color: p.danger)),
-                    ],
-                    if (entry.arguments.trim().isEmpty &&
-                        entry.output.trim().isEmpty &&
-                        (entry.error == null || entry.error!.isEmpty))
-                      Text('已完成，无额外输出', style: textTheme.labelSmall?.copyWith(color: p.textSubtle)),
-                  ],
+                          const SizedBox(height: 8),
+                        ],
+                        if (entry.output.trim().isNotEmpty) ...[
+                          Text('结果', style: textTheme.labelSmall?.copyWith(color: p.textSubtle)),
+                          const SizedBox(height: 3),
+                          SelectableText(
+                            entry.output,
+                            style: textTheme.bodySmall?.copyWith(color: p.textPrimary, height: 1.45),
+                          ),
+                        ],
+                        if (entry.error != null && entry.error!.trim().isNotEmpty) ...[
+                          const SizedBox(height: 4),
+                          SelectableText(
+                            entry.error!,
+                            style: textTheme.bodySmall?.copyWith(color: p.danger),
+                          ),
+                        ],
+                        if (entry.arguments.trim().isEmpty &&
+                            entry.output.trim().isEmpty &&
+                            (entry.error == null || entry.error!.isEmpty))
+                          Text('已完成，无额外输出', style: textTheme.labelSmall?.copyWith(color: p.textSubtle)),
+                      ],
+                    ),
+                  ),
                 ),
               ),
           ],

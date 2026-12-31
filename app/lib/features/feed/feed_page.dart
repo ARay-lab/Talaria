@@ -4,6 +4,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../core/config.dart';
+import '../../core/ui_primitives.dart';
 import '../../core/brand.dart';
 import '../../core/links.dart';
 import '../../core/models.dart';
@@ -112,11 +114,21 @@ class _FeedPageState extends ConsumerState<FeedPage> {
     final items = state.items;
     final trackDwell = widget.active && ModalRoute.isCurrentOf(context) == true;
     final bottomInset = MediaQuery.viewPaddingOf(context).bottom;
-    final topPad = widget.topContentPadding;
-
-    return Stack(
+    final topPad = state.error == null ? widget.topContentPadding : 0.0;
+    final controller = ref.read(feedControllerProvider.notifier);
+    return Column(
       children: [
-        Positioned.fill(
+        if (state.error != null)
+          Padding(
+            padding: EdgeInsets.only(top: widget.topContentPadding),
+            child: TalariaFloatingBanner(
+              message: state.error!,
+              detail: state.errorDetail,
+              onRetry: controller.refresh,
+              onClose: controller.clearError,
+            ),
+          ),
+        Expanded(
           child: RefreshIndicator(
             edgeOffset: topPad,
             onRefresh: () => ref.read(feedControllerProvider.notifier).refresh(),
@@ -125,8 +137,14 @@ class _FeedPageState extends ConsumerState<FeedPage> {
                     physics: const AlwaysScrollableScrollPhysics(),
                     padding: EdgeInsets.fromLTRB(28, topPad + 72, 28, 24 + bottomInset),
                     children: [
-                      if (state.loading)
+                      if (state.error != null)
+                        const SizedBox.shrink()
+                      else if (state.loading)
                         const Center(child: TalariaWingMark(size: 36, animated: true))
+                      else if (!ref.watch(configProvider).isConfigured && widget.onOpenSettings != null)
+                        Center(
+                          child: TextButton(onPressed: widget.onOpenSettings, child: const Text('去设置')),
+                        )
                       else ...[
                         Center(
                           child: Container(
@@ -160,10 +178,7 @@ class _FeedPageState extends ConsumerState<FeedPage> {
                   )
                 : ListView.separated(
                     physics: const AlwaysScrollableScrollPhysics(),
-                    padding: EdgeInsets.only(
-                      top: topPad + (state.error != null ? 54 : 4),
-                      bottom: 24 + bottomInset,
-                    ),
+                    padding: EdgeInsets.only(top: topPad + 4, bottom: 24 + bottomInset),
                     itemCount: items.length,
                     separatorBuilder: (_, _) => Divider(
                       height: 1,
@@ -192,33 +207,6 @@ class _FeedPageState extends ConsumerState<FeedPage> {
                   ),
           ),
         ),
-        if (state.error != null)
-          Positioned(
-            top: topPad + 4,
-            left: 16,
-            right: 16,
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-              decoration: BoxDecoration(
-                color: p.dangerSoft,
-                borderRadius: BorderRadius.circular(14),
-              ),
-              child: Row(
-                children: [
-                  Icon(Icons.error_outline_rounded, size: 15, color: p.danger),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: Text(
-                      state.error!,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: textTheme.labelSmall?.copyWith(color: p.danger),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
       ],
     );
   }
@@ -314,14 +302,18 @@ class FeedCard extends ConsumerWidget {
           // Top meta row: low-saturation topic capsule + unread dot + time + overflow menu
           Row(
             children: [
-              FeedTopicBadge(
-                key: ValueKey('feed-topic-badge-${item.id}'),
-                topic: item.topic,
-                unread: !item.isRead,
-                important: isImportant,
-                itemId: item.id,
+              Expanded(
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: FeedTopicBadge(
+                    key: ValueKey('feed-topic-badge-${item.id}'),
+                    topic: item.topic,
+                    unread: !item.isRead,
+                    important: isImportant,
+                    itemId: item.id,
+                  ),
+                ),
               ),
-              const Spacer(),
               Text(
                 formatFeedRelativeTime(item.createdAt),
                 style: textTheme.labelSmall?.copyWith(
@@ -399,17 +391,14 @@ class FeedCard extends ConsumerWidget {
             const SizedBox(height: 6),
             FeedBodySection(
               item: item,
-              onTapBody: handleCardTap,
-              onExpand: () {
+              onTapBody: () {
                 if (!item.isRead) {
                   unawaited(notifier.markRead(item, expectedGeneration: generation));
                 }
               },
-              onLinkTap: onOpenUrl,
             ),
           ],
           if (hasMedia) ...[
-            const SizedBox(height: 10),
             FeedMediaGallery(
               key: ValueKey('feed-media-gallery-${item.id}'),
               media: item.media,

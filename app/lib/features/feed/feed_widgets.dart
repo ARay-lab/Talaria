@@ -179,34 +179,33 @@ class FeedTopicBadge extends StatelessWidget {
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
-          decoration: BoxDecoration(
-            color: bg,
-            borderRadius: BorderRadius.circular(999),
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(feedTopicIcon(topic), size: 13.5, color: fg),
-              const SizedBox(width: 5),
-              ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 140),
-                child: Text(
-                  label,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: Theme.of(context).textTheme.labelSmall?.copyWith(
+        Flexible(
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+            decoration: BoxDecoration(color: bg, borderRadius: BorderRadius.circular(999)),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(feedTopicIcon(topic), size: 13.5, color: fg),
+                const SizedBox(width: 5),
+                Flexible(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 140),
+                    child: Text(
+                      label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.labelSmall?.copyWith(
                         color: fg,
                         fontSize: 11.5,
                         fontWeight: FontWeight.w600,
                         height: 1.15,
                       ),
                 ),
-              ),
+              )),
             ],
           ),
-        ),
+        )),
         if (unread) ...[
           const SizedBox(width: 7),
           Container(
@@ -483,11 +482,8 @@ String? feedUrlDomain(String? rawUrl) {
 String _prepareFeedMarkdown(String raw) {
   var text = raw.trim();
   if (text.isEmpty) return '';
-  text = text.replaceAll(RegExp(r'```[\s\S]*?```'), ' ');
-  text = text.replaceAllMapped(
-    RegExp(r'!\[([^\]]*)\]\([^)]*\)'),
-    (m) => m.group(1) ?? '',
-  );
+  text = text.replaceAllMapped(RegExp(r'```[^\n`]*\n([\s\S]*?)```'), (match) => match[1]!.trim());
+  text = text.replaceAllMapped(RegExp(r'!\[([^\]]*)\]\([^)]*\)'), (m) => m.group(1) ?? '');
   text = text
       .replaceAll(RegExp(r'^\s{0,3}#{1,6}\s*', multiLine: true), '')
       .replaceAll(RegExp(r'^\s{0,3}>\s?', multiLine: true), '')
@@ -659,6 +655,7 @@ List<InlineSpan> buildFeedInlineSpans(
   String source,
   TextStyle style, {
   required List<TapGestureRecognizer> recognizers,
+  bool interactiveLinks = true,
   VoidCallback? onBodyTap,
   void Function(String href)? onLinkTap,
 }) {
@@ -684,7 +681,7 @@ List<InlineSpan> buildFeedInlineSpans(
       );
     }
     final href = token.href;
-    if (href != null && isSafeHttpUrl(href)) {
+    if (interactiveLinks && href != null && isSafeHttpUrl(href)) {
       tokenStyle = tokenStyle.copyWith(
         color: p.accent,
         decoration: TextDecoration.underline,
@@ -719,6 +716,7 @@ class FeedInlineText extends StatefulWidget {
     required this.style,
     this.maxLines,
     this.fullMarkdown,
+    this.expandAsMarkdown = false,
     this.onExpand,
     this.overflow = TextOverflow.clip,
     this.onBodyTap,
@@ -729,6 +727,7 @@ class FeedInlineText extends StatefulWidget {
   final TextStyle style;
   final int? maxLines;
   final String? fullMarkdown;
+  final bool expandAsMarkdown;
   final VoidCallback? onExpand;
   final TextOverflow overflow;
   final VoidCallback? onBodyTap;
@@ -758,7 +757,9 @@ class _FeedInlineTextState extends State<FeedInlineText> {
   @override
   void didUpdateWidget(FeedInlineText oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.fullMarkdown != widget.fullMarkdown || oldWidget.data != widget.data) {
+    if (oldWidget.fullMarkdown != widget.fullMarkdown ||
+        oldWidget.expandAsMarkdown != widget.expandAsMarkdown ||
+        oldWidget.data != widget.data) {
       _expanded = false;
     }
     if (oldWidget.data != widget.data ||
@@ -791,7 +792,8 @@ class _FeedInlineTextState extends State<FeedInlineText> {
         widget.data,
         widget.style,
         recognizers: _recognizers,
-        onBodyTap: widget.onBodyTap,
+        interactiveLinks: widget.fullMarkdown == null || widget.onLinkTap != null,
+        onBodyTap: widget.fullMarkdown == null ? widget.onBodyTap : null,
         onLinkTap: widget.onLinkTap,
       );
       _data = widget.data;
@@ -804,53 +806,102 @@ class _FeedInlineTextState extends State<FeedInlineText> {
     final preview = Text.rich(
       span,
       style: widget.style,
-      maxLines: widget.maxLines,
-      overflow: widget.overflow,
+      maxLines: _expanded ? null : widget.maxLines,
+      overflow: _expanded ? TextOverflow.visible : widget.overflow,
       textAlign: TextAlign.start,
     );
     final full = widget.fullMarkdown;
     if (full == null) return preview;
-    return LayoutBuilder(builder: (context, constraints) {
-      if (!_expanded && full == widget.data) {
-        final painter = TextPainter(
-          text: span,
-          textDirection: Directionality.of(context),
-          textScaler: MediaQuery.textScalerOf(context),
-          maxLines: widget.maxLines,
-          ellipsis: '…',
-        )..layout(maxWidth: constraints.maxWidth);
-        final clipped = painter.didExceedMaxLines;
-        painter.dispose();
-        if (!clipped) return preview;
-      }
-      return Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          if (_expanded)
-            MarkdownView(full, baseStyle: widget.style, selectable: true)
-          else if (widget.data.isNotEmpty)
-            preview,
-          TextButton(
-            onPressed: () {
-              setState(() => _expanded = !_expanded);
-              if (_expanded) widget.onExpand?.call();
-            },
-            child: Text(_expanded ? '收起全文' : '展开全文'),
-          ),
-        ],
-      );
-    });
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        String normalize(String value) =>
+            _parseFeedInlineTokens(_prepareFeedMarkdown(value))
+                .map((token) => token.text)
+                .join()
+                .replaceAll(RegExp(r'\s+'), '');
+        final extra = normalize(full);
+        final hasExtra = extra.isNotEmpty && !normalize(widget.data).contains(extra);
+        if (!hasExtra && !widget.expandAsMarkdown) {
+          final painter = TextPainter(
+            text: span,
+            textDirection: Directionality.of(context),
+            textScaler: MediaQuery.textScalerOf(context),
+            maxLines: widget.maxLines,
+            ellipsis: '…',
+          )..layout(maxWidth: constraints.maxWidth);
+          final clipped = painter.didExceedMaxLines;
+          painter.dispose();
+          if (!clipped) {
+            return GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: widget.onBodyTap,
+              child: preview,
+            );
+          }
+        }
+        final p = context.talaria;
+        void toggle() {
+          setState(() => _expanded = !_expanded);
+          widget.onBodyTap?.call();
+          if (_expanded) widget.onExpand?.call();
+        }
+
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (_expanded && widget.expandAsMarkdown)
+              MarkdownView(full, baseStyle: widget.style, selectable: true)
+            else
+              GestureDetector(behavior: HitTestBehavior.opaque, onTap: toggle, child: preview),
+            if (_expanded && hasExtra && !widget.expandAsMarkdown)
+              Container(
+                margin: const EdgeInsets.only(top: 8),
+                decoration: BoxDecoration(color: p.surfaceSoft, borderRadius: BorderRadius.circular(12)),
+                clipBehavior: Clip.antiAlias,
+                child: Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    border: Border(left: BorderSide(color: p.accent, width: 2)),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text('背景补充', style: theme.textTheme.labelSmall?.copyWith(color: p.textSubtle)),
+                      const SizedBox(height: 4),
+                      MarkdownView(
+                        full,
+                        baseStyle: widget.style.copyWith(fontSize: 13),
+                        selectable: true,
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            Semantics(
+              button: true,
+              child: InkWell(
+                onTap: toggle,
+                child: SizedBox(
+                  height: 40,
+                  child: Align(
+                    alignment: Alignment.centerLeft,
+                    child: Text(
+                      _expanded ? '收起' : '展开全文',
+                      style: theme.textTheme.labelMedium?.copyWith(color: p.accent),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        );
+      },
+    );
   }
 }
 
 class FeedBodySection extends StatelessWidget {
-  const FeedBodySection({
-    super.key,
-    required this.item,
-    this.onTapBody,
-    this.onExpand,
-    this.onLinkTap,
-  });
+  const FeedBodySection({super.key, required this.item, this.onTapBody, this.onExpand, this.onLinkTap});
 
   final FeedItem item;
   final VoidCallback? onTapBody;
@@ -873,6 +924,10 @@ class FeedBodySection extends StatelessWidget {
       key: ValueKey('feed-body-${item.id}'),
       style: style,
       fullMarkdown: full,
+      // Inline previews lose the fence, language and code formatting even on short posts.
+      expandAsMarkdown:
+          item.summary.trim().isEmpty &&
+          RegExp(r'^ {0,3}(?:`{3,}|~{3,})', multiLine: true).hasMatch(full),
       onExpand: onExpand,
       maxLines: 6,
       overflow: TextOverflow.ellipsis,
@@ -969,24 +1024,41 @@ List<FeedMediaItem> extractFeedMediaItems(List<Map<String, dynamic>> media) {
   return result;
 }
 
-class FeedMediaGallery extends ConsumerWidget {
-  const FeedMediaGallery({
-    super.key,
-    required this.media,
-    required this.itemId,
-  });
+class FeedMediaGallery extends StatefulWidget {
+  const FeedMediaGallery({super.key, required this.media, required this.itemId});
 
   final List<Map<String, dynamic>> media;
   final int itemId;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final items = extractFeedMediaItems(media);
+  State<FeedMediaGallery> createState() => _FeedMediaGalleryState();
+}
+
+class _FeedMediaGalleryState extends State<FeedMediaGallery> {
+  final _failed = <String>{};
+
+  void _hide(String url) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && !_failed.contains(url)) setState(() => _failed.add(url));
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final itemId = widget.itemId;
+    final items = extractFeedMediaItems(widget.media)
+        .where((item) => item.attachmentId != null || !_failed.contains(item.externalUrl))
+        .toList();
     if (items.isEmpty) return const SizedBox.shrink();
+    return Padding(padding: const EdgeInsets.only(top: 10), child: _gallery(items, itemId));
+  }
+
+  Widget _gallery(List<FeedMediaItem> items, int itemId) {
     if (items.length == 1) {
       return AspectRatio(
         aspectRatio: 16 / 9,
         child: _FeedMediaTile(
+          onFailure: _hide,
           itemId: itemId,
           index: 0,
           item: items[0],
@@ -1009,6 +1081,7 @@ class FeedMediaGallery extends ConsumerWidget {
         childAspectRatio: 1.0,
       ),
       itemBuilder: (context, index) => _FeedMediaTile(
+        onFailure: _hide,
         itemId: itemId,
         index: index,
         item: items[index],
@@ -1020,7 +1093,9 @@ class FeedMediaGallery extends ConsumerWidget {
 }
 
 class _FeedMediaTile extends ConsumerWidget {
+  final ValueChanged<String> onFailure;
   const _FeedMediaTile({
+    required this.onFailure,
     required this.itemId,
     required this.index,
     required this.item,
@@ -1046,16 +1121,11 @@ class _FeedMediaTile extends ConsumerWidget {
               height: 20,
               child: CircularProgressIndicator(strokeWidth: 2, color: p.textSubtle),
             )
-          : Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(Icons.image_not_supported_outlined, size: 22, color: p.textSubtle),
-                const SizedBox(height: 4),
-                Text(
-                  '图片无法加载',
-                  style: Theme.of(context).textTheme.labelSmall?.copyWith(color: p.textSubtle),
-                ),
-              ],
+          : Consumer(
+              builder: (context, ref, _) => TextButton(
+                onPressed: () => ref.invalidate(attachmentBytesProvider(item.attachmentId!)),
+                child: const Text('点按重试', maxLines: 1, overflow: TextOverflow.ellipsis),
+              ),
             ),
     );
   }
@@ -1078,32 +1148,27 @@ class _FeedMediaTile extends ConsumerWidget {
   }
 
   Future<void> _openPreview(BuildContext context) {
-    return showImagePreview(
-      context,
-      [
-        for (final current in allItems)
-          if (current.attachmentId != null)
-            ImagePreviewItem.managed(
-              attachmentId: current.attachmentId!,
-              semanticLabel: current.label,
-              filename: current.filename,
-              mimeType: current.mimeType,
-            )
-          else
-            ImagePreviewItem(
-              image: NetworkImage(current.externalUrl!),
-              semanticLabel: current.label,
-            ),
-      ],
-      initialIndex: index,
-    );
+    return showImagePreview(context, [
+      for (final current in allItems)
+        if (current.attachmentId != null)
+          ImagePreviewItem.managed(
+            attachmentId: current.attachmentId!,
+            semanticLabel: current.label,
+            filename: current.filename,
+            mimeType: current.mimeType,
+          )
+        else
+          ImagePreviewItem(image: NetworkImage(current.externalUrl!), semanticLabel: current.label),
+    ], initialIndex: index);
   }
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     if (item.attachmentId != null) {
       final source = attachmentBytesProvider(item.attachmentId!);
-      return ref.watch(source).when(
+      return ref
+          .watch(source)
+          .when(
             loading: () => _frame(context, _placeholder(context, loading: true)),
             error: (_, _) => _frame(context, _placeholder(context, loading: false)),
             data: (bytes) => _frame(
@@ -1129,7 +1194,10 @@ class _FeedMediaTile extends ConsumerWidget {
         semanticLabel: item.label,
         loadingBuilder: (context, child, progress) =>
             progress == null ? child : _placeholder(context, loading: true),
-        errorBuilder: (_, _, _) => _placeholder(context, loading: false),
+        errorBuilder: (_, _, _) {
+          onFailure(url);
+          return const SizedBox.shrink();
+        },
       ),
       onTap: () => unawaited(_openPreview(context)),
     );
@@ -1336,11 +1404,7 @@ class FeedActionBar extends StatelessWidget {
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    Icon(
-                      Icons.chat_bubble_outline_rounded,
-                      size: 15.5,
-                      color: p.textSubtle,
-                    ),
+                    Icon(Icons.chat_bubble_outline_rounded, size: 15.5, color: p.textSubtle),
                     const SizedBox(width: 5),
                     Text(
                       '聊聊',
@@ -1356,24 +1420,28 @@ class FeedActionBar extends StatelessWidget {
             ),
           ),
         ),
-        const Spacer(),
         if (label.isNotEmpty)
-          Semantics(
-            button: onOpenSource != null,
-            child: InkWell(
-              key: itemId == null ? null : ValueKey('feed-source-domain-$itemId'),
-              borderRadius: BorderRadius.circular(999),
-              onTap: onOpenSource,
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
-                child: Text(
-                  '$label ↗',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: textTheme.labelSmall?.copyWith(
-                    fontSize: 11.5,
-                    color: p.textSubtle,
-                    fontWeight: FontWeight.w500,
+          Expanded(
+            child: Align(
+              alignment: Alignment.centerRight,
+              child: Semantics(
+                button: onOpenSource != null,
+                child: InkWell(
+                  key: itemId == null ? null : ValueKey('feed-source-domain-$itemId'),
+                  borderRadius: BorderRadius.circular(999),
+                  onTap: onOpenSource,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
+                    child: Text(
+                      '$label ↗',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: textTheme.labelSmall?.copyWith(
+                        fontSize: 11.5,
+                        color: p.textSubtle,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
                   ),
                 ),
               ),

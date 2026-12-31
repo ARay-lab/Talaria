@@ -216,10 +216,7 @@ Talaria **不硬编码阉割指令集**，而是采用 **“动态指令发现 +
 3. **一次性系统权限引导**：
    - App 内置简洁的“保活健康检查页”，引导用户一次性完成 Android 电池优化白名单（无限制）与通知权限配置。
 
-### 5.2 多地址智能连接
-客户端支持配置多个服务端 Endpoint（例如：局域网地址 `http://192.168.x.x:8765`、Tailscale 地址、VPS 内网穿透 HTTPS 地址），按优先级自动探测连通性并无感切换，保障在家毫秒级直连、外出稳定穿透。
-
-### 5.3 Android 桌面小部件（Jetpack Glance）
+### 5.2 Android 桌面小部件（Jetpack Glance）
 由原生 Kotlin 后台服务实时驱动更新，规划三款高价值小部件：
 1. **快捷开口小部件**：桌面一键直达主对话输入框，快速发消息或丢一段想法给 Hermes 处理。
 2. **最新动态 / 助手状态小部件**：展示最新一条动态摘要或助手当前后台任务状态（如正在执行的点子/长任务进度）。
@@ -286,7 +283,7 @@ Talaria/
 ├── hermes-skill/               # 无痛接入说明与可选静态 MCP 配置模板（HTTP / 独立 Cron 用）
 └── app/                        # Flutter 跨端客户端
     ├── lib/
-    │   ├── core/               # 网络/多地址探测、主题、本地库、同步引擎
+    │   ├── core/               # 网络、主题、本地库、同步引擎
     │   ├── openui/             # OpenUI Lang 流式解析器与 Flutter 原生组件目录
     │   └── features/           # chat / feed / goals / ideas / spaces / share / settings
     └── android/                # Kotlin 后台保活服务、原生通知、Share Intent、Glance 小部件
@@ -308,7 +305,7 @@ Talaria/
   - **常规对话内联 OpenUI + Composer Action Dock + Hermes 高危工具审批**：普通回复内联卡片、输入框上方统一交互与审批面板、消息队列排序与立即插队发送、`MEDIA:` 内联媒体提取；
   - **无痛零配置 Hermes 集成与宿主机 `systemd` 部署**：服务端统一注入版本化 Channel Skill（`channel_skill.py`）、原生 Hermes ACP 通道与动态 MCP 探活校验（无需编辑 `~/.hermes/config.yaml` 与 `~/.hermes/skills/`）、原生斜杠指令直通、权限与澄清卡交互、`outcome_unknown` 保守故障恢复及独立 `TALARIA_MCP_TOKEN` 隔离（已于宿主机实机验证通过）。
 - **进行中 / 待完成**：
-  - **Ideas 可执行提案池**、**Android 桌面小部件（Jetpack Glance）**、**多地址自动切换**、**统一资源库（#19）**、**Hermes 常用配置可视化（#85）**。
+  - **Ideas 可执行提案池**、**Android 桌面小部件（Jetpack Glance）**、**统一资源库（#19）**、**Hermes 常用配置可视化（#85）**。
 
 ### Phase 3 与远期规划
 - **Spaces 双引擎**：OpenUI 声明式空间 + 沙盒 Web Mini-App 空间（`window.talaria` 桥接），以 HomeLab 监控面板作为首个标杆空间验证。

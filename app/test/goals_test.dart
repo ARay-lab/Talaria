@@ -26,6 +26,7 @@ class GoalsTestApi extends TalariaApi {
   Map<int, GoalDetail> details;
   bool hasMore;
   bool archiveOffline = false;
+  bool detailOffline = false;
   final List<String> listCalls = [];
   final List<Map<String, dynamic>> patchCalls = [];
   final List<int> detailCalls = [];
@@ -146,6 +147,7 @@ class GoalsTestApi extends TalariaApi {
     String? beforeCreatedAt,
   }) async {
     detailCalls.add(goalId);
+    if (detailOffline) throw TalariaApiException('down', statusCode: 503);
     lastCursor = (beforeId, beforeCreatedAt);
     final existing = details[goalId];
     if (existing != null) {
@@ -878,6 +880,26 @@ void main() {
     await tester.pumpAndSettle();
     expect(openedChat, isTrue);
     expect(container.read(draftProvider), contains('新目标'));
+  });
+
+  testWidgets('goal load failures stay local and retry without an empty flash', (tester) async {
+    final api = GoalsTestApi()..detailOffline = true;
+    addTearDown(api.close);
+    final container = await _makeContainer(api);
+    addTearDown(container.dispose);
+    await tester.pumpWidget(UncontrolledProviderScope(
+      container: container,
+      child: MaterialApp(theme: TalariaTheme.light(), home: const GoalDetailPage(goalId: 1)),
+    ));
+    expect(find.text('目标不存在或已删除'), findsNothing);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('服务器响应异常'), findsOneWidget);
+    expect(container.read(goalsControllerProvider).error, isNull);
+    api.detailOffline = false;
+    await tester.tap(find.text('重试'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('goal-detail-title')), findsOneWidget);
+    expect(find.text('重试'), findsNothing);
   });
 
   testWidgets('GoalDetailPage renders slim frameless read-only timeline and quotes goal to chat',

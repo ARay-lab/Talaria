@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../core/error_format.dart';
 import '../../core/brand.dart';
 import '../../core/models.dart';
 import '../../core/providers.dart';
@@ -135,7 +136,7 @@ class _GoalsPageState extends ConsumerState<GoalsPage> {
       });
       _showSnack(item.allowProactive ? '已开启静音跟进' : '已关闭静音跟进');
     } catch (e) {
-      _showSnack('更新失败：$e');
+      _showSnack(formatUserError(e, prefix: '更新失败'));
     }
   }
 
@@ -146,7 +147,7 @@ class _GoalsPageState extends ConsumerState<GoalsPage> {
       });
       _showSnack('已归档目标');
     } catch (e) {
-      _showSnack('归档失败：$e');
+      _showSnack(formatUserError(e, prefix: '归档失败'));
     }
   }
 
@@ -157,22 +158,30 @@ class _GoalsPageState extends ConsumerState<GoalsPage> {
       await ref.read(goalsControllerProvider.notifier).deleteGoal(item.id);
       _showSnack('已删除目标');
     } catch (e) {
-      _showSnack('删除失败：$e');
+      _showSnack(formatUserError(e, prefix: '删除失败'));
     }
   }
 
   @override
   Widget build(BuildContext context) {
     final state = ref.watch(goalsControllerProvider);
-    final p = context.talaria;
-    final textTheme = Theme.of(context).textTheme;
     final items = state.items;
     final bottomInset = MediaQuery.viewPaddingOf(context).bottom;
-    final topPad = widget.topContentPadding;
-
-    return Stack(
+    final topPad = state.error == null ? widget.topContentPadding : 0.0;
+    final controller = ref.read(goalsControllerProvider.notifier);
+    return Column(
       children: [
-        Positioned.fill(
+        if (state.error != null)
+          Padding(
+            padding: EdgeInsets.only(top: widget.topContentPadding),
+            child: TalariaFloatingBanner(
+              message: state.error!,
+              detail: state.errorDetail,
+              onRetry: controller.refresh,
+              onClose: controller.clearError,
+            ),
+          ),
+        Expanded(
           child: RefreshIndicator(
             edgeOffset: topPad,
             onRefresh: () => ref.read(goalsControllerProvider.notifier).refresh(),
@@ -186,10 +195,10 @@ class _GoalsPageState extends ConsumerState<GoalsPage> {
                       24 + bottomInset,
                     ),
                     children: [
-                      if (state.loading)
-                        const Center(
-                          child: TalariaWingMark(size: 36, animated: true),
-                        )
+                      if (state.error != null)
+                        const SizedBox.shrink()
+                      else if (state.loading)
+                        const Center(child: TalariaWingMark(size: 36, animated: true))
                       else
                         _GoalsEmptyState(
                           onChatCreate: () => startGoalChatCreation(
@@ -201,12 +210,7 @@ class _GoalsPageState extends ConsumerState<GoalsPage> {
                   )
                 : ListView.builder(
                     physics: const AlwaysScrollableScrollPhysics(),
-                    padding: EdgeInsets.fromLTRB(
-                      16,
-                      topPad + (state.error != null ? 54 : 8),
-                      16,
-                      24 + bottomInset,
-                    ),
+                    padding: EdgeInsets.fromLTRB(16, topPad + 8, 16, 24 + bottomInset),
                     itemCount: items.length,
                     itemBuilder: (context, index) {
                       final item = items[index];
@@ -223,42 +227,6 @@ class _GoalsPageState extends ConsumerState<GoalsPage> {
                   ),
           ),
         ),
-        if (state.error != null)
-          Positioned(
-            top: topPad + 4,
-            left: 16,
-            right: 16,
-            child: Container(
-              padding: const EdgeInsets.symmetric(
-                horizontal: 12,
-                vertical: 8,
-              ),
-              decoration: BoxDecoration(
-                color: p.dangerSoft,
-                borderRadius: BorderRadius.circular(14),
-              ),
-              child: Row(
-                children: [
-                  Icon(
-                    Icons.error_outline_rounded,
-                    size: 15,
-                    color: p.danger,
-                  ),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: Text(
-                      state.error!,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: textTheme.labelSmall?.copyWith(
-                        color: p.danger,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
       ],
     );
   }
@@ -309,7 +277,7 @@ class _ArchivedGoalsPageState extends ConsumerState<ArchivedGoalsPage> {
       });
       _showSnack('已恢复进行中');
     } catch (e) {
-      _showSnack('恢复失败：$e');
+      _showSnack(formatUserError(e, prefix: '恢复失败'));
     }
   }
 
@@ -320,7 +288,7 @@ class _ArchivedGoalsPageState extends ConsumerState<ArchivedGoalsPage> {
       await ref.read(goalsControllerProvider.notifier).deleteGoal(item.id);
       _showSnack('已删除目标');
     } catch (e) {
-      _showSnack('删除失败：$e');
+      _showSnack(formatUserError(e, prefix: '删除失败'));
     }
   }
 

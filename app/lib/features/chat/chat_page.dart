@@ -5,6 +5,7 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../core/ui_primitives.dart';
 import '../../core/brand.dart';
 import '../../core/config.dart';
 import '../../core/models.dart';
@@ -529,79 +530,24 @@ class _ChatPageState extends ConsumerState<ChatPage> with WidgetsBindingObserver
 
     final hasUnconfiguredBanner = !config.isConfigured;
     final hasErrorBanner = state.error != null;
-    final bannerReserve =
-        (hasUnconfiguredBanner ? 58.0 : 0.0) + (hasErrorBanner ? 58.0 : 0.0);
-    final listTopPadding = widget.topContentPadding + bannerReserve + 12.0;
+    final topPad = hasErrorBanner || hasUnconfiguredBanner ? 0.0 : widget.topContentPadding;
+    final listTopPadding = topPad + 12.0;
     final listBottomPadding = _composerHeight + 16.0;
-
+    final controller = ref.read(chatControllerProvider.notifier);
     final banners = <Widget>[
-      if (hasUnconfiguredBanner)
-        Container(
-          width: double.infinity,
-          margin: const EdgeInsets.fromLTRB(16, 4, 16, 6),
-          padding: const EdgeInsets.fromLTRB(14, 10, 10, 10),
-          decoration: BoxDecoration(
-            color: p.accentSoft,
-            borderRadius: BorderRadius.circular(18),
-          ),
-          child: Row(
-            children: [
-              Icon(Icons.sensors_off_rounded, size: 18, color: p.accent),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Text(
-                  '尚未连接服务器',
-                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                        color: p.textPrimary,
-                        fontWeight: FontWeight.w500,
-                      ),
-                ),
-              ),
-              TextButton(
-                onPressed: widget.onOpenSettings,
-                style: TextButton.styleFrom(
-                  foregroundColor: p.accent,
-                  visualDensity: VisualDensity.compact,
-                ),
-                child: const Text('去设置'),
-              ),
-            ],
-          ),
-        ),
       if (hasErrorBanner)
-        Container(
-          margin: const EdgeInsets.fromLTRB(16, 2, 16, 6),
-          padding: const EdgeInsets.fromLTRB(14, 9, 6, 9),
-          decoration: BoxDecoration(
-            color: p.dangerSoft,
-            borderRadius: BorderRadius.circular(18),
-          ),
-          child: Row(
-            children: [
-              Icon(Icons.error_outline_rounded, size: 17, color: p.danger),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  state.error!,
-                  maxLines: 3,
-                  overflow: TextOverflow.ellipsis,
-                  style: Theme.of(context).textTheme.bodySmall?.copyWith(color: p.danger),
-                ),
-              ),
-              if (state.activity == '等待恢复')
-                TextButton(
-                  onPressed: () => ref.read(chatControllerProvider.notifier).retryConnection(),
-                  style: TextButton.styleFrom(foregroundColor: p.danger),
-                  child: const Text('重连'),
-                ),
-              IconButton(
-                tooltip: '关闭提示',
-                visualDensity: VisualDensity.compact,
-                onPressed: () => ref.read(chatControllerProvider.notifier).clearError(),
-                icon: Icon(Icons.close_rounded, size: 17, color: p.danger),
-              ),
-            ],
-          ),
+        TalariaFloatingBanner(
+          message: state.error!,
+          detail: state.errorDetail,
+          onRetry: controller.retryConnection,
+          onClose: controller.clearError,
+        )
+      else if (hasUnconfiguredBanner)
+        TalariaFloatingBanner(
+          message: '尚未连接服务器',
+          info: true,
+          action: '去设置',
+          onRetry: widget.onOpenSettings,
         ),
     ];
 
@@ -668,7 +614,7 @@ class _ChatPageState extends ConsumerState<ChatPage> with WidgetsBindingObserver
                     ? SelectionContainer.disabled(
                         child: Padding(
                           padding: EdgeInsets.only(
-                            top: widget.topContentPadding,
+                            top: topPad,
                             bottom: _composerHeight,
                           ),
                           child: Center(
@@ -690,10 +636,10 @@ class _ChatPageState extends ConsumerState<ChatPage> with WidgetsBindingObserver
                         ? SelectionContainer.disabled(
                             child: Padding(
                               padding: EdgeInsets.only(
-                                top: widget.topContentPadding + bannerReserve,
+                                top: topPad,
                                 bottom: _composerHeight,
                               ),
-                              child: _EmptyChat(
+                              child: hasErrorBanner ? const SizedBox.shrink() : _EmptyChat(
                                 assistantName: assistantName,
                                 configured: config.isConfigured,
                                 onOpenSettings: widget.onOpenSettings,
@@ -847,30 +793,30 @@ class _ChatPageState extends ConsumerState<ChatPage> with WidgetsBindingObserver
   }
 
   // Timeline extends edge-to-edge while the floating Composer hovers above it.
-  Widget _timelineWithComposer({
-    required Widget timeline,
-    required List<Widget> banners,
-  }) {
+  Widget _timelineWithComposer({required Widget timeline, required List<Widget> banners}) {
     return LayoutBuilder(
       builder: (context, constraints) => Stack(
         children: [
-          Positioned.fill(child: timeline),
-          if (banners.isNotEmpty)
-            Positioned(
-              top: widget.topContentPadding,
-              left: 0,
-              right: 0,
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: banners,
-              ),
+          Positioned.fill(
+            child: Column(
+              children: [
+                if (banners.isNotEmpty) SizedBox(height: widget.topContentPadding),
+                ...banners,
+                Expanded(child: timeline),
+              ],
             ),
+          ),
           Positioned(
             left: 0,
             right: 0,
             bottom: 0,
             child: ConstrainedBox(
-              constraints: BoxConstraints(maxHeight: constraints.maxHeight),
+              constraints: BoxConstraints(
+                maxHeight: (constraints.maxHeight - widget.topContentPadding).clamp(
+                  0.0,
+                  constraints.maxHeight,
+                ),
+              ),
               child: Composer(
                 onOpenSettings: widget.onOpenSettings,
                 onDockedHeightChanged: _onComposerHeightChanged,

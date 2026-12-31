@@ -37,7 +37,7 @@
 - **内置 MCP Server（11 个工具）**：通过 Streamable HTTP MCP 暴露主动消息、唤醒消息、静默 Feed 发布、偏好与反馈读写、异步动态刷新，以及完整 Goals 读写与日志工具（ACP 模式下由服务端自动挂载；HTTP 模式或外部 Hermes Cron 主动推送按需静态注册一次即可）。
 
 ### 后续规划
-- **Phase 2 剩余项**：AI 可执行点子提案池（Ideas）、Jetpack Glance Android 桌面小部件、局域网 / Tailscale / 外网多地址自动切换、资源库（[#19](https://github.com/ARay-lab/Talaria/issues/19)）与 Hermes 常用配置可视化（[#85](https://github.com/ARay-lab/Talaria/issues/85)）。
+- **Phase 2 剩余项**：AI 可执行点子提案池（Ideas）、Jetpack Glance Android 桌面小部件、资源库（[#19](https://github.com/ARay-lab/Talaria/issues/19)）与 Hermes 常用配置可视化（[#85](https://github.com/ARay-lab/Talaria/issues/85)）。
 - **Phase 3 与远期方向**：Spaces 双引擎专属小应用（OpenUI 声明式空间 + 沙盒 Web Mini-App 与 `window.talaria` 桥接）、OpenUI v2 组件、电脑 Web 客户端（[#86](https://github.com/ARay-lab/Talaria/issues/86)）、基于 ACP 的多 Agent 适配（[#87](https://github.com/ARay-lab/Talaria/issues/87)），以及桌面端与 iOS 适配。
 
 ## 系统架构
@@ -240,7 +240,7 @@ cd app/android
 
 - [x] **Phase 1**：单一时间线主对话、富文本/横滑表格/代码/附件、工具状态胶囊、OpenUI v1 原生卡片、本地指令与可选指令桥、Kotlin 前台 WSS 保活与原生通知、Android 系统分享、Feed 动态页 v1、Talaria MCP Server 与 Hermes Skill。
 - [x] **Phase 2（已完成核心）**：静默 Feed 闭环 + 口味档案 + 自主生成 + 配图画廊与自动封面抓取、长期目标库（`active`/`archived`、两层子目标与时间线日志）、随机唤醒调度、常规聊天内联 OpenUI + Composer Action Dock、Hermes 高危工具实时审批、消息队列排序/立即插队发送、`MEDIA:` 内联附件提取、无痛零配置 Hermes 集成（服务端注入 Channel Skill、原生 ACP 运行时与动态 MCP/斜杠指令、`TALARIA_MCP_TOKEN` 隔离与宿主机 `systemd` 部署）。
-- [ ] **Phase 2（剩余项）**：AI 可执行点子提案池（Ideas）、Jetpack Glance Android 桌面小部件、多地址（局域网 / Tailscale / 外网）自动探测切换、资源库（#19）、Hermes 常用配置可视化（#85）。
+- [ ] **Phase 2（剩余项）**：AI 可执行点子提案池（Ideas）、Jetpack Glance Android 桌面小部件、资源库（#19）、Hermes 常用配置可视化（#85）。
 - [ ] **Phase 3 与远期**：Spaces 双引擎专属小应用（OpenUI 空间 + 沙盒 Web Mini-App 与 `window.talaria` 桥接）、OpenUI v2 组件、电脑 Web 客户端（#86）、基于 ACP 的多 Agent 适配（#87）、桌面端与 iOS 适配。
 
 ## 致谢

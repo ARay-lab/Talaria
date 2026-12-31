@@ -13,6 +13,7 @@ import 'package:talaria/core/db/app_database.dart';
 import 'package:talaria/core/models.dart';
 import 'package:talaria/core/providers.dart';
 import 'package:talaria/core/theme.dart';
+import 'package:talaria/features/chat/markdown_view.dart';
 import 'package:talaria/features/feed/feed_page.dart' as feed_ui;
 import 'package:talaria/features/feed/feed_widgets.dart';
 
@@ -168,6 +169,72 @@ List<TextSpan> _leafSpans(InlineSpan span) {
 }
 
 void main() {
+  testWidgets('supplement links and horizontal scrolling do not collapse the post', (tester) async {
+    final original = UrlLauncherPlatform.instance;
+    addTearDown(() => UrlLauncherPlatform.instance = original);
+    final browser = _RecordingBrowser();
+    UrlLauncherPlatform.instance = browser;
+    await _pumpFeed(
+      tester,
+      _RedesignFeedApi([
+        const FeedItem(
+          id: 1,
+          title: '参考',
+          summary: '主文',
+          isRead: true,
+          contentMd:
+              '[查看说明](https://example.com/info)\n\n'
+              '|甲|乙|丙|丁|戊|\n|---|---|---|---|---|\n|1|2|3|4|5|',
+        ),
+      ]),
+    );
+    await tester.tap(find.text('主文', findRichText: true));
+    await tester.pumpAndSettle();
+    expect(
+      find.descendant(of: find.byType(MarkdownView), matching: find.byType(SelectionArea)),
+      findsOneWidget,
+    );
+    await tester.tap(find.text('背景补充'));
+    await tester.pumpAndSettle();
+    final link = find.text('查看说明', findRichText: true).first;
+    await tester.tapAt(tester.getTopLeft(link) + const Offset(10, 8));
+    await tester.pumpAndSettle();
+    expect(browser.calls, ['https://example.com/info']);
+    final table = find.byType(Table);
+    final start = tester.getTopLeft(table);
+    await tester.dragFrom(start + const Offset(220, 18), const Offset(-160, 0));
+    await tester.pumpAndSettle();
+    expect(tester.getTopLeft(table).dx, lessThan(start.dx));
+    expect(find.text('收起'), findsOneWidget);
+    await tester.tap(find.text('主文', findRichText: true));
+    await tester.pumpAndSettle();
+    expect(find.text('背景补充'), findsNothing);
+  });
+
+  testWidgets('short fenced post without summary expands to original markdown exactly once', (
+    tester,
+  ) async {
+    const content = '示例\n\n```dart\nprint(42);\n```';
+    await _pumpFeed(
+      tester,
+      _RedesignFeedApi([
+        const FeedItem(id: 1, title: '代码', contentMd: content, isRead: true),
+        const FeedItem(id: 2, title: '短帖', contentMd: '## 普通 `inline`', isRead: true),
+      ]),
+    );
+    expect(find.text('展开全文'), findsOneWidget);
+    await tester.tap(find.text('展开全文'));
+    await tester.pumpAndSettle();
+    expect(tester.widget<MarkdownView>(find.byType(MarkdownView)).data, content);
+    final block = tester.widget<CodeBlockView>(find.byType(CodeBlockView));
+    expect(block.language, 'dart');
+    expect(block.code.trim(), 'print(42);');
+    expect(find.text('背景补充'), findsNothing);
+    await tester.tap(find.text('收起'));
+    await tester.pumpAndSettle();
+    expect(find.byType(CodeBlockView), findsNothing);
+  });
+
   testWidgets('expand a summary inline, mark read and collapse without navigation', (tester) async {
     final api = _RedesignFeedApi([
       const FeedItem(id: 1, title: '观察', summary: '摘要', contentMd: '完整正文'),
@@ -177,22 +244,24 @@ void main() {
     await tester.tap(find.text('展开全文'));
     await tester.pumpAndSettle();
     expect(find.text('完整正文', findRichText: true), findsOneWidget);
+    expect(find.text('摘要', findRichText: true), findsOneWidget);
+    expect(find.text('背景补充'), findsOneWidget);
     expect(api.items.single.isRead, isTrue);
-    await tester.tap(find.text('收起全文'));
+    await tester.tap(find.text('收起'));
     await tester.pumpAndSettle();
     expect(find.text('展开全文'), findsOneWidget);
   });
 
   testWidgets('only overflowing plain posts need an expand button', (tester) async {
     final api = _RedesignFeedApi([
-      const FeedItem(id: 1, title: '短帖', contentMd: '简短正文', isRead: true),
+      const FeedItem(id: 1, title: '短帖', contentMd: '## 简短正文', isRead: true),
       const FeedItem(id: 2, title: '长帖', contentMd: '1\n2\n3\n4\n5\n6\n7', isRead: true),
     ]);
     await _pumpFeed(tester, api);
     expect(find.text('展开全文'), findsOneWidget);
     await tester.tap(find.text('展开全文'));
     await tester.pumpAndSettle();
-    expect(find.text('收起全文'), findsOneWidget);
+    expect(find.text('收起'), findsOneWidget);
     expect(find.textContaining('7', findRichText: true), findsWidgets);
   });
 
@@ -356,7 +425,7 @@ void main() {
     expect(importantDeco.gradient, isNull);
   });
 
-  testWidgets('inline markdown links use accent underline and open safe URLs without opening detail',
+  testWidgets('body taps stay in the feed even on markdown links',
       (tester) async {
     final original = UrlLauncherPlatform.instance;
     addTearDown(() => UrlLauncherPlatform.instance = original);
@@ -380,12 +449,11 @@ void main() {
       find.descendant(of: body, matching: find.byType(RichText)).first,
     );
     final linkSpan = _leafSpans(richText.text).firstWhere((s) => s.text == '关键词');
-    expect(linkSpan.style?.color, TalariaPalette.light.accent);
-    expect(linkSpan.style?.decoration, TextDecoration.underline);
+    expect(linkSpan.recognizer, isNull);
 
     await tester.tap(find.textContaining('关键词', findRichText: true).first);
     await tester.pumpAndSettle();
-    expect(browser.calls, ['https://example.com/guide']);
+    expect(browser.calls, isEmpty);
     expect(find.text('动态详情'), findsNothing);
   });
 
@@ -406,7 +474,7 @@ void main() {
       expect(richText.text.toPlainText(), '完整链接。');
       await tester.tap(find.textContaining('完整链接', findRichText: true).first);
       await tester.pumpAndSettle();
-      expect(browser.calls, [url]);
+      expect(browser.calls, isEmpty);
     });
   }
 
@@ -784,6 +852,10 @@ void main() {
     expect(network, isA<NetworkImage>());
     expect((network as NetworkImage).url, 'https://cdn.example.com/photo.jpg');
     expect(image.errorBuilder, isNotNull);
+    image.errorBuilder!(tester.element(tile), Exception('broken'), null);
+    await tester.pumpAndSettle();
+    expect(tile, findsNothing);
+    expect(tester.getSize(find.byKey(const ValueKey('feed-media-gallery-3'))).height, 0);
     await tester.pump(const Duration(milliseconds: 200));
   });
 

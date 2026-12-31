@@ -109,7 +109,7 @@ void main() {
       ),
     );
 
-    expect(find.byType(DataTable), findsOneWidget);
+    expect(find.byType(Table), findsOneWidget);
     expect(find.byType(CodeBlockView), findsOneWidget);
     expect(find.text('名称'), findsOneWidget);
     expect(find.text('Jellyfin'), findsOneWidget);

@@ -6,6 +6,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../core/error_format.dart';
 import '../../core/models.dart';
 import '../../core/providers.dart';
 
@@ -143,7 +144,7 @@ class _ImagePreviewOverlayState extends ConsumerState<_ImagePreviewOverlay> {
         messenger.showSnackBar(const SnackBar(content: Text('图片已保存')));
       }
     } catch (e) {
-      messenger?.showSnackBar(SnackBar(content: Text('保存失败：$e')));
+      messenger?.showSnackBar(SnackBar(content: Text(formatUserError(e, prefix: '保存失败'))));
     } finally {
       if (mounted) setState(() => _saving = false);
     }

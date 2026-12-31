@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../core/error_format.dart';
 import '../../core/brand.dart';
 import '../../core/config.dart';
 import '../../core/models.dart';
@@ -152,16 +153,15 @@ class _ComposerState extends ConsumerState<Composer> with WidgetsBindingObserver
       }
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-          SnackBar(content: Text('附件上传失败：$e')),
-        );
+        ScaffoldMessenger.maybeOf(context)
+            ?.showSnackBar(SnackBar(content: Text(formatUserError(e, prefix: '附件上传失败'))));
       }
     } finally {
       if (mounted) setState(() => _uploading = false);
     }
   }
 
-  Future<void> _send() async {
+  Future<void> _send({bool queue = false}) async {
     if (_uploading) return;
     final chat = ref.read(chatControllerProvider);
     if (chat.accepting || chat.command.isNotEmpty) return;
@@ -182,7 +182,7 @@ class _ComposerState extends ConsumerState<Composer> with WidgetsBindingObserver
           text: text,
           quoteRef: quoteValid ? quote.toRef() : null,
           attachmentIds: _attachments.map((a) => a.id).toList(),
-          interrupt: ref.read(displayPrefs)['interrupt'] == '直接插嘴',
+          interrupt: !queue && ref.read(displayPrefs)['interrupt'] == '直接插嘴',
           requestId: _requestId ??= DateTime.now().microsecondsSinceEpoch.toString(),
         );
     if (!mounted || !ok) return;
@@ -334,15 +334,30 @@ class _ComposerState extends ConsumerState<Composer> with WidgetsBindingObserver
       ),
     );
 
-    final actionButton = _ComposerActionButton(
-      streaming: chat.streaming,
-      stopping: stopping,
-      tooltip: chat.streaming ? '停止生成' : '发送',
-      enabled: chat.streaming ? !stopping : canSend,
-      busy: !chat.streaming && busy,
-      onPressed: chat.streaming
-          ? (stopping ? null : () => ref.read(chatControllerProvider.notifier).stop())
-          : (canSend ? _send : null),
+    final showQueue = chat.streaming && chat.supportsTurns && hasInput;
+    final actionButton = Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (showQueue)
+          _ComposerActionButton(
+            streaming: false,
+            stopping: false,
+            tooltip: '发送（加入队列）',
+            enabled: canSend,
+            busy: busy,
+            onPressed: canSend ? () => _send(queue: true) : null,
+          ),
+        _ComposerActionButton(
+          streaming: chat.streaming,
+          stopping: stopping,
+          tooltip: chat.streaming ? '停止生成' : '发送',
+          enabled: chat.streaming ? !stopping : canSend,
+          busy: !chat.streaming && busy,
+          onPressed: chat.streaming
+              ? (stopping ? null : () => ref.read(chatControllerProvider.notifier).stop())
+              : (canSend ? _send : null),
+        ),
+      ],
     );
 
     Widget buildInputField(EdgeInsets contentPadding, {required bool expanded}) => TextField(
@@ -379,7 +394,6 @@ class _ComposerState extends ConsumerState<Composer> with WidgetsBindingObserver
         ? null : resolvePendingComposerDockItem(chat);
 
     return _HeightReporter(
-      enabled: !_expanded || pendingDockItem != null,
       onHeightChanged: widget.onDockedHeightChanged,
       child: SafeArea(
         top: false,
@@ -489,7 +503,7 @@ class _ComposerState extends ConsumerState<Composer> with WidgetsBindingObserver
                                 onPressed: () => ref
                                     .read(chatControllerProvider.notifier)
                                     .stop(queuedTurnIds.first),
-                                child: const Text('取消'),
+                                child: Text(queuedTurnIds.length == 1 ? '取消' : '取消首条'),
                               ),
                             ],
                           ),
@@ -716,6 +730,7 @@ class _ComposerState extends ConsumerState<Composer> with WidgetsBindingObserver
             ],
             if (suggestions.isNotEmpty) ...[
               Container(
+                clipBehavior: Clip.antiAlias,
                 constraints: const BoxConstraints(maxHeight: 220),
                 decoration: BoxDecoration(
                   color: p.elevated,
@@ -735,10 +750,10 @@ class _ComposerState extends ConsumerState<Composer> with WidgetsBindingObserver
                       leading: Icon(Icons.terminal_rounded, size: 18, color: p.accent),
                       title: Row(
                         children: [
-                          Text(
-                            command.slash,
+                          Flexible(child: Text(
+                            command.slash, maxLines: 1, overflow: TextOverflow.ellipsis,
                             style: textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w700),
-                          ),
+                          )),
                           if (command.args.trim().isNotEmpty) ...[
                             const SizedBox(width: 6),
                             Flexible(
@@ -767,7 +782,10 @@ class _ComposerState extends ConsumerState<Composer> with WidgetsBindingObserver
               const SizedBox(height: 8),
             ],
             ];
-            final multiline = _needsMultilineLayout(context, constraints.maxWidth);
+            final multiline = _needsMultilineLayout(
+              context,
+              constraints.maxWidth - (showQueue ? _buttonWidth : 0),
+            );
             final showExpandButton = _expanded || multiline;
             const expandBarHeight = 42.0; // 36px button + 6px bottom gap.
             // Keep space for a scrollable quote, queue or attachment strip.
@@ -956,41 +974,30 @@ class _ExpandComposerButton extends StatelessWidget {
 }
 
 class _HeightReporter extends SingleChildRenderObjectWidget {
-  const _HeightReporter({
-    required this.enabled,
-    required this.onHeightChanged,
-    required super.child,
-  });
+  const _HeightReporter({required this.onHeightChanged, required super.child});
 
-  final bool enabled;
   final ValueChanged<double>? onHeightChanged;
 
   @override
   RenderObject createRenderObject(BuildContext context) =>
-      _RenderHeightReporter(enabled: enabled, onHeightChanged: onHeightChanged);
+      _RenderHeightReporter(onHeightChanged: onHeightChanged);
 
   @override
   void updateRenderObject(BuildContext context, _RenderHeightReporter renderObject) {
-    renderObject
-      ..enabled = enabled
-      ..onHeightChanged = onHeightChanged;
+    renderObject.onHeightChanged = onHeightChanged;
   }
 }
 
 class _RenderHeightReporter extends RenderProxyBox {
-  _RenderHeightReporter({
-    required this.enabled,
-    required this.onHeightChanged,
-  });
+  _RenderHeightReporter({required this.onHeightChanged});
 
-  bool enabled;
   ValueChanged<double>? onHeightChanged;
   double? _lastReported;
 
   @override
   void performLayout() {
     super.performLayout();
-    if (!enabled || onHeightChanged == null) return;
+    if (onHeightChanged == null) return;
     final height = size.height;
     if (_lastReported == null || (height - _lastReported!).abs() >= 0.5) {
       _lastReported = height;
