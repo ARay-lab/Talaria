@@ -118,10 +118,67 @@ def _normalize_preferences(raw: Any) -> dict[str, Any]:
     }
 
 
-def parse_feed_candidates(text: str) -> list[dict[str, Any]]:
-    """Extract candidate Feed items from JSON, tolerating fences and prose."""
-    if not isinstance(text, str) or not text.strip():
+_MAX_BACKGROUND_PREF_TOPICS_PER_RUN = 5
+
+
+def _clean_optional_topic_list(value: Any, *, limit: int) -> list[str]:
+    if value is None:
         return []
+    if isinstance(value, str):
+        value = [value]
+    if not isinstance(value, (list, tuple)):
+        return []
+    result: list[str] = []
+    for raw in value:
+        if not isinstance(raw, str):
+            continue
+        topic = normalize_topic(raw)
+        if topic and topic not in result:
+            result.append(topic)
+            if len(result) >= limit:
+                break
+    return result
+
+
+def _parse_preferences_update(raw: Any) -> dict[str, Any] | None:
+    """Safely parse an optional incremental preferences_update object from model JSON."""
+    if not isinstance(raw, dict):
+        return None
+    add_boost = _clean_optional_topic_list(
+        raw.get("add_boost"), limit=_MAX_BACKGROUND_PREF_TOPICS_PER_RUN
+    )
+    remove_boost = _clean_optional_topic_list(
+        raw.get("remove_boost"), limit=_MAX_BACKGROUND_PREF_TOPICS_PER_RUN
+    )
+    add_muted = _clean_optional_topic_list(
+        raw.get("add_muted"), limit=_MAX_BACKGROUND_PREF_TOPICS_PER_RUN
+    )
+    remove_muted = _clean_optional_topic_list(
+        raw.get("remove_muted"), limit=_MAX_BACKGROUND_PREF_TOPICS_PER_RUN
+    )
+    raw_style = raw.get("style_notes")
+    style_notes: str | None = None
+    if isinstance(raw_style, str):
+        cleaned = raw_style.strip()
+        if cleaned:
+            style_notes = cleaned[:4000]
+    if not (add_boost or remove_boost or add_muted or remove_muted or style_notes is not None):
+        return None
+    return {
+        "add_boost": add_boost,
+        "remove_boost": remove_boost,
+        "add_muted": add_muted,
+        "remove_muted": remove_muted,
+        "style_notes": style_notes,
+    }
+
+
+def parse_feed_response(
+    text: str,
+) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
+    """Extract candidate Feed items and optional preferences_update from JSON."""
+    if not isinstance(text, str) or not text.strip():
+        return [], None
     stripped = text.strip()
     attempts: list[str] = [stripped]
     for match in re.finditer(r"```(?:json|JSON)?\s*(.*?)```", stripped, flags=re.S):
@@ -132,24 +189,32 @@ def parse_feed_candidates(text: str) -> list[dict[str, Any]]:
     last = stripped.rfind("}")
     if first != -1 and last > first:
         attempts.append(stripped[first : last + 1])
-    see: set[str] = set()
+    seen: set[str] = set()
     for attempt in attempts:
-        if attempt in see:
+        if attempt in seen:
             continue
-        see.add(attempt)
+        seen.add(attempt)
         try:
             parsed = json.loads(attempt)
         except (TypeError, ValueError):
             continue
         if isinstance(parsed, dict):
-            items = parsed.get("items")
+            pref_update = _parse_preferences_update(parsed.get("preferences_update"))
+            if "items" in parsed:
+                items = parsed.get("items")
+                if isinstance(items, list):
+                    return [item for item in items if isinstance(item, dict)], pref_update
+            elif pref_update is not None:
+                return [], pref_update
         elif isinstance(parsed, list):
-            items = parsed
-        else:
-            items = None
-        if isinstance(items, list):
-            return [item for item in items if isinstance(item, dict)]
-    return []
+            return [item for item in parsed if isinstance(item, dict)], None
+    return [], None
+
+
+def parse_feed_candidates(text: str) -> list[dict[str, Any]]:
+    """Extract candidate Feed items from JSON, tolerating fences and prose."""
+    items, _ = parse_feed_response(text)
+    return items
 
 
 def normalize_source_url(raw: Any) -> str | None:
@@ -356,6 +421,74 @@ class FeedAutonomyService:
             "by_topic": by_topic,
         }
 
+    async def _apply_preferences_update_in_tx(
+        self,
+        update: dict[str, Any] | None,
+        *,
+        expected_revision: int | None,
+    ) -> dict[str, Any]:
+        """Validate and incrementally apply a background preferences_update in an open tx."""
+        if not update:
+            return {}
+        current = await self.get_preferences()
+        if expected_revision is not None and int(current["revision"]) != expected_revision:
+            return {"preferences_update_skipped": "stale_revision"}
+
+        boost = list(current["boost_topics"])
+        muted = list(current["muted_topics"])
+        add_boost = list(update.get("add_boost") or [])
+        remove_boost = list(update.get("remove_boost") or [])
+        add_muted = list(update.get("add_muted") or [])
+        remove_muted = list(update.get("remove_muted") or [])
+        style_notes = update.get("style_notes")
+
+        conflict = set(add_boost) & set(add_muted)
+        if conflict:
+            add_boost = [topic for topic in add_boost if topic not in conflict]
+            add_muted = [topic for topic in add_muted if topic not in conflict]
+
+        for topic in remove_muted:
+            if topic in muted:
+                muted.remove(topic)
+        for topic in remove_boost:
+            if topic in boost:
+                boost.remove(topic)
+        for topic in add_muted:
+            if topic not in muted:
+                muted.append(topic)
+            if topic in boost:
+                boost.remove(topic)
+        for topic in add_boost:
+            if topic in muted:
+                continue
+            if topic not in boost:
+                boost.append(topic)
+
+        new_style_notes = (
+            style_notes.strip()
+            if isinstance(style_notes, str) and style_notes.strip()
+            else current["style_notes"]
+        )
+
+        if (
+            boost == current["boost_topics"]
+            and muted == current["muted_topics"]
+            and new_style_notes == current["style_notes"]
+        ):
+            return {}
+
+        updated = {
+            "revision": int(current["revision"]) + 1,
+            "boost_topics": boost,
+            "muted_topics": muted,
+            "style_notes": new_style_notes,
+        }
+        await self._write_preferences(updated)
+        return {
+            "preferences_updated": True,
+            "preferences_revision": updated["revision"],
+        }
+
     # -------------------------------------------------------- autonomy config
     async def load_autonomy_config(self) -> dict[str, Any]:
         raw = await self.repo.get_app_setting(AUTONOMY_CONFIG_KEY)
@@ -461,11 +594,12 @@ class FeedAutonomyService:
         *,
         max_items: int,
         focus_hint: str = "",
+        preferences: dict[str, Any] | None = None,
     ) -> str:
         now = self._now()
         local = await self._local_now(now)
         weekday = f"周{_WEEKDAYS[local.weekday()]}"
-        preferences = await self.get_preferences()
+        preferences = preferences if preferences is not None else await self.get_preferences()
         by_topic = await self.repo.feedback_by_topic()
         items = await self._all_feed_items()
         cutoff = now - timedelta(days=7)
@@ -596,17 +730,39 @@ class FeedAutonomyService:
                 '{"kind": "image", "url": "https://..."}）；没有合适配图时可留空，服务端会尝试从来源页自动抓取配图并转存本地附件。'
                 "图片链接必须是 http/https 或 /api/v1/attachments/...。",
                 "",
+                "【动态口味自主校准（可选）】",
+                "- 如果根据近期点赞/不感兴趣反馈、你的长期记忆、活跃目标或本次关注方向，发现了清晰且稳定的偏好变化，"
+                "可在返回 JSON 中附带可选的 `preferences_update` 对象做增量更新，由 Talaria 服务端校验落库；"
+                "若当前口味档案已准确或暂无明确新信号，请省略 `preferences_update`（或设为 null）。",
+                "- `add_boost`/`remove_boost`/`add_muted`/`remove_muted` 均使用与 `topic` 一致的稳定英文主题标签；"
+                "只有在明确出现「不感兴趣」反馈或用户明确排斥某类主题时才写入 `add_muted`，不要随意屏蔽主题。",
+                "- `style_notes` 用 1-2 句概括内容偏好、风格与信息密度，不要写入隐私或敏感个人信息；不想修改时不要传或传 null。",
+                *(
+                    [
+                        "- 当前动态口味档案为空：如能结合你的长期记忆、近期反馈或关注方向提炼出初步的偏好主题与风格说明，"
+                        "建议在本次 JSON 中通过 `preferences_update` 完成初始化。"
+                    ]
+                    if (
+                        not preferences["boost_topics"]
+                        and not preferences["muted_topics"]
+                        and not preferences["style_notes"]
+                    )
+                    else []
+                ),
+                "",
                 f"【输出要求】最多生成 {max_items} 条；宁缺毋滥，没有足够好的内容就返回 {{\"items\": []}}。",
                 "只返回如下 JSON，不要输出额外解释或 Markdown 代码块以外的文字：",
                 '{"items": [{"title": "...", "topic": "ai", "summary": "2-4 句短帖正文", '
                 '"content_md": "简短补充", "media": [{"kind": "image", "url": "https://..."}], '
-                '"sources": ["https://..."]}]}',
+                '"sources": ["https://..."]}], '
+                '"preferences_update": {"add_boost": ["ai"], "remove_boost": [], '
+                '"add_muted": [], "remove_muted": [], "style_notes": "可选风格说明，无更新时整项可省略"}}',
                 "",
                 "【严格限制】",
                 "禁止调用任何发送消息或写入工具（后台回合严禁调用 talaria_send_message、"
                 "talaria_send_wakeup_message、talaria_publish_feed、talaria_trigger_feed_refresh、"
                 "talaria_update_feed_preferences 等）；你只能使用检索/阅读资料的工具，"
-                "最终通过回复 JSON 提交候选，由 Talaria 服务端校验并落库。",
+                "最终通过回复 JSON 提交候选与可选的 preferences_update，由 Talaria 服务端校验并落库。",
             ]
         )
         return "\n".join(lines)
@@ -739,7 +895,13 @@ class FeedAutonomyService:
     ) -> dict[str, Any]:
         run_id = str(run["run_id"])
         try:
-            prompt = await self._build_prompt(max_items=max_items, focus_hint=focus_hint)
+            base_preferences = await self.get_preferences()
+            base_preferences_revision = int(base_preferences["revision"])
+            prompt = await self._build_prompt(
+                max_items=max_items,
+                focus_hint=focus_hint,
+                preferences=base_preferences,
+            )
         except Exception as exc:  # noqa: BLE001 - never crash scheduler
             logger.exception("failed to build feed autonomy prompt")
             return await self._finish_failed(run_id, exc)
@@ -764,7 +926,7 @@ class FeedAutonomyService:
             return await self._finish_failed(run_id, exc)
         finally:
             _IN_BACKGROUND_CONTEXT.reset(context_token)
-        candidates = parse_feed_candidates(response_text)
+        candidates, preferences_update = parse_feed_response(response_text)
         try:
             return await self._finalize_run(
                 run_id,
@@ -773,6 +935,8 @@ class FeedAutonomyService:
                 max_items=max_items,
                 conversation=conversation,
                 error_free=True,
+                preferences_update=preferences_update,
+                base_preferences_revision=base_preferences_revision,
             )
         except Exception as exc:  # noqa: BLE001
             logger.exception("failed to finalize feed autonomy run")
@@ -971,6 +1135,8 @@ class FeedAutonomyService:
         max_items: int,
         conversation: str,
         error_free: bool,
+        preferences_update: dict[str, Any] | None = None,
+        base_preferences_revision: int | None = None,
     ) -> dict[str, Any]:
         events: list[Any] = []
         now = self._now()
@@ -1017,6 +1183,10 @@ class FeedAutonomyService:
                 published = 0
                 committed_indices: list[int] = []
                 detail = dict(run.get("details") or {})
+                pref_detail = await self._apply_preferences_update_in_tx(
+                    preferences_update,
+                    expected_revision=base_preferences_revision,
+                )
                 if allowed <= 0:
                     detail.update(
                         {
@@ -1024,6 +1194,7 @@ class FeedAutonomyService:
                             "candidate_count": len(candidates),
                             "allowed": 0,
                             "filtered": filtered,
+                            **pref_detail,
                         }
                     )
                     updated = await self.repo.update_autonomous_run(
@@ -1073,6 +1244,7 @@ class FeedAutonomyService:
                         "filtered": filtered,
                         "committed_indices": committed_indices,
                         "error_free": error_free,
+                        **pref_detail,
                     }
                 )
                 updated = await self.repo.update_autonomous_run(
@@ -1341,4 +1513,5 @@ __all__ = [
     "normalize_source_url",
     "normalize_topic",
     "parse_feed_candidates",
+    "parse_feed_response",
 ]

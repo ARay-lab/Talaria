@@ -14,6 +14,7 @@ from talaria_server.feed_autonomy import (
     content_fingerprint,
     normalize_source_url,
     parse_feed_candidates,
+    parse_feed_response,
 )
 from talaria_server.hermes import HermesEvent
 from talaria_server.hermes import HermesStreamInterrupted
@@ -260,6 +261,49 @@ def test_parse_feed_candidates_tolerates_fences_and_prose():
     ]
     assert parse_feed_candidates("not json") == []
     assert parse_feed_candidates('{"items": "bad"}') == []
+
+
+def test_parse_feed_response_extracts_and_sanitizes_preferences_update():
+    items, pref = parse_feed_response(
+        '```json\n'
+        '{"items":[{"title":"A"}],'
+        '"preferences_update":{"add_boost":["人工智能",123,"tech","a","b","c","d"],'
+        '"add_muted":[" 运动 "],"style_notes":"  简洁直接  "}}\n'
+        '```'
+    )
+    assert items == [{"title": "A"}]
+    assert pref == {
+        "add_boost": ["ai", "tech", "a", "b", "c"],
+        "remove_boost": [],
+        "add_muted": ["sport"],
+        "remove_muted": [],
+        "style_notes": "简洁直接",
+    }
+
+    # Malformed preferences_update must not drop valid items.
+    items2, pref2 = parse_feed_response('{"items":[{"title":"B"}],"preferences_update":"bad"}')
+    assert items2 == [{"title": "B"}]
+    assert pref2 is None
+
+    # Blank style_notes and empty lists produce None (no-op).
+    items3, pref3 = parse_feed_response(
+        '{"items":[],"preferences_update":{"add_boost":[],"style_notes":"   "}}'
+    )
+    assert items3 == []
+    assert pref3 is None
+
+    # Preferences-only JSON object is tolerated.
+    items4, pref4 = parse_feed_response(
+        '{"preferences_update":{"add_boost":["finance"]}}'
+    )
+    assert items4 == []
+    assert pref4 == {
+        "add_boost": ["finance"],
+        "remove_boost": [],
+        "add_muted": [],
+        "remove_muted": [],
+        "style_notes": None,
+    }
 
 
 def test_source_url_and_fingerprint_normalization():
@@ -765,3 +809,118 @@ async def test_legacy_database_migration_adds_feed_autonomy_columns_and_table(tm
         assert (await db.fetchone("SELECT COUNT(*) AS n FROM feed_items"))["n"] == 1
     finally:
         await db.close()
+
+
+@pytest.mark.asyncio
+async def test_background_run_updates_preferences_and_guards_conflicts_and_stale_revision(app):
+    services = app.state.services
+    t0 = datetime(2026, 12, 30, 4, 0, tzinfo=timezone.utc)
+    fake = _setup_engine(
+        app,
+        json.dumps(
+            {
+                "items": [_item_json("冷启动动态", topic="ai", sources=["https://cold.example/1"])],
+                "preferences_update": {
+                    "add_boost": ["人工智能", "finance"],
+                    "add_muted": ["运动"],
+                    "style_notes": "偏爱简洁有信息密度的短帖",
+                },
+            },
+            ensure_ascii=False,
+        ),
+        now=t0,
+    )
+    services.feed_autonomy.clock = lambda: t0
+
+    run1 = await services.feed_autonomy.run_auto()
+    assert run1["status"] == "completed"
+    assert run1["outcome"] == "published"
+    assert run1["details"]["preferences_updated"] is True
+    assert run1["details"]["preferences_revision"] == 2
+    assert "当前动态口味档案为空" in fake.calls[0]["prompt"]
+    assert "preferences_update" in fake.calls[0]["prompt"]
+
+    prefs1 = await services.feed_autonomy.get_preferences()
+    assert prefs1 == {
+        "revision": 2,
+        "boost_topics": ["ai", "finance"],
+        "muted_topics": ["sport"],
+        "style_notes": "偏爱简洁有信息密度的短帖",
+    }
+
+    # Next run: non-empty profile omits cold-start hint; empty style_notes preserves existing notes;
+    # conflicting add_boost/add_muted is ignored; add_boost does not override existing muted;
+    # add_muted removes the topic from boost_topics; empty items still applies preferences_update.
+    t1 = t0 + timedelta(hours=7)
+    fake.response = json.dumps(
+        {
+            "items": [],
+            "preferences_update": {
+                "add_boost": ["sport", "tech", "reading"],
+                "add_muted": ["finance", "reading"],
+                "style_notes": "",
+            },
+        },
+        ensure_ascii=False,
+    )
+    services.feed_autonomy.clock = lambda: t1
+    run2 = await services.feed_autonomy.run_auto()
+    assert run2["outcome"] == "empty"
+    assert run2["details"]["preferences_updated"] is True
+    assert run2["details"]["preferences_revision"] == 3
+    assert "当前动态口味档案为空" not in fake.calls[1]["prompt"]
+    prefs2 = await services.feed_autonomy.get_preferences()
+    assert prefs2 == {
+        "revision": 3,
+        "boost_topics": ["ai", "tech"],
+        "muted_topics": ["sport", "finance"],
+        "style_notes": "偏爱简洁有信息密度的短帖",
+    }
+
+    # No-op preferences_update must not increment revision.
+    t2 = t1 + timedelta(hours=7)
+    fake.response = json.dumps(
+        {
+            "items": [],
+            "preferences_update": {
+                "add_boost": ["ai"],
+                "style_notes": "偏爱简洁有信息密度的短帖",
+            },
+        },
+        ensure_ascii=False,
+    )
+    services.feed_autonomy.clock = lambda: t2
+    run3 = await services.feed_autonomy.run_auto()
+    assert "preferences_updated" not in run3["details"]
+    assert (await services.feed_autonomy.get_preferences())["revision"] == 3
+
+    # Stale revision guard: if user clears preferences while background turn runs,
+    # background preferences_update is skipped and does not resurrect cleared preferences.
+    t3 = t2 + timedelta(hours=7)
+    services.feed_autonomy.clock = lambda: t3
+    fake.response = json.dumps(
+        {
+            "items": [_item_json("并发清空测试", topic="tech", sources=["https://race.example/1"])],
+            "preferences_update": {
+                "add_boost": ["ai"],
+                "style_notes": "旧快照总结",
+            },
+        },
+        ensure_ascii=False,
+    )
+
+    async def clear_mid_flight(prompt, conversation):
+        await services.clear_feed_preferences()
+
+    fake.on_call = clear_mid_flight
+    run4 = await services.feed_autonomy.run_auto()
+    assert run4["outcome"] == "published"
+    assert run4["published_count"] == 1
+    assert run4["details"]["preferences_update_skipped"] == "stale_revision"
+    prefs4 = await services.feed_autonomy.get_preferences()
+    assert prefs4 == {
+        "revision": 4,
+        "boost_topics": [],
+        "muted_topics": [],
+        "style_notes": "",
+    }

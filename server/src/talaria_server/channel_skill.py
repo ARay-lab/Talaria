@@ -17,13 +17,16 @@ _FEED = """动态（Feed）永远静默，不推送。写成可独立阅读的 2
 
 CHAT_EXTENDED = """长期目标仅有 active / archived 两种状态。结合用户陈述顺手归档进展，有工具时先核对目标，再用 talaria_append_goal_log 记录事实，明确结束后再归档目标。工具不可用时不要声称已写入。
 主动提醒用 talaria_send_message，通知级别 silent / normal / important / urgent，默认 normal，silent 不推送，important 用于重要提醒，仅用户明确要求的紧急事项使用 urgent。不要重复推送聊天回复。
-用户明确要求生成动态时可用 talaria_trigger_feed_refresh。""" + _FEED
+用户明确要求生成动态时可用 talaria_trigger_feed_refresh。
+用户在对话中自然流露出稳定的兴趣方向、反感领域，或提到对动态主题、风格与反馈的偏好时，可用 talaria_update_feed_preferences 顺手增量更新动态口味（必要时先用 talaria_get_feed_preferences 或 talaria_list_feed_feedback 核对）。""" + _FEED
 
 WAKEUP_SKILL = """静默自主查看。仅返回一个 JSON 对象，无需解释。没有值得打扰的事就保持静默。
 通知默认 normal，也可用 silent、important、urgent，谨慎升级。附件可用 MEDIA:路径或URL。
 兼容旧工具 talaria_send_wakeup_message，仅可使用本次 wakeup_id，调用后返回静默，禁止改用普通消息工具。"""
 
-FEED_AUTONOMY_SKILL = _FEED + "\n只按输入约定返回候选 JSON，由服务端发布，不调用发送或发布工具。"
+FEED_AUTONOMY_SKILL = (
+    _FEED + "\n只按输入约定返回候选 JSON（可附带增量 preferences_update），由服务端校验并落库，不调用发送或写入工具。"
+)
 
 
 def chat_instructions() -> str:

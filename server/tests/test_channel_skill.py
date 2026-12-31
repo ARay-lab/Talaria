@@ -14,7 +14,18 @@ def test_stable_versioned_scenario_instructions():
         assert "wakeup_id=" not in result and "request_key=" not in result
     chat = skill.chat_instructions()
     assert skill.CHAT_EXTENDED in chat
-    assert all(word in chat for word in ("```openui", "审批", "active", "archived", "MEDIA:"))
+    assert all(
+        word in chat
+        for word in (
+            "```openui",
+            "审批",
+            "active",
+            "archived",
+            "MEDIA:",
+            "talaria_update_feed_preferences",
+        )
+    )
     assert "JSON" in skill.wakeup_instructions()
     assert "http/https" in skill.feed_autonomy_instructions()
     assert "不推送" in skill.feed_autonomy_instructions()
+    assert "preferences_update" in skill.feed_autonomy_instructions()
