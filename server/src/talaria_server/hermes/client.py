@@ -255,19 +255,12 @@ class HermesClient:
             return self.settings.host_attachments_dir / path.name
         return path.resolve()
 
-    def _build_input(
-        self,
-        text: str,
-        quote: dict[str, Any] | None,
-        attachments: list[dict] | None,
-        proactive_context: list[dict[str, Any]] | None = None,
-        goal_index: str | None = None,
-        channel_hint: str | None = None,
-    ) -> str | list[dict]:
+    @staticmethod
+    def context_text(text, quote, proactive_context, goal_index, channel_hint=None):
         parts: list[str] = []
         if channel_hint and channel_hint.strip():
             parts.append(channel_hint.strip())
-        proactive_blocks, _ = self.select_proactive_context(proactive_context)
+        proactive_blocks, _ = HermesClient.select_proactive_context(proactive_context)
         if proactive_blocks:
             parts.append("\n\n".join(proactive_blocks))
         if goal_index and goal_index.strip():
@@ -287,6 +280,19 @@ class HermesClient:
             parts.append(block)
         if text:
             parts.append(text)
+        return "\n\n".join(parts)
+
+    def _build_input(
+        self,
+        text: str,
+        quote: dict[str, Any] | None,
+        attachments: list[dict] | None,
+        proactive_context: list[dict[str, Any]] | None = None,
+        goal_index: str | None = None,
+        channel_hint: str | None = None,
+    ) -> str | list[dict]:
+        context = self.context_text(text, quote, proactive_context, goal_index, channel_hint)
+        parts = [context] if context else []
         images = []
         total = 0
         for item in attachments or []:

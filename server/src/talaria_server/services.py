@@ -37,6 +37,7 @@ from .media_extract import (
 )
 from .openui import TALARIA_CHANNEL_HINT, TALARIA_CHANNEL_HINT_SIGNATURE
 from .runtime import AgentRuntime, RuntimeCapabilities
+from .runtime import acp_commands
 from .runtime.acp import ACPError, HermesACPBackend
 from .schemas import normalize_feed_media, normalize_topic, normalize_source_urls
 from .turns import ChatService, Conflict
@@ -252,8 +253,9 @@ class Services:
         return await self.bus.emit(self.repo, type, payload=payload or {}, notify=notify)
 
     async def list_commands(self) -> list[dict[str, Any]]:
-        if not self.commands.bridge_client:
-            return [
+        acp = await self.repo.active_backend() == "acp"
+        if acp or not self.commands.bridge_client:
+            commands = [
                 {"name": name, "description": desc, "source": "local", "args": ""}
                 for name, desc in (
                     ("new", "新对话段落"),
@@ -261,6 +263,15 @@ class Services:
                     ("help", "列出可用指令"),
                 )
             ]
+            if acp and self.settings.hermes_transport != "http":
+                commands.append(dict(name="answer", description="按澄清卡指令回答问题",
+                                     source="local", args="卡片编号 选项"))
+                active = await self.repo.get_or_create_active_segment()
+                binding = await self.repo.segment_binding(active["id"])
+                sid = binding["upstream_session_id"]
+                commands.extend(dict(name=name, description=desc, source="acp", args="")
+                                for name, desc in acp_commands.advertised(self.acp_runtime, sid).items())
+            return commands
         return await self.commands.list_commands(hermes_client=self.hermes)
 
     async def execute_command(self, command_text: str) -> dict[str, Any]:
@@ -280,7 +291,9 @@ class Services:
 
         if len(stripped.splitlines()) != 1:
             raise Conflict("请分开发送指令")
-        if self.chat._active and (self.commands.bridge_client or name not in {"/status", "/help"}):
+        acp = await self.repo.active_backend() == "acp"
+        local = {"/status", "/help", "/answer"} if acp else {"/status", "/help"}
+        if self.chat._active and ((not acp and self.commands.bridge_client) or name not in local):
             raise Conflict("请等待当前回合结束或先停止生成")
         if name == "/new":
             previous = await self.repo.segment_binding(active["id"])
@@ -314,11 +327,19 @@ class Services:
                 "segment_id": new_segment["id"],
             }
 
-        if (await self.repo.segment_binding(active["id"]))["runtime_backend"] != "http":
-            raise Conflict("当前段不支持 HTTP 指令桥，ACP 指令暂未开放")
+        if acp and name == "/retry":
+            raise Conflict("为避免重复执行，ACP 禁用 /retry，请核对结果后手动发送")
+        if acp and name not in local:
+            if name[1:] not in acp_commands.NATIVE:
+                raise Conflict("未知或未开放的指令，请输入 /help 查看可用指令")
+            sid = await self.chat._check_runtime(active)
         command_id = f"cmd-{uuid.uuid4().hex}"
         try:
-            if self.commands.bridge_client:
+            if acp and name == "/answer":
+                result = await acp_commands.answer(self.chat, stripped)
+            elif acp and name not in local:
+                result = await acp_commands.execute(self.acp_runtime, sid, stripped)
+            elif not acp and self.commands.bridge_client:
                 result = await self.commands.execute(
                     command_text,
                     message_id=command_id,
@@ -333,16 +354,27 @@ class Services:
                     )
                 }
             elif name == "/status":
-                health = await self.hermes.health() if hasattr(self.hermes, "health") else {}
+                runtime = self.acp_runtime if acp else self.hermes
+                health = await runtime.health() if hasattr(runtime, "health") else {}
+                backend = "http"
+                model = f"配置模型 {self.settings.hermes_model}"
+                if acp:
+                    binding = await self.repo.segment_binding(active["id"])
+                    if current := runtime.models.get(binding["upstream_session_id"]):
+                        model = f"会话模型 {current}"
+                    mount = {True: "降级", False: "已挂载", None: "未验证"}[health["mcp_degraded"]]
+                    backend = f"acp · MCP {mount}"
                 result = {
-                    "reply": f"Talaria 本地状态 · Hermes {health.get('status', '未知')} · "
-                    f"配置模型 {self.settings.hermes_model} · 待完成 {len(self.chat._active)} 轮"
+                    "reply": f"Talaria 本地状态 · {backend} · Hermes {health.get('status', '未知')} · "
+                    f"{model} · 待完成 {len(self.chat._active)} 轮"
                 }
             else:
                 raise HermesError(f"未配置指令桥，暂不支持 {name}。输入 /help 查看可用指令")
-        except HermesError:
+        except (HermesError, Conflict):
             raise
         except Exception as exc:
+            if acp:
+                raise HermesError("ACP 指令异常，请核对执行结果") from None
             raise HermesError(str(exc)) from exc
 
         reply = str(result.get("reply") or "")
