@@ -393,3 +393,27 @@ async def test_cancel_write_failed_is_unconfirmed(acp, monkeypatch):
     await acp.services.chat.stop_active(turn.id)
     status = await done(acp, turn)
     assert status["outcome"] == "outcome_unknown" and status["status"] == "failed"
+
+
+async def test_idle_acp_help_hints_activation(acp):
+    help_text = (await acp.services.execute_command("/help"))["message"]["content_md"]
+    assert "ACP 当前空闲" in help_text
+    assert "/model" in help_text
+
+
+async def test_compact_uses_extended_timeout(acp, monkeypatch):
+    seen_timeouts: list[float] = []
+    real_timeout = asyncio.timeout
+
+    def spy_timeout(delay):
+        seen_timeouts.append(delay)
+        return real_timeout(delay)
+
+    monkeypatch.setattr(asyncio, "timeout", spy_timeout)
+    await acp.services.acp_runtime.ensure_session(acp.segment)
+    seen_timeouts.clear()
+    await acp.services.execute_command("/compact")
+    assert seen_timeouts[0] == 60.0
+    seen_timeouts.clear()
+    await acp.services.execute_command("/status")
+    assert seen_timeouts[0] == 15.0

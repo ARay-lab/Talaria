@@ -277,9 +277,16 @@ class Services:
     async def execute_command(self, command_text: str) -> dict[str, Any]:
         if self.chat.admission.locked():
             raise Conflict("正在处理其他请求，请稍后再试")
+        stripped = command_text.strip()
+        cmd_name = stripped.split(maxsplit=1)[0].lower() if stripped else ""
+        timeout_seconds = (
+            min(60.0, max(15.0, float(self.settings.hermes_timeout_seconds)))
+            if cmd_name in {"/compact", "/compress"}
+            else 15.0
+        )
         async with self.chat.admission:
             try:
-                async with asyncio.timeout(15):
+                async with asyncio.timeout(timeout_seconds):
                     return await self._execute_command(command_text)
             except TimeoutError as exc:
                 raise HermesError("指令超时，执行结果未知，请先核对") from exc
@@ -347,12 +354,17 @@ class Services:
                     session_key=await self.chat.session_key(active),
                 )
             elif name == "/help":
-                result = {
-                    "reply": "Talaria 本地指令\n\n"
-                    + "\n".join(
-                        f"- /{c['name']} · {c['description']}" for c in await self.list_commands()
+                listed = await self.list_commands()
+                lines = [f"- /{c['name']} · {c['description']}" for c in listed]
+                if (
+                    acp
+                    and self.settings.hermes_transport != "http"
+                    and not any(c.get("source") == "acp" for c in listed)
+                ):
+                    lines.append(
+                        "\n（ACP 当前空闲，发送一条消息或建连后将显示 Hermes 可用的 /model、/compact、/undo 等指令）"
                     )
-                }
+                result = {"reply": "Talaria 本地指令\n\n" + "\n".join(lines)}
             elif name == "/status":
                 runtime = self.acp_runtime if acp else self.hermes
                 health = await runtime.health() if hasattr(runtime, "health") else {}
