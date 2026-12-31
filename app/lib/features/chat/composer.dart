@@ -401,8 +401,8 @@ class _ComposerState extends ConsumerState<Composer> with WidgetsBindingObserver
         child: LayoutBuilder(
           builder: (context, constraints) {
             final dockBodyMaxHeight = constraints.maxHeight.isFinite
-                ? (constraints.maxHeight * 0.42).clamp(110.0, 280.0)
-                : 260.0;
+                ? (constraints.maxHeight * 0.42).clamp(110.0, 320.0)
+                : 280.0;
             final extras = <Widget>[
             ComposerActionDock(
               key: ValueKey(chat.generation),

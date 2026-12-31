@@ -479,3 +479,66 @@ async def test_cancelling_stalled_background_job_leaves_chat_running(acp, monkey
     assert not runtime._workers and not acp.cancelled.is_set()
     acp.finish()
     assert (await done(acp, turn))["status"] == "completed"
+
+
+def test_edit_permission_preview_formats_diff_instead_of_raw_json():
+    from talaria_server.runtime.acp_permissions import preview
+
+    # New file creation (oldText is None): renders readable source, not escaped JSON.
+    new_file_card = preview(
+        {
+            "toolCall": {
+                "toolCallId": "edit-approval-1",
+                "title": "Approve edit: /home/user/.hermes/cache/scratch/scan_all2.py",
+                "kind": "edit",
+                "content": [
+                    {
+                        "type": "diff",
+                        "path": "/home/user/.hermes/cache/scratch/scan_all2.py",
+                        "oldText": None,
+                        "newText": 'with open("hits.json", "w") as f:\n    print("DONE")\n',
+                    }
+                ],
+                "rawInput": {"tool": "write_file", "arguments": {}},
+            },
+            "options": [
+                {"optionId": "allow_once", "name": "Allow edit"},
+                {"optionId": "deny", "name": "Deny"},
+            ],
+        },
+        str,
+    )
+    assert new_file_card["approval_kind"] == "edit"
+    assert new_file_card["tool_name"] == "write_file"
+    assert new_file_card["description"] == "新建文件：/home/user/.hermes/cache/scratch/scan_all2.py"
+    assert new_file_card["command"] == 'with open("hits.json", "w") as f:\n    print("DONE")\n'
+    assert '"type": "diff"' not in new_file_card["command"]
+
+    # Existing file modification (oldText present): renders unified diff.
+    patch_card = preview(
+        {
+            "toolCall": {
+                "toolCallId": "edit-approval-2",
+                "title": "Approve edit: /tmp/demo.py",
+                "kind": "edit",
+                "content": [
+                    {
+                        "type": "diff",
+                        "path": "/tmp/demo.py",
+                        "oldText": "a = 1\nb = 2\n",
+                        "newText": "a = 1\nb = 3\n",
+                    }
+                ],
+                "rawInput": {"tool": "patch", "arguments": {}},
+            },
+            "options": [
+                {"optionId": "allow_once", "name": "Allow edit"},
+                {"optionId": "deny", "name": "Deny"},
+            ],
+        },
+        str,
+    )
+    assert patch_card["description"] == "编辑文件：/tmp/demo.py"
+    assert "-b = 2" in patch_card["command"]
+    assert "+b = 3" in patch_card["command"]
+    assert '"type": "diff"' not in patch_card["command"]

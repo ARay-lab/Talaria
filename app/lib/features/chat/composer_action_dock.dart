@@ -73,7 +73,11 @@ class ToolApprovalDockItem extends ComposerDockItem {
               ? '已超时'
               : (approval.isResolved
                   ? approval.decisionLabel
-                  : (approval.isCancelled ? '已取消' : '高危操作')),
+                  : (approval.isCancelled
+                      ? '已取消'
+                      : (approval.isEdit
+                          ? '文件编辑'
+                          : (approval.isClarify ? '确认选项' : '高危操作')))),
           tone: ComposerDockTone.security,
           dismissible: !approval.isPending || approval.isExpired,
         );
@@ -139,6 +143,7 @@ class ComposerActionDockFrame extends StatelessWidget {
     this.onDismiss,
     this.dismissLabel = '跳过',
     this.maxBodyHeight = 280,
+    this.scrollableBody = true,
     required this.child,
   });
 
@@ -149,6 +154,7 @@ class ComposerActionDockFrame extends StatelessWidget {
   final VoidCallback? onDismiss;
   final String dismissLabel;
   final double maxBodyHeight;
+  final bool scrollableBody;
   final Widget child;
 
   @override
@@ -267,11 +273,13 @@ class ComposerActionDockFrame extends StatelessWidget {
           Divider(height: 1, color: p.hairline),
           ConstrainedBox(
             constraints: BoxConstraints(maxHeight: maxBodyHeight),
-            child: SingleChildScrollView(
-              primary: false,
-              padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
-              child: child,
-            ),
+            child: scrollableBody
+                ? SingleChildScrollView(
+                    primary: false,
+                    padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+                    child: child,
+                  )
+                : child,
           ),
         ],
       ),
@@ -342,6 +350,7 @@ class ComposerActionDock extends ConsumerWidget {
           badge: dockItem.badge,
           tone: dockItem.tone,
           maxBodyHeight: maxBodyHeight,
+          scrollableBody: false,
           dismissLabel: '关闭',
           onDismiss: dockItem.dismissible
               ? () => ref.read(chatControllerProvider.notifier).dismissSettledApproval()
@@ -836,217 +845,240 @@ class _ToolApprovalDockBodyState extends ConsumerState<_ToolApprovalDockBody> {
       };
     }
 
+    final kindIcon = approval.isEdit
+        ? Icons.edit_note_rounded
+        : (approval.isClarify ? Icons.help_outline_rounded : Icons.terminal_rounded);
+    final kindLabel = approval.isEdit
+        ? '编辑预览'
+        : (approval.isClarify ? '待确认' : '命令执行');
+    final showCountdown = remaining != null && approval.isPending && !expired;
+
     return Opacity(
       opacity: expired ? 0.62 : 1.0,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         mainAxisSize: MainAxisSize.min,
         children: [
-          Wrap(
-            alignment: WrapAlignment.spaceBetween,
-            spacing: 6,
-            runSpacing: 6,
-            children: [
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                decoration: BoxDecoration(
-                  color: p.surfaceSoft,
-                  borderRadius: BorderRadius.circular(8),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(Icons.terminal_rounded, size: 13, color: p.textMuted),
-                    const SizedBox(width: 5),
-                    Flexible(
-                      child: Text(
-                        approval.toolName,
-                        style: textTheme.labelSmall?.copyWith(
-                          color: p.textPrimary,
-                          fontWeight: FontWeight.w600,
-                          fontFamily: 'monospace',
-                        ),
+          Flexible(
+            fit: FlexFit.loose,
+            child: SingleChildScrollView(
+              primary: false,
+              padding: const EdgeInsets.fromLTRB(14, 10, 14, 10),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (expired) ...[
+                    Container(
+                      key: const Key('approval-expired-banner'),
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                      decoration: BoxDecoration(
+                        color: p.surfaceSoft,
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: p.hairline),
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(Icons.schedule_outlined, size: 15, color: p.textSubtle),
+                          const SizedBox(width: 7),
+                          Expanded(
+                            child: Text(
+                              approval.reason == 'timeout'
+                                  ? '该审批请求已超时，请核对执行结果'
+                                  : '该审批请求已失效或已在其他端处理',
+                              style: textTheme.labelMedium?.copyWith(
+                                color: p.textMuted,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
                     ),
-                  ],
-                ),
-              ),
-              if (remaining != null && approval.isPending && !expired)
-                Container(
-                  key: const Key('approval-countdown'),
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                  decoration: BoxDecoration(
-                    color: p.warningSoft,
-                    borderRadius: BorderRadius.circular(999),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(Icons.timer_outlined, size: 12, color: p.warning),
-                      const SizedBox(width: 4),
-                      Text(
-                        '剩余 ${_formatRemaining(remaining)}',
-                        style: textTheme.labelSmall?.copyWith(
-                          color: p.warning,
-                          fontWeight: FontWeight.w700,
-                          fontFeatures: const [FontFeature.tabularFigures()],
-                        ),
+                    const SizedBox(height: 8),
+                  ] else if (approval.isResolved || approval.isCancelled) ...[
+                    Container(
+                      key: const Key('approval-locked-banner'),
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                      decoration: BoxDecoration(
+                        color: approval.decision == 'deny' || approval.isCancelled
+                            ? p.dangerSoft
+                            : p.successSoft,
+                        borderRadius: BorderRadius.circular(10),
                       ),
-                    ],
-                  ),
-                ),
-            ],
-          ),
-          if (approval.description.isNotEmpty) ...[
-            const SizedBox(height: 8),
-            Text(approval.description, style: textTheme.bodySmall?.copyWith(color: p.textPrimary)),
-          ],
-          if (showWhy) ...[
-            const SizedBox(height: 8),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-              decoration: BoxDecoration(
-                color: p.warningSoft,
-                borderRadius: BorderRadius.circular(12),
-              ),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Icon(Icons.info_outline_rounded, size: 15, color: p.warning),
-                  const SizedBox(width: 7),
-                  Expanded(
-                    child: Text(
-                      approval.why,
+                      child: Row(
+                        children: [
+                          Icon(
+                            approval.decision == 'deny' || approval.isCancelled
+                                ? Icons.block_rounded
+                                : Icons.check_circle_outline_rounded,
+                            size: 15,
+                            color: approval.decision == 'deny' || approval.isCancelled
+                                ? p.danger
+                                : p.success,
+                          ),
+                          const SizedBox(width: 7),
+                          Expanded(
+                            child: Text(
+                              approval.decisionLabel,
+                              style: textTheme.labelMedium?.copyWith(
+                                color: approval.decision == 'deny' || approval.isCancelled
+                                    ? p.danger
+                                    : p.success,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                  ],
+                  if (showCountdown)
+                    Wrap(
+                      alignment: WrapAlignment.spaceBetween,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                          decoration: BoxDecoration(
+                            color: p.surfaceSoft,
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(kindIcon, size: 13, color: p.textMuted),
+                              const SizedBox(width: 5),
+                              Text(
+                                kindLabel,
+                                style: textTheme.labelSmall?.copyWith(
+                                  color: p.textPrimary,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        Container(
+                          key: const Key('approval-countdown'),
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                          decoration: BoxDecoration(
+                            color: p.warningSoft,
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(Icons.timer_outlined, size: 12, color: p.warning),
+                              const SizedBox(width: 4),
+                              Text(
+                                '剩余 ${_formatRemaining(remaining)}',
+                                style: textTheme.labelSmall?.copyWith(
+                                  color: p.warning,
+                                  fontWeight: FontWeight.w700,
+                                  fontFeatures: const [FontFeature.tabularFigures()],
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  if (approval.description.isNotEmpty) ...[
+                    if (showCountdown) const SizedBox(height: 8),
+                    Text(
+                      approval.description,
                       style: textTheme.bodySmall?.copyWith(
                         color: p.textPrimary,
                         height: 1.35,
                       ),
                     ),
-                  ),
-                ],
-              ),
-            ),
-          ],
-          if (approval.command.trim().isNotEmpty) ...[
-            const SizedBox(height: 8),
-            Container(
-              key: const Key('approval-command-preview'),
-              decoration: BoxDecoration(
-                color: p.codeSurface,
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: p.hairline),
-              ),
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxHeight: 132),
-                child: SingleChildScrollView(
-                  primary: false,
-                  padding: const EdgeInsets.all(10),
-                  child: SelectableText(
-                    approval.command,
-                    style: textTheme.bodySmall?.copyWith(
-                      fontFamily: 'monospace',
-                      fontSize: 12,
-                      height: 1.45,
-                      color: p.textPrimary,
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ],
-          if (expired) ...[
-            const SizedBox(height: 10),
-            Container(
-              key: const Key('approval-expired-banner'),
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-              decoration: BoxDecoration(
-                color: p.surfaceSoft,
-                borderRadius: BorderRadius.circular(10),
-                border: Border.all(color: p.hairline),
-              ),
-              child: Row(
-                children: [
-                  Icon(Icons.schedule_outlined, size: 15, color: p.textSubtle),
-                  const SizedBox(width: 7),
-                  Expanded(
-                    child: Text(
-                      approval.reason == 'timeout'
-                          ? '该审批请求已超时，请核对执行结果'
-                          : '该审批请求已失效或已在其他端处理',
-                      style: textTheme.labelMedium?.copyWith(
-                        color: p.textMuted,
-                        fontWeight: FontWeight.w600,
+                  ],
+                  if (showWhy) ...[
+                    const SizedBox(height: 8),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                      decoration: BoxDecoration(
+                        color: p.warningSoft,
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Icon(Icons.info_outline_rounded, size: 15, color: p.warning),
+                          const SizedBox(width: 7),
+                          Expanded(
+                            child: Text(
+                              approval.why,
+                              style: textTheme.bodySmall?.copyWith(
+                                color: p.textPrimary,
+                                height: 1.35,
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
                     ),
-                  ),
-                ],
-              ),
-            ),
-          ] else if (approval.isResolved || approval.isCancelled) ...[
-            const SizedBox(height: 10),
-            Container(
-              key: const Key('approval-locked-banner'),
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-              decoration: BoxDecoration(
-                color: approval.decision == 'deny' || approval.isCancelled
-                    ? p.dangerSoft
-                    : p.successSoft,
-                borderRadius: BorderRadius.circular(10),
-              ),
-              child: Row(
-                children: [
-                  Icon(
-                    approval.decision == 'deny' || approval.isCancelled
-                        ? Icons.block_rounded
-                        : Icons.check_circle_outline_rounded,
-                    size: 15,
-                    color: approval.decision == 'deny' || approval.isCancelled
-                        ? p.danger
-                        : p.success,
-                  ),
-                  const SizedBox(width: 7),
-                  Expanded(
-                    child: Text(
-                      approval.decisionLabel,
-                      style: textTheme.labelMedium?.copyWith(
-                        color: approval.decision == 'deny' || approval.isCancelled
-                            ? p.danger
-                            : p.success,
-                        fontWeight: FontWeight.w700,
+                  ],
+                  if (approval.command.trim().isNotEmpty) ...[
+                    if (showCountdown || approval.description.isNotEmpty || showWhy)
+                      const SizedBox(height: 8),
+                    Container(
+                      key: const Key('approval-command-preview'),
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: p.codeSurface,
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: p.hairline),
+                      ),
+                      child: SelectableText(
+                        approval.command,
+                        style: textTheme.bodySmall?.copyWith(
+                          fontFamily: 'monospace',
+                          fontSize: 12,
+                          height: 1.45,
+                          color: p.textPrimary,
+                        ),
                       ),
                     ),
-                  ),
+                  ],
                 ],
               ),
             ),
-          ],
-          const SizedBox(height: 12),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              if (approval.canDeny)
-                buildButton(
-                  key: const Key('approval-deny-button'),
-                  decision: 'deny',
-                  label: '拒绝',
-                  kind: _ApprovalButtonKind.deny,
-                ),
-              if (approval.canAllowOnce)
-                buildButton(
-                  key: const Key('approval-allow-once-button'),
-                  decision: 'allow_once',
-                  label: '允许一次',
-                  kind: _ApprovalButtonKind.allowOnce,
-                ),
-              if (approval.canAllowSession)
-                buildButton(
-                  key: const Key('approval-allow-session-button'),
-                  decision: 'allow_session',
-                  label: '本会话允许',
-                  kind: _ApprovalButtonKind.allowSession,
-                ),
-            ],
+          ),
+          Divider(height: 1, color: p.hairline),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(14, 10, 14, 12),
+            child: Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                if (approval.canDeny)
+                  buildButton(
+                    key: const Key('approval-deny-button'),
+                    decision: 'deny',
+                    label: '拒绝',
+                    kind: _ApprovalButtonKind.deny,
+                  ),
+                if (approval.canAllowOnce)
+                  buildButton(
+                    key: const Key('approval-allow-once-button'),
+                    decision: 'allow_once',
+                    label: '允许一次',
+                    kind: _ApprovalButtonKind.allowOnce,
+                  ),
+                if (approval.canAllowSession)
+                  buildButton(
+                    key: const Key('approval-allow-session-button'),
+                    decision: 'allow_session',
+                    label: '本会话允许',
+                    kind: _ApprovalButtonKind.allowSession,
+                  ),
+              ],
+            ),
           ),
         ],
       ),

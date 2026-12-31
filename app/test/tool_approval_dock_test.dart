@@ -63,6 +63,7 @@ Map<String, dynamic> _approvalJson({
   String id = 'req_1',
   int turnId = 42,
   String toolName = 'execute_code',
+  String approvalKind = '',
   String command = 'import os\nprint(os.listdir("/tmp"))',
   String description = 'Arbitrary Python code execution',
   String why = 'execute_code requires explicit approval before running',
@@ -79,6 +80,7 @@ Map<String, dynamic> _approvalJson({
     'turn_id': turnId,
     'run_id': 'run_$turnId',
     'tool_name': toolName,
+    if (approvalKind.isNotEmpty) 'approval_kind': approvalKind,
     'command': command,
     'description': description,
     'why': why,
@@ -172,6 +174,77 @@ void main() {
         expect(find.byKey(const Key('approval-allow-session-button')), findsOneWidget);
         // Active pending approval cannot be dismissed with "跳过"/"关闭".
         expect(find.byKey(const Key('dock-dismiss-button')), findsNothing);
+      },
+    );
+
+    testWidgets(
+      'keeps approval action buttons fully visible and unclipped on phone viewport with long edit preview',
+      (tester) async {
+        tester.view.physicalSize = const Size(390, 844);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        const cfg = AppConfig(serverUrl: 'http://example.local', token: 'tok');
+        final longScript = List.generate(
+          40,
+          (i) => 'print("line $i: scanning /home/ruixuan/.hermes/cache/scratch/mail_hits.json")',
+        ).join('\n');
+        final approval = ToolApprovalRequest.fromJson(
+          _approvalJson(
+            id: 'req_edit_long',
+            toolName: 'write_file',
+            approvalKind: 'edit',
+            command: longScript,
+            description: '新建文件：/home/ruixuan/.hermes/cache/scratch/scan_all2.py',
+            why: '新建文件：/home/ruixuan/.hermes/cache/scratch/scan_all2.py',
+            allowSession: false,
+            allowedDecisions: const ['deny', 'allow_once'],
+          ),
+        );
+
+        await tester.pumpWidget(
+          _wrapApp(
+            const ChatPage(),
+            overrides: [
+              configProvider.overrideWith(() => _TestConfigNotifier(cfg)),
+              commandsProvider.overrideWith((_) async => const []),
+              chatControllerProvider.overrideWith(
+                () => _SeededChatController(
+                  ChatState(
+                    turns: const [42],
+                    streaming: true,
+                    supportsTurns: true,
+                    pendingApproval: approval,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        );
+        await tester.pump();
+
+        expect(find.text('高危工具审批 · write_file'), findsOneWidget);
+        expect(find.text('文件编辑'), findsOneWidget);
+        expect(find.text('编辑预览'), findsOneWidget);
+        // Tool name should not be duplicated as a separate body chip.
+        expect(find.text('write_file'), findsNothing);
+
+        final dockRect = tester.getRect(find.byKey(const Key('composer-action-dock')));
+        final denyRect = tester.getRect(find.byKey(const Key('approval-deny-button')));
+        final allowRect = tester.getRect(find.byKey(const Key('approval-allow-once-button')));
+        expect(denyRect.top, greaterThanOrEqualTo(dockRect.top));
+        expect(denyRect.bottom, lessThanOrEqualTo(dockRect.bottom));
+        expect(allowRect.top, greaterThanOrEqualTo(dockRect.top));
+        expect(allowRect.bottom, lessThanOrEqualTo(dockRect.bottom));
+
+        // Preview box should not introduce a nested SingleChildScrollView.
+        expect(
+          find.descendant(
+            of: find.byKey(const Key('approval-command-preview')),
+            matching: find.byType(SingleChildScrollView),
+          ),
+          findsNothing,
+        );
       },
     );
 

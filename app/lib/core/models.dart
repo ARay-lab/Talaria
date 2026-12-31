@@ -1154,6 +1154,7 @@ class ToolApprovalRequest {
     required this.turnId,
     this.runId = '',
     this.toolName = 'dangerous_tool',
+    this.approvalKind = '',
     this.command = '',
     this.description = '',
     this.why = '',
@@ -1174,6 +1175,7 @@ class ToolApprovalRequest {
   final int turnId;
   final String runId;
   final String toolName;
+  final String approvalKind;
   final String command;
   final String description;
   final String why;
@@ -1191,6 +1193,8 @@ class ToolApprovalRequest {
   bool get isPending => status == 'pending';
   bool get isResolved => status == 'resolved';
   bool get isCancelled => status == 'cancelled';
+  bool get isEdit => approvalKind == 'edit';
+  bool get isClarify => approvalKind == 'clarify';
 
   DateTime? get expiresAtDateTime =>
       expiresAt == null ? null : DateTime.tryParse(expiresAt!)?.toUtc();
@@ -1256,6 +1260,7 @@ class ToolApprovalRequest {
       turnId: _asInt(json['turn_id'], fallbackTurnId ?? 0),
       runId: '${json['run_id'] ?? ''}',
       toolName: _parseOptionalString(json['tool_name']) ?? 'dangerous_tool',
+      approvalKind: _parseOptionalString(json['approval_kind']) ?? '',
       command: '${json['command'] ?? ''}',
       description: '${json['description'] ?? ''}'.trim(),
       why: '${json['why'] ?? ''}'.trim(),
@@ -1279,6 +1284,7 @@ class ToolApprovalRequest {
         'turn_id': turnId,
         'run_id': runId,
         'tool_name': toolName,
+        if (approvalKind.isNotEmpty) 'approval_kind': approvalKind,
         'command': command,
         'description': description,
         'why': why,
@@ -1306,6 +1312,7 @@ class ToolApprovalRequest {
       turnId: turnId,
       runId: runId,
       toolName: toolName,
+      approvalKind: approvalKind,
       command: command,
       description: description,
       why: why,

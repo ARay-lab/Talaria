@@ -1,5 +1,6 @@
 """ACP content blocks and live session updates."""
 import base64
+import difflib
 import json
 from pathlib import Path
 
@@ -59,13 +60,40 @@ def prompt_blocks(settings, text, quote, proactive_context, goal_index, attachme
     return blocks
 
 
+def _format_diff(item: dict) -> str:
+    path = str(item.get("path") or "").strip()
+    old_text = item.get("oldText")
+    new_text = item.get("newText")
+    old_str = old_text if isinstance(old_text, str) else ""
+    new_str = new_text if isinstance(new_text, str) else ""
+    if not old_str:
+        return new_str or path
+    diff_lines = list(
+        difflib.unified_diff(
+            old_str.splitlines(),
+            new_str.splitlines(),
+            fromfile=path or "before",
+            tofile=path or "after",
+            n=2,
+            lineterm="",
+        )
+    )
+    if diff_lines:
+        return "\n".join(diff_lines)
+    return new_str or old_str or path
+
+
 def display(value):
     if isinstance(value, str):
         return value
     if isinstance(value, list):
-        return "\n".join(map(display, value))
-    if isinstance(value, dict) and value.get("type") in ("content", "text"):
-        return display(value.get("content", value.get("text")))
+        return "\n".join(part for part in (display(item) for item in value) if part)
+    if isinstance(value, dict):
+        kind = value.get("type")
+        if kind in ("content", "text"):
+            return display(value.get("content", value.get("text")))
+        if kind == "diff":
+            return _format_diff(value)
     return json.dumps(value, ensure_ascii=False) if value is not None else ""
 
 
