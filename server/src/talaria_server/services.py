@@ -37,6 +37,7 @@ from .media_extract import (
 )
 from .openui import TALARIA_CHANNEL_HINT, TALARIA_CHANNEL_HINT_SIGNATURE
 from .runtime import AgentRuntime, RuntimeCapabilities
+from .runtime.acp import ACPError, HermesACPBackend
 from .schemas import normalize_feed_media, normalize_topic, normalize_source_urls
 from .turns import ChatService, Conflict
 from .wakeup import WakeupService
@@ -72,7 +73,8 @@ class Services:
         self.settings = settings
         self.repo = repo
         self.bus = bus
-        self.hermes = hermes
+        self.hermes = hermes  # HTTP also owns background jobs, regardless of segment.
+        self.acp_runtime = HermesACPBackend(settings, repo)
         self.commands = commands
         self.chat = ChatService(self)
         self.wakeup = WakeupService(self)
@@ -90,6 +92,23 @@ class Services:
         self._diagnostics_runtime: AgentRuntime | None = None
         self._diagnostics: dict[str, Any] = {}
         self._mcp = {"seen": False, "last_seen_at": None, "request_count": 0, "last_method": None}
+
+    def new_segment_backend(self):
+        mode = self.settings.hermes_transport
+        if mode == "auto":
+            return "acp" if self.acp_runtime.argv else "http"
+        return mode
+
+    async def probe_acp(self, *, rebind=False):
+        async with self.chat.admission:
+            active = await self.repo.get_or_create_active_segment()
+            if self.settings.hermes_transport == "http":
+                raise Conflict("ACP 未启用")
+            try:
+                await self.acp_runtime.ensure_session(active["id"], rebind=rebind)
+            except ACPError as exc:
+                raise Conflict(str(exc)) from None
+            return await self.acp_runtime.diagnostics()
 
     def observe_mcp(self, method: str) -> None:
         self._mcp.update(
@@ -123,7 +142,6 @@ class Services:
                 ):
                     warnings.append("Hermes 本地 talaria Skill 可能与服务端注入规则冲突，建议检查旧配置。")
                 self._diagnostics = {
-                    "transport": "http",
                     "capabilities": asdict(caps) if isinstance(caps, RuntimeCapabilities) else {},
                     "configured_model": model,
                     "model_valid": valid,
@@ -131,13 +149,23 @@ class Services:
                 }
                 self._diagnostics_runtime = runtime
                 self._diagnostics_until = clock() + 60
-            return {**self._diagnostics, "mcp": dict(self._mcp)}
+            active = await self.repo.active_backend()
+            acp = await self.acp_runtime.diagnostics()
+            return {
+                **self._diagnostics, "mcp": dict(self._mcp),
+                "transport": active,
+                "capabilities": (acp["capabilities"] if active == "acp"
+                                 else self._diagnostics["capabilities"]),
+                "new_segment_backend": self.new_segment_backend(),
+                "acp": acp,
+            }
 
     async def close(self) -> None:
         await self.stop_health_monitor()
         await self.feed_autonomy.close()
         await self.wakeup.close()
         await self.chat.close()
+        await self.acp_runtime.close()
         with suppress(Exception):
             await self.commands.close()
         with suppress(Exception):
@@ -255,15 +283,17 @@ class Services:
         if self.chat._active and (self.commands.bridge_client or name not in {"/status", "/help"}):
             raise Conflict("请等待当前回合结束或先停止生成")
         if name == "/new":
-            async with self.repo.db.transaction() as conn:
+            previous = await self.repo.segment_binding(active["id"])
+            async with self.repo.db.transaction():
                 new_segment = await self.repo.create_segment()
-                await conn.execute(
-                    "INSERT INTO segment_keys(segment_id, session_key) VALUES (?,?)",
-                    (
-                        new_segment["id"],
-                        self.settings.hermes_session_key + "-" + new_segment["external_id"],
-                    ),
+                await self.repo.bind_segment(
+                    new_segment["id"],
+                    self.settings.hermes_session_key + "-" + new_segment["external_id"],
+                    self.new_segment_backend(),
                 )
+            if previous["runtime_backend"] == "acp" and previous["upstream_session_id"]:
+                with suppress(ACPError):
+                    await self.acp_runtime.close_session(previous["upstream_session_id"])
             label = "── 新对话段落 ──"
             divider = await self.repo.add_message(
                 new_segment["id"], "system", label, source_type="system"
@@ -284,6 +314,8 @@ class Services:
                 "segment_id": new_segment["id"],
             }
 
+        if (await self.repo.segment_binding(active["id"]))["runtime_backend"] != "http":
+            raise Conflict("当前段不支持 HTTP 指令桥，ACP 指令暂未开放")
         command_id = f"cmd-{uuid.uuid4().hex}"
         try:
             if self.commands.bridge_client:

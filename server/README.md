@@ -21,8 +21,109 @@ $env:HERMES_API_KEY = "hermes-api-key"
 .\.venv\Scripts\python.exe -m uvicorn talaria_server.main:app --app-dir server\src --host 0.0.0.0 --port 8765
 ```
 
-On Linux/HomeLab, load `server/.env.example` into a systemd unit's
-`EnvironmentFile=` and run the same `uvicorn` command, or use the bundled Dockerfile.
+On Linux, follow the systemd guide below or use the bundled Dockerfile.
+
+## Host systemd deployment and Docker migration
+
+Use [the single-worker unit](deploy/talaria.service.example) with the Gateway's
+Unix account, HOME, Hermes profile and runtime directory. Adapt the example
+account `hermes`, paths and group before installation. For a system unit, set
+`XDG_RUNTIME_DIR` to the Gateway user's actual runtime directory if needed and
+ensure the Gateway is running at boot. Keep the HTTP API enabled for background
+jobs. Use a trusted reverse proxy for remote access and suppress sensitive
+headers and query strings in logs. Prefer Bearer headers over WS query tokens.
+
+1. Install Python 3.11+ and SQLite CLI. From the checkout, create
+   `/opt/talaria/.venv` with `python3 -m venv /opt/talaria/.venv` and run
+   `/opt/talaria/.venv/bin/python -m pip install ./server`. Copy
+   `server/.env.example` to `/etc/talaria/server.env` (root-owned, mode 0600).
+   Transfer existing credentials, session key, model and scheduling settings.
+   Set both `TALARIA_HOST` and `TALARIA_PORT`. Use a reachable host
+   `HERMES_BASE_URL` instead of Docker DNS. Keep transport `http` and temporarily
+   set `TALARIA_WAKEUP_SCHEDULER_ENABLED=false` and
+   `TALARIA_FEED_AUTONOMY_SCHEDULER_ENABLED=false` until verification. Remove obsolete Docker path
+   mappings, including `TALARIA_HOST_ATTACHMENTS_DIR` when paths match.
+2. Drain the turn queue, pause clients and stop any Compose supervisor. Check
+   the container name, mounts, restart policy and auto-remove flag first.
+   For an auto-remove container, preserve its external data volume and launch
+   configuration before stopping. For a retained container named `talaria`,
+   run the following as root. Use a **fresh** backup and empty host destination.
+   The example assumes the Docker defaults and a dedicated, unused host
+   `/data`. SQLite stores absolute attachment paths. Keep the original paths
+   visible to the service and Gateway, using a host bind mount if necessary.
+   Never overwrite an existing host directory.
+
+   ```sh
+   set -eu
+   umask 077
+   test ! -e /data
+   docker update --restart=no talaria
+   docker stop talaria
+   backup=$(mktemp -d /var/backups/talaria.XXXXXXXX)
+   docker cp talaria:/data/. "$backup/"
+   test -s "$backup/talaria.db" && test -d "$backup/attachments" || exit 1
+   mkdir /data
+   cp -a "$backup/." /data/
+   chown -R hermes:hermes /data
+   chmod 700 /data /data/attachments
+   chmod 600 /data/talaria.db
+   sudo -u hermes test -w /data
+   sudo -u hermes test -w /data/talaria.db
+   sudo -u hermes test -w /data/attachments
+   sudo -u hermes sqlite3 /data/talaria.db 'PRAGMA integrity_check; SELECT count(*) FROM messages; SELECT path FROM attachments LIMIT 5;'
+   ```
+
+   Keep the stopped container, original volume and entire backup (including
+   any WAL/SHM files). Require `ok`, compare message counts with the source,
+   verify sampled paths with `sudo -u hermes test -r <path>`, and compare
+   attachment contents with `diff -qr "$backup/attachments" /data/attachments`.
+   Include any separately mounted directories in the backup and checks.
+3. Install the edited unit as `/etc/systemd/system/talaria.service`, run
+   `systemctl daemon-reload`, then `systemctl start talaria`. Check
+   `systemctl status talaria` and `curl -fsS http://127.0.0.1:8765/health`
+   (adjust port). With an authenticated client check profile, old messages
+   and downloads of several old attachments. Confirm only one instance owns
+   the queue. Restore the scheduler settings, restart and enable the unit,
+   then reopen traffic.
+4. To roll back before reopening traffic, run `systemctl disable --now talaria`
+   and confirm it stopped before restarting the retained container and restoring
+   its prior restart policy. If the host has accepted writes, drain and stop it,
+   back up the complete host data and verify schema compatibility with the old
+   image first. Mount a verified copy of the latest data at the same container
+   paths to preserve new history. Starting the untouched old volume alone would
+   omit those writes. Never run both schedulers together.
+
+## Optional ACP foundation
+
+`TALARIA_HERMES_TRANSPORT=http` is the production default. Existing segments
+without a binding use HTTP. Only `/new` selects a backend. `acp` pins ACP even
+if the command is unavailable. `auto` selects ACP if an executable is found,
+otherwise HTTP. Both opt-in modes are for testing. ACP segments currently
+support session discovery only. Chat and bridged commands return a conflict
+without submitting a prompt. To resume HTTP chat set `http`, restart and issue
+`/new`. Existing bindings and upstream history remain intact. Wakeup and Feed
+generation always use the HTTP API with `store=false`.
+
+- `HERMES_ACP_COMMAND` accepts an absolute executable or argv such as
+  `hermes acp` (no shell, no secrets). Otherwise discovery checks PATH and
+  common user install locations. `TALARIA_ACP_CWD` defaults to the user's home.
+- `TALARIA_MCP_INTERNAL_URL` defaults to `http://127.0.0.1:<TALARIA_PORT>/mcp`.
+  Ensure the listener accepts loopback. Override only for a trusted endpoint
+  that preserves custom headers. Set a distinct random `TALARIA_MCP_TOKEN`
+  to isolate MCP from management APIs. This replaces `TALARIA_TOKEN` for
+  all MCP callers, including any old global MCP configuration. Without it
+  the full client credential is sent to ACP. Check for duplicate global
+  Talaria tools and legacy Skill warnings before testing.
+- After startup and an ACP `/new`, use authenticated `POST /api/v1/acp/probe`
+  with the management credential. This creates or loads a persistent session
+  without a model prompt. Inspect `GET /api/v1/profile` under
+  `server.diagnostics.acp`. Executable discovery alone does not prove Gateway
+  connectivity. A null `mcp_degraded` means unverified. Only a correlated
+  tools list containing `talaria_send_message` clears degradation. Check URL, credentials, proxy
+  headers and Gateway policy on failure. Retry with `?rebind=true` when idle.
+  A fresh probe header changes the MCP fingerprint on attach, so restoring
+  a session may require Gateway control permission. Session load replays
+  history and cannot confirm the outcome of a previous turn.
 
 ## Verified Hermes api_server contract
 
@@ -92,6 +193,9 @@ successful `/compact` or `/compress` inserts a compression divider. Limit comman
 to 15 seconds and check the upstream outcome before manually retrying a timeout.
 
 ## MCP connection for Hermes
+
+For manual HTTP integration use the MCP credential (replace TALARIA_TOKEN below
+with TALARIA_MCP_TOKEN when configured). ACP supplies its own session mount.
 
 Streamable HTTP endpoint: `POST http://<server>:8765/mcp`
 

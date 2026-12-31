@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import hmac
+import json
 import logging
 from contextlib import asynccontextmanager, suppress
 
@@ -51,7 +52,27 @@ class McpBearerMiddleware:
                 )
                 await response(scope, receive, send)
                 return
-            self.services_ref["services"].observe_mcp(scope.get("method", ""))
+            services = self.services_ref["services"]
+            services.observe_mcp(scope.get("method", ""))
+            marker = headers.get(b"x-talaria-probe", b"").decode("latin-1")
+            if marker and scope.get("method") == "POST":
+                # Stateless JSON MCP. Only a nonempty tools/list result counts.
+                body = bytearray()
+
+                async def observe(message):
+                    if message["type"] == "http.response.body" and len(body) <= 2**20:
+                        body.extend(message.get("body", b""))
+                        if not message.get("more_body") and len(body) <= 2**20:
+                            with suppress(ValueError, AttributeError, RecursionError):
+                                tools = json.loads(body).get("result", {}).get("tools")
+                                if isinstance(tools, list) and any(
+                                    isinstance(tool, dict) and tool.get("name") == "talaria_send_message"
+                                    for tool in tools
+                                ):
+                                    services.acp_runtime.observe_tools(marker)
+                    await send(message)
+
+                return await self.app(scope, receive, observe)
         await self.app(scope, receive, send)
 
 
@@ -119,7 +140,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     mcp_errors.append(exc)
                     mcp_started.set()
                 else:
-                    logger.error("MCP session manager crashed: %s", exc)
+                    logger.error("MCP session manager crashed")
 
         mcp_task = asyncio.create_task(run_mcp_lifespan())
         await mcp_started.wait()
@@ -156,7 +177,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.settings = settings
     # Bind authentication to the matched route, including behind a URL prefix.
     for route in mcp_asgi.routes:
-        route.app = McpBearerMiddleware(route.app, settings.talaria_token, services_ref)
+        route.app = McpBearerMiddleware(route.app, settings.mcp_token or settings.talaria_token, services_ref)
         app.router.routes.append(route)
 
     for router in (

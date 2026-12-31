@@ -161,6 +161,38 @@ class Repository:
             cur = await conn.execute("SELECT * FROM context_segments WHERE id = ?", (seg_id,))
             return dict(await cur.fetchone())
 
+    async def active_backend(self) -> str:
+        row = await self.db.fetchone(
+            "SELECT k.runtime_backend FROM context_segments s "
+            "LEFT JOIN segment_keys k ON k.segment_id=s.id "
+            "WHERE s.status='active' ORDER BY s.id DESC LIMIT 1"
+        )
+        return row[0] if row and row[0] else "http"
+
+    async def segment_binding(self, segment_id: int) -> dict[str, Any]:
+        row = await self.db.fetchone("SELECT * FROM segment_keys WHERE segment_id=?", (segment_id,))
+        if row is None:
+            return dict(segment_id=segment_id, runtime_backend="http",
+                        session_key=None, upstream_session_id=None)
+        return dict(row)
+
+    async def bind_segment(self, segment_id: int, key: str, backend: str) -> None:
+        async with self.db.transaction() as conn:
+            await conn.execute(
+                "INSERT INTO segment_keys(segment_id,session_key,runtime_backend) VALUES (?,?,?)",
+                (segment_id, key, backend),
+            )
+
+    async def bind_acp_session(self, segment_id: int, session_id: str) -> None:
+        async with self.db.transaction() as conn:
+            cur = await conn.execute(
+                "UPDATE segment_keys SET upstream_session_id=? WHERE segment_id=? "
+                "AND runtime_backend='acp' AND upstream_session_id IS NULL",
+                (session_id, segment_id),
+            )
+            if cur.rowcount != 1:
+                raise ValueError("ACP segment binding changed")
+
     async def create_segment(self, title: str | None = None) -> dict[str, Any]:
         now = utc_now()
         async with self.db.transaction() as conn:
