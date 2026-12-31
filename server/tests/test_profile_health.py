@@ -200,3 +200,54 @@ def test_websocket_health_handshake_reports_latest_health(settings: Settings):
             assert frame["type"] == "server.health"
             assert frame["payload"]["hermes_reachable"] is False
             assert frame["payload"]["hermes_status"] == "unreachable"
+
+
+async def test_diagnostics_and_authenticated_mcp_observation(app, client, auth_headers):
+    from talaria_server.runtime import RuntimeCapabilities
+
+    class Runtime(HealthHermes):
+        probes = 0
+
+        async def capabilities(self):
+            self.probes += 1
+            return RuntimeCapabilities(interactive_approvals=True)
+
+        async def list_models(self):
+            return [app.state.settings.hermes_model]
+
+        async def list_skills(self):
+            return ["talaria"]
+
+    services = app.state.services
+    services.hermes = runtime = Runtime()
+    assert (await client.post("/mcp")).status_code == 401
+    assert not (await services.hermes_diagnostics())["mcp"]["seen"]
+    await client.post("/mcp", headers=auth_headers, json={})
+    response = await client.get("/api/v1/profile", headers=auth_headers)
+    data = response.json()["server"]["diagnostics"]
+    assert runtime.probes == 1
+    assert data["transport"] == "http" and data["capabilities"]["interactive_approvals"]
+    assert data["model_valid"] and data["configured_model"] == app.state.settings.hermes_model
+    assert "talaria" in data["warnings"][0]
+    assert data["mcp"]["seen"] and data["mcp"]["last_seen_at"]
+    assert data["mcp"]["request_count"] == 1 and data["mcp"]["last_method"] == "POST"
+    assert "test-token" not in response.text and "hermes-key" not in response.text
+
+
+async def test_segment_keys_migration_is_repeatable(settings):
+    import sqlite3
+    from talaria_server.db import Database
+
+    with sqlite3.connect(settings.database_path) as conn:
+        conn.execute("CREATE TABLE segment_keys(segment_id INTEGER PRIMARY KEY, session_key TEXT NOT NULL)")
+        conn.execute("INSERT INTO segment_keys VALUES(1, 'original')")
+    conn.close()
+    db = Database(settings.database_path)
+    for _ in range(2):
+        await db.connect()
+        try:
+            row = await db.fetchone("SELECT * FROM segment_keys WHERE segment_id=1")
+            assert row["session_key"] == "original"
+            assert row["runtime_backend"] == "http" and row["upstream_session_id"] is None
+        finally:
+            await db.close()

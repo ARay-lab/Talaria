@@ -387,12 +387,10 @@ async def test_mcp_tool_registry_and_descriptions(app):
     assert "talaria_send_message" in feed_desc
     assert "monitor changes" not in feed_desc
 
-    # Ensure hermes-skill/config.example.yaml tools.include stays in sync with registered MCP tools.
     config_example = (
         Path(__file__).resolve().parents[2] / "hermes-skill" / "config.example.yaml"
     ).read_text(encoding="utf-8")
-    included = set(re.findall(r"^\s*-\s+(talaria_\w+)\s*$", config_example, flags=re.MULTILINE))
-    assert included == set(tools)
+    assert "include:" not in config_example
 
     with pytest.raises(ValueError):
         await publish_feed_tool(app.state.services, title="bad", notify_level="bogus")

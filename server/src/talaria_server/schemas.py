@@ -7,6 +7,9 @@ from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+VALID_NOTIFY_LEVELS = {"silent", "normal", "important", "urgent"}
+
+
 _HHMM_RE = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
 _ATTACHMENT_PATH_PREFIX = "/api/v1/attachments/"
 

@@ -4,11 +4,8 @@ from typing import Any
 
 from talaria_server.goal_context import days_since_activity, parse_iso
 from talaria_server.db import utc_now
-from talaria_server.schemas import normalize_feed_media, normalize_source_urls
+from talaria_server.schemas import VALID_NOTIFY_LEVELS, normalize_feed_media, normalize_source_urls
 from talaria_server.services import FeedAttachmentNotFound, Services
-
-
-VALID_NOTIFY_LEVELS = {"silent", "normal", "important", "urgent"}
 
 
 def _validate_notify_level(notify_level: str) -> str:

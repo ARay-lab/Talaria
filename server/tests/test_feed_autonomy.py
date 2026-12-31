@@ -40,7 +40,7 @@ class FakeFeedHermes:
         self.on_call = None
 
     async def feed_generation_turn(
-        self, prompt: str, *, conversation: str, session_key: str
+        self, prompt: str, *, conversation: str, session_key: str, instructions=None
     ) -> str:
         self.active += 1
         self.max_active = max(self.max_active, self.active)

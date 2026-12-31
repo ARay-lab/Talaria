@@ -17,9 +17,11 @@ from zoneinfo import ZoneInfo
 import aiosqlite
 import httpx
 
+from .channel_skill import feed_autonomy_instructions
 from .db.repository import utc_now
 from .goal_context import parse_iso
 from .hermes import HermesError, HermesStreamInterrupted
+from .runtime import AgentRuntime
 from .schemas import normalize_feed_media, normalize_topic
 
 logger = logging.getLogger("talaria.feed_autonomy")
@@ -238,7 +240,7 @@ def _domains_for_item(item: dict[str, Any]) -> list[str]:
 
 
 class FeedAutonomyService:
-    def __init__(self, services: Any, *, clock: Any | None = None, hermes: Any | None = None):
+    def __init__(self, services: Any, *, clock: Any | None = None, hermes: AgentRuntime | None = None):
         self.services = services
         self.repo = services.repo
         self.settings = services.settings
@@ -250,13 +252,13 @@ class FeedAutonomyService:
         self._active_run_id: str | None = None
 
     @property
-    def hermes(self) -> Any:
+    def hermes(self) -> AgentRuntime:
         if self._hermes is not None:
             return self._hermes
         return self.services.hermes
 
     @hermes.setter
-    def hermes(self, value: Any) -> None:
+    def hermes(self, value: AgentRuntime) -> None:
         self._hermes = value
 
     def _now(self) -> datetime:
@@ -754,6 +756,7 @@ class FeedAutonomyService:
                 response_text = await self.hermes.feed_generation_turn(
                     prompt,
                     conversation=conversation,
+                    instructions=feed_autonomy_instructions(),
                     session_key=session_key,
                 )
         except (TimeoutError, httpx.TimeoutException):

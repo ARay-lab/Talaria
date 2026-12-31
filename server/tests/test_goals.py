@@ -532,9 +532,9 @@ async def test_wakeup_goal_context_filters_allow_proactive_and_is_gentle(app):
     calls: list[str] = []
 
     class FakeHermes:
-        async def wakeup_turn(self, prompt: str, *, conversation: str, session_key: str):
+        async def wakeup_turn(self, prompt: str, *, conversation: str, session_key: str, instructions=None):
             calls.append(prompt)
-            return "ok"
+            return '{"action":"silent"}'
 
         async def close(self):
             pass

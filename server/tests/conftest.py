@@ -7,6 +7,7 @@ import pytest
 from httpx import ASGITransport
 
 from talaria_server.config import Settings
+from talaria_server.hermes import HermesClient
 from talaria_server.main import create_app
 
 
@@ -28,7 +29,12 @@ def settings(tmp_path: Path) -> Settings:
 
 
 @pytest.fixture
-async def app(settings: Settings):
+async def app(settings: Settings, monkeypatch):
+    # Keep startup diagnostics and health probes off the network.
+    def offline_hermes(config):
+        return HermesClient(config, transport=httpx.MockTransport(lambda _: httpx.Response(404)))
+
+    monkeypatch.setattr("talaria_server.main.HermesClient", offline_hermes)
     application = create_app(settings)
     async with application.router.lifespan_context(application):
         # Example URLs in unrelated tests must not trigger live media downloads.

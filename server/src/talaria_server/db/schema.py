@@ -60,7 +60,9 @@ CREATE TABLE IF NOT EXISTS turn_approvals (
 CREATE INDEX IF NOT EXISTS idx_turn_approvals_turn ON turn_approvals(turn_id, id DESC);
 CREATE TABLE IF NOT EXISTS segment_keys (
     segment_id INTEGER PRIMARY KEY REFERENCES context_segments(id),
-    session_key TEXT NOT NULL
+    session_key TEXT NOT NULL,
+    runtime_backend TEXT NOT NULL DEFAULT 'http',
+    upstream_session_id TEXT
 );
 
 CREATE TABLE IF NOT EXISTS share_receipts (

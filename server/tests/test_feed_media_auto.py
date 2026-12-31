@@ -232,7 +232,7 @@ async def test_feed_autonomy_prompt_and_finalize_auto_fetch(app, settings):
     )
 
     class FakeFeedHermes:
-        async def feed_generation_turn(self, prompt, *, conversation, session_key):
+        async def feed_generation_turn(self, prompt, *, conversation, session_key, instructions=None):
             return payload
 
         async def close(self):
