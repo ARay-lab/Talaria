@@ -10,7 +10,6 @@ from ..interactions import build_interaction_receipt
 from ..schemas import normalize_topic
 from .database import Database
 
-
 # Fetch the original card even when it falls outside the requested history page.
 _MESSAGE_SELECT = """
     SELECT m.*, s.external_id AS segment_external_id, t.turn_id AS reply_to_turn_id,
@@ -26,6 +25,16 @@ _MESSAGE_SELECT = """
     LEFT JOIN interactions i ON i.id = ti.interaction_id
     LEFT JOIN messages src ON src.id = i.message_id
     LEFT JOIN feed_items f ON f.id = i.feed_item_id AND i.message_id IS NULL
+"""
+
+
+# Cancelled queued turns have two hidden rows: the original request and
+# its cancellation receipt. Neither should reappear via search or context.
+_VISIBLE_HISTORY = """
+    m.source_type != 'cancelled_queued' AND NOT EXISTS (
+        SELECT 1 FROM turns q LEFT JOIN messages r ON r.id = q.result_id
+        WHERE q.turn_id = m.id AND (q.status = 'queued' OR r.source_type = 'cancelled_queued')
+    )
 """
 
 
@@ -158,30 +167,19 @@ class Repository:
                 (external_id, title, now),
             )
             seg_id = int(cur.lastrowid)
+            await conn.execute(
+                "INSERT INTO segment_keys(segment_id,session_key,runtime_backend) VALUES (?,?,'acp')",
+                (seg_id, external_id),
+            )
             cur = await conn.execute("SELECT * FROM context_segments WHERE id = ?", (seg_id,))
             return dict(await cur.fetchone())
-
-    async def active_backend(self) -> str:
-        row = await self.db.fetchone(
-            "SELECT k.runtime_backend FROM context_segments s "
-            "LEFT JOIN segment_keys k ON k.segment_id=s.id "
-            "WHERE s.status='active' ORDER BY s.id DESC LIMIT 1"
-        )
-        return row[0] if row and row[0] else "http"
 
     async def segment_binding(self, segment_id: int) -> dict[str, Any]:
         row = await self.db.fetchone("SELECT * FROM segment_keys WHERE segment_id=?", (segment_id,))
         if row is None:
-            return dict(segment_id=segment_id, runtime_backend="http",
+            return dict(segment_id=segment_id, runtime_backend="acp",
                         session_key=None, upstream_session_id=None)
         return dict(row)
-
-    async def bind_segment(self, segment_id: int, key: str, backend: str) -> None:
-        async with self.db.transaction() as conn:
-            await conn.execute(
-                "INSERT INTO segment_keys(segment_id,session_key,runtime_backend) VALUES (?,?,?)",
-                (segment_id, key, backend),
-            )
 
     async def bind_acp_session(self, segment_id: int, session_id: str) -> None:
         async with self.db.transaction() as conn:
@@ -204,6 +202,10 @@ class Repository:
                 (external_id, title, now),
             )
             seg_id = int(cur.lastrowid)
+            await conn.execute(
+                "INSERT INTO segment_keys(segment_id,session_key,runtime_backend) VALUES (?,?,'acp')",
+                (seg_id, external_id),
+            )
             cur = await conn.execute("SELECT * FROM context_segments WHERE id = ?", (seg_id,))
             return dict(await cur.fetchone())
 
@@ -309,24 +311,69 @@ class Repository:
         )
         return self._decode_message(row) if row else None
 
-    async def list_messages(self, after_id: int | None = None, limit: int = 500) -> list[dict[str, Any]]:
-        limit = max(1, min(limit, 1000))
+    async def list_messages(
+        self, after_id: int | None = None, limit: int = 500, *, before_id: int | None = None
+    ) -> list[dict[str, Any]]:
+        # Page by physical message ID first. A late reply can sort before
+        # several lower IDs in display order and must never advance past them.
+        where, args = "", ()
         if after_id is not None:
-            rows = await self.db.fetchall(
-                f"{_MESSAGE_SELECT} WHERE m.id > ? "
-                "ORDER BY COALESCE(t.turn_id, m.id) ASC, "
-                "CASE WHEN t.turn_id IS NULL THEN 0 ELSE 1 END ASC, m.id ASC LIMIT ?",
-                (after_id, limit),
-            )
-        else:
-            rows = await self.db.fetchall(
-                f"SELECT * FROM ({_MESSAGE_SELECT}"
-                "ORDER BY m.id DESC LIMIT ?"
-                ") ORDER BY COALESCE(reply_to_turn_id, id) ASC, "
-                "CASE WHEN reply_to_turn_id IS NULL THEN 0 ELSE 1 END ASC, id ASC",
-                (limit,),
-            )
+            where, args = "WHERE m.id > ?", (after_id,)
+        elif before_id is not None:
+            where, args = "WHERE m.id < ?", (before_id,)
+        order = "ASC" if after_id is not None else "DESC"
+        rows = await self.db.fetchall(
+            f"SELECT * FROM ({_MESSAGE_SELECT} {where} ORDER BY m.id {order} LIMIT ?) "
+            "ORDER BY COALESCE(reply_to_turn_id, id), reply_to_turn_id IS NOT NULL, id",
+            (*args, max(1, min(limit, 1001))),
+        )
         return [self._decode_message(r) for r in rows]
+
+    async def search_messages(self, query: str, before_id: int | None, limit: int):
+        # Literal Unicode substring search, including CJK and SQL wildcards.
+        # Read on a separate WAL reader so scanning a large history never
+        # occupies the chat writer's transaction lock.
+        sql = f"""
+            SELECT m.id, m.role, m.created_at, m.content_md
+            FROM messages m
+            WHERE m.id < ? AND instr(casefold(m.content_md), ?) > 0 AND {_VISIBLE_HISTORY}
+            ORDER BY m.id DESC LIMIT ?
+        """
+        needle = query.casefold()
+        params = (before_id or 9223372036854775807, needle, limit + 1)
+        async with self.db.history_reader() as conn:
+            await conn.create_function("casefold", 1, str.casefold, deterministic=True)
+            async with conn.execute(sql, params) as cursor:
+                rows = await cursor.fetchall()
+        hits = []
+        for mid, role, created, text in rows[:limit]:
+            folded = text.casefold()
+            index = folded.index(needle)
+            if len(folded) != len(text):
+                # Some letters expand when folded, e.g. ß → ss.
+                offset = 0
+                for pos, char in enumerate(text):
+                    offset += len(char.casefold())
+                    if offset > index:
+                        index = pos
+                        break
+            start = max(0, index - 32)
+            end = index + len(needle) + 80
+            snippet = ("…" if start else "") + text[start:end] + ("…" if end < len(text) else "")
+            hits.append(dict(id=mid, role=role, created_at=created, snippet=snippet))
+        return {"matches": hits, "has_more": len(rows) > limit}
+
+    async def message_context(self, message_id: int):
+        # Keep distant search hits separate from the client's live timeline.
+        rows = await self.db.fetchall(
+            f"""SELECT * FROM (
+                {_MESSAGE_SELECT} WHERE m.id < ? AND {_VISIBLE_HISTORY} ORDER BY m.id DESC LIMIT 5
+            ) UNION ALL SELECT * FROM (
+                {_MESSAGE_SELECT} WHERE m.id >= ? AND {_VISIBLE_HISTORY} ORDER BY m.id ASC LIMIT 6
+            ) ORDER BY id""",
+            (message_id, message_id),
+        )
+        return [self._decode_message(row) for row in rows]
 
     async def list_unconsumed_proactive_messages(
         self,

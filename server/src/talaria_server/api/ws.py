@@ -20,7 +20,6 @@ async def websocket_events(websocket: WebSocket) -> None:
         await websocket.close(code=1008)
         return
 
-    await websocket.accept()
     repo = websocket.app.state.repo
     bus = websocket.app.state.bus
 
@@ -29,6 +28,11 @@ async def websocket_events(websocket: WebSocket) -> None:
     except ValueError:
         since = 0
 
+    # Without a history snapshot the client wants only new events. Capture
+    # the boundary before accepting. Replay covers the gap until subscribe.
+    if websocket.query_params.get("since") == "-1":
+        since = await repo.latest_event_id()
+    await websocket.accept()
     queue = await bus.subscribe()
     send_lock = asyncio.Lock()
     last_event_id = since

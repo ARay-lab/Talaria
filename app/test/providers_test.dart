@@ -64,7 +64,7 @@ class FakeApi extends TalariaApi {
   }
 
   @override
-  Future<List<Message>> getMessages({int limit = 300}) async => [
+  Future<List<Message>> getMessages({int limit = 40, int? afterId}) async => [
         Message.fromJson(_message(id: 10, role: 'user', content: 'hi', sourceType: 'user')),
         Message.fromJson(_message(id: 11, role: 'assistant', content: 'Hello')),
         Message.fromJson(_message(id: 12, role: 'system', content: '── 新对话段落 ──')),

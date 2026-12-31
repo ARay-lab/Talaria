@@ -9,15 +9,7 @@ part 'app_database.g.dart';
 
 class CachedMessages extends Table {
   IntColumn get id => integer()();
-  IntColumn get segmentId => integer()();
-  TextColumn get role => text()();
-  TextColumn get contentMd => text()();
-  TextColumn get openuiDsl => text().nullable()();
-  TextColumn get toolTraceJson => text().withDefault(const Constant('[]'))();
-  TextColumn get quoteRefJson => text().nullable()();
-  TextColumn get attachmentsJson => text().withDefault(const Constant('[]'))();
-  TextColumn get sourceType => text().withDefault(const Constant('user'))();
-  TextColumn get createdAt => text()();
+  TextColumn get payload => text()();
   @override
   Set<Column> get primaryKey => {id};
 }
@@ -51,125 +43,57 @@ class AppDatabase extends _$AppDatabase {
   AppDatabase([QueryExecutor? executor]) : super(executor ?? driftDatabase(name: 'talaria_cache'));
 
   @override
-  int get schemaVersion => 1;
+  int get schemaVersion => 2;
 
-  Future<void> cacheMessages(List<Message> messages, {String? serverKey}) async {
-    final db = this;
-    await db.transaction(() async {
-      var switchedServer = false;
-      if (serverKey != null && serverKey.isNotEmpty) {
-        final previousServer = await getMeta('cached_messages_server');
-        if (previousServer != serverKey) {
-          switchedServer = true;
-          await delete(db.cachedMessages).go();
-        }
-        await setMeta('cached_messages_server', serverKey);
+  @override
+  MigrationStrategy get migration => MigrationStrategy(
+    onUpgrade: (m, from, to) async {
+      if (from < 2) {
+        // The old cache lacks token attribution and reply IDs. Refill just
+        // the recent page, leaving feed, goals and preferences intact.
+        await m.drop(cachedMessages);
+        await m.createTable(cachedMessages);
+        await (delete(cachedMeta)..where((t) => t.key.isIn([
+          'cached_messages_server', 'message_interactions', 'message_content_blocks',
+        ]))).go();
       }
-      await db.batch((batch) {
-        batch.insertAllOnConflictUpdate(
-          db.cachedMessages,
-          messages
-              .where((m) => m.id > 0)
-              .map(
-                (m) => CachedMessagesCompanion.insert(
-                  id: Value(m.id),
-                  segmentId: m.segmentId,
-                  role: m.role,
-                  contentMd: m.contentMd,
-                  openuiDsl: Value(m.openuiDsl),
-                  toolTraceJson: Value(_encodeTools(m)),
-                  quoteRefJson: Value(m.quoteRef == null ? null : _jsonEncode(m.quoteRef!)),
-                  attachmentsJson: Value(_jsonEncode(m.attachments.map((a) => {
-                        'id': a.id,
-                        'filename': a.filename,
-                        'mime_type': a.mimeType,
-                        'size': a.size,
-                        'kind': a.kind,
-                        'url': a.url,
-                      }).toList())),
-                  sourceType: Value(m.sourceType),
-                  createdAt: m.createdAt,
-                ),
-              )
-              .toList(),
-        );
-      });
-      final existingRaw = switchedServer ? null : await getMeta('message_interactions');
-      final existingDecoded = _decodeJson(existingRaw ?? '{}', const {});
-      final interactionMap = existingDecoded is Map
-          ? Map<String, dynamic>.from(existingDecoded)
-          : <String, dynamic>{};
-      var interactionChanged = switchedServer;
-      for (final m in messages) {
-        if (m.id <= 0) continue;
-        final key = m.id.toString();
-        if (m.interaction != null) {
-          interactionMap[key] = m.interaction;
-          interactionChanged = true;
-        } else if (interactionMap.containsKey(key)) {
-          interactionMap.remove(key);
-          interactionChanged = true;
-        }
-      }
-      if (interactionChanged) {
-        await setMeta('message_interactions', _jsonEncode(interactionMap));
-      }
-      final existingBlocksRaw = switchedServer ? null : await getMeta('message_content_blocks');
-      final existingBlocksDecoded = _decodeJson(existingBlocksRaw ?? '{}', const {});
-      final blocksMap = existingBlocksDecoded is Map
-          ? Map<String, dynamic>.from(existingBlocksDecoded)
-          : <String, dynamic>{};
-      var blocksChanged = switchedServer;
-      for (final m in messages) {
-        if (m.id <= 0) continue;
-        final key = m.id.toString();
-        if (m.contentBlocks.isNotEmpty) {
-          blocksMap[key] = m.contentBlocks.map((b) => b.toJson()).toList();
-          blocksChanged = true;
-        } else if (blocksMap.containsKey(key)) {
-          blocksMap.remove(key);
-          blocksChanged = true;
-        }
-      }
-      if (blocksChanged) {
-        await setMeta('message_content_blocks', _jsonEncode(blocksMap));
-      }
+    },
+  );
+
+  Future<void> cacheMessages(
+    List<Message> messages, {
+    String? serverKey,
+    int? syncedThrough,
+    bool replace = false,
+  }) => transaction(() async {
+    if (replace || (serverKey != null && await getMeta('cached_messages_server') != serverKey)) {
+      await delete(cachedMessages).go();
+      await setMeta('message_cursor', '');
+      if (serverKey != null) await setMeta('cached_messages_server', serverKey);
+    }
+    await batch((batch) {
+      batch.insertAllOnConflictUpdate(
+        cachedMessages,
+        messages.where((m) => m.id > 0).map((m) => CachedMessagesCompanion.insert(
+          id: Value(m.id),
+          payload: _jsonEncode(m.toJson()),
+        )).toList(),
+      );
     });
-  }
+    // Live events can arrive ahead of missing rows. Only a completed
+    // history request can advance the durable forward cursor.
+    if (syncedThrough != null) await setMeta('message_cursor', '$syncedThrough');
+  });
 
-  Future<void> deleteCachedMessages(Iterable<int> ids, {String? serverKey}) async {
-    final list = ids.where((id) => id > 0).toList();
-    if (list.isEmpty) return;
-    if (serverKey != null && serverKey.isNotEmpty) {
-      final currentServer = await getMeta('cached_messages_server');
-      if (currentServer != serverKey) return;
-    }
-    await (delete(cachedMessages)..where((t) => t.id.isIn(list))).go();
-    final raw = await getMeta('message_interactions');
-    final decoded = _decodeJson(raw ?? '{}', const {});
-    if (decoded is Map && decoded.isNotEmpty) {
-      final next = Map<String, dynamic>.from(decoded);
-      var removed = false;
-      for (final id in list) {
-        if (next.remove(id.toString()) != null) removed = true;
-      }
-      if (removed) {
-        await setMeta('message_interactions', _jsonEncode(next));
-      }
-    }
-    final rawBlocks = await getMeta('message_content_blocks');
-    final decodedBlocks = _decodeJson(rawBlocks ?? '{}', const {});
-    if (decodedBlocks is Map && decodedBlocks.isNotEmpty) {
-      final nextBlocks = Map<String, dynamic>.from(decodedBlocks);
-      var removedBlocks = false;
-      for (final id in list) {
-        if (nextBlocks.remove(id.toString()) != null) removedBlocks = true;
-      }
-      if (removedBlocks) {
-        await setMeta('message_content_blocks', _jsonEncode(nextBlocks));
-      }
-    }
-  }
+  Future<int?> messageCursor(String serverKey) => transaction(() async {
+    if (await getMeta('cached_messages_server') != serverKey) return null;
+    return int.tryParse(await getMeta('message_cursor') ?? '');
+  });
+
+  Future<void> deleteCachedMessages(Iterable<int> ids, {String? serverKey}) => transaction(() async {
+    if (serverKey != null && await getMeta('cached_messages_server') != serverKey) return;
+    await (delete(cachedMessages)..where((t) => t.id.isIn(ids))).go();
+  });
 
   String _dismissedDockKey(String serverKey) => 'dismissed_dock_cards::$serverKey';
 
@@ -201,36 +125,23 @@ class AppDatabase extends _$AppDatabase {
     await setMeta(_cancelledKey(serverKey), _jsonEncode(sorted));
   }
 
-  Future<List<Message>> readCachedMessages({int limit = 300, String? serverKey}) async {
-    if (serverKey != null && serverKey.isNotEmpty) {
-      final currentServer = await getMeta('cached_messages_server');
-      if (currentServer != serverKey) return const [];
+  Future<List<Message>> readCachedMessages({
+    int limit = 40,
+    int? beforeId,
+    String? serverKey,
+  }) => transaction(() async {
+    if (serverKey != null && await getMeta('cached_messages_server') != serverKey) {
+      return <Message>[];
     }
-    final query = select(cachedMessages)..orderBy([(t) => OrderingTerm.desc(t.id)])..limit(limit);
+    final query = select(cachedMessages)
+      ..orderBy([(t) => OrderingTerm.desc(t.id)])
+      ..limit(limit);
+    if (beforeId != null) query.where((t) => t.id.isSmallerThanValue(beforeId));
     final rows = await query.get();
-    final interactionsDecoded = _decodeJson(await getMeta('message_interactions') ?? '{}', const {});
-    final interactionsMap = interactionsDecoded is Map ? interactionsDecoded : const <String, dynamic>{};
-    final blocksDecoded = _decodeJson(await getMeta('message_content_blocks') ?? '{}', const {});
-    final blocksMap = blocksDecoded is Map ? blocksDecoded : const <String, dynamic>{};
-    final reversed = rows.reversed.toList();
-    return reversed.map((r) {
-      Message base = Message.fromJson({
-        'id': r.id,
-        'segment_id': r.segmentId,
-        'role': r.role,
-        'content_md': r.contentMd,
-        'openui_dsl': r.openuiDsl,
-        'content_blocks': blocksMap[r.id.toString()],
-        'tool_trace': _decodeJson(r.toolTraceJson, const []),
-        'quote_ref': r.quoteRefJson == null ? null : _decodeJson(r.quoteRefJson!, null),
-        'attachments': _decodeJson(r.attachmentsJson, const []),
-        'interaction': interactionsMap[r.id.toString()],
-        'source_type': r.sourceType,
-        'created_at': r.createdAt,
-      });
-      return base;
-    }).toList();
-  }
+    return rows.reversed.map((r) => Message.fromJson(
+      jsonDecode(r.payload) as Map<String, dynamic>,
+    )).toList();
+  });
 
   Future<void> cacheFeed(
     List<FeedItem> items, {
@@ -446,5 +357,3 @@ Object? _decodeJson(String raw, Object? fallback) {
     return fallback;
   }
 }
-
-String _encodeTools(Message m) => _jsonEncode(m.toolTrace.map((t) => t.toJson()).toList());

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from conftest import use_fake_acp
 import asyncio
 import json
 import os
@@ -9,7 +10,7 @@ from pathlib import Path
 import httpx
 import pytest
 
-from talaria_server.hermes.parser import HermesEvent
+from talaria_server.hermes import HermesEvent
 from talaria_server.media_extract import fetch_url_limited, find_media_markers
 from test_messages_api import FakeHermes
 from test_wakeup import SHANGHAI, _configure, _setup
@@ -150,7 +151,7 @@ async def test_wakeup_message_path_receives_extracted_attachments(
     await _configure(services)
     captured = []
 
-    async def turn(prompt, *, conversation, session_key, instructions=None):
+    async def turn(prompt, *, conversation, instructions=None):
         if via_json:
             return json.dumps({"action": "send", "text": f"MEDIA:{image}"})
         captured.append(await services.publish_proactive_message(
@@ -182,9 +183,9 @@ async def test_chat_completion_extracts_media_before_persisting(
     allowed = _prepare_root(settings, tmp_path)
     image = allowed / "photo.png"
     image.write_bytes(PNG_BYTES)
-    services.hermes = FakeHermes(
+    use_fake_acp(services, FakeHermes(
         events=[HermesEvent(kind="completed", text=f"MEDIA:{image}", response_id="r-media")]
-    )
+    ))
     response = await client.post(
         "/api/v1/messages", headers=auth_headers, json={"text": "发我图"}
     )
@@ -201,9 +202,9 @@ async def test_chat_completion_extracts_media_before_persisting(
     ]
     assert completed_events[-1]["notify"]["body"] == "[图片]"
 
-    services.hermes = FakeHermes(
+    use_fake_acp(services, FakeHermes(
         events=[HermesEvent(kind="completed", text="图如下：\n\nMEDIA:{}\n\n".format(image))]
-    )
+    ))
     response2 = await client.post(
         "/api/v1/messages", headers=auth_headers, json={"text": "再来一张"}
     )

@@ -1,12 +1,15 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io' show HttpClient;
 import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
+import 'package:http/io_client.dart';
 import 'package:http_parser/http_parser.dart';
 
 import 'config.dart';
 import 'models.dart';
+import 'media_cache.dart';
 
 class TalariaApiException implements Exception {
   TalariaApiException(this.message, {this.statusCode, this.body});
@@ -120,15 +123,44 @@ Stream<SseFrame> parseSseLines(Stream<String> lines) async* {
   if (tail != null) yield tail;
 }
 
+typedef HistoryHit = ({int id, String role, String createdAt, String snippet});
+
 class TalariaApi {
   TalariaApi(
     this.config, {
     http.Client? client,
     this.feedbackTimeout = const Duration(seconds: 15),
-  }) : _client = client ?? http.Client();
+  }) {
+    _client = client ?? _newClient();
+  }
 
   final AppConfig config;
-  final http.Client _client;
+  late http.Client _client;
+  HttpClient? _pool;
+  Completer<void>? _historyAbort;
+  bool _resuming = false;
+
+  IOClient _newClient() {
+    final pool = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 8)
+      ..idleTimeout = const Duration(seconds: 15);
+    _pool = pool;
+    return IOClient(pool);
+  }
+
+  // Network changes can leave keep-alive sockets silently blackholed.
+  // Retire idle connections without interrupting uploads, writes or SSE.
+  void resumeConnections() {
+    _historyAbort?.complete();
+    _historyAbort = null;
+    _resuming = true;
+    final previous = _pool;
+    if (previous != null) {
+      _client = _newClient();
+      previous.close(force: false);
+    }
+  }
+
   final Duration feedbackTimeout;
 
   Map<String, String> get _auth => {'Authorization': 'Bearer ${config.token}'};
@@ -240,12 +272,74 @@ class TalariaApi {
     );
   }
 
-  Future<List<Message>> getMessages({int limit = 300}) async {
-    final response = await _client
-        .get(config.endpoint('/api/v1/messages', {'limit': '$limit'}), headers: _auth)
-        .timeout(const Duration(seconds: 15));
+  Future<({List<HistoryHit> matches, bool more})> searchMessages(
+    String query, {int? beforeId}
+  ) async {
+    final data = await _request('/api/v1/messages/search', body: {
+      'query': query,
+      if (beforeId != null) 'before_id': beforeId,
+    });
+    return (
+      matches: [
+        for (final m in data['matches'] as List)
+          (id: m['id'] as int, role: m['role'] as String,
+           createdAt: m['created_at'] as String, snippet: m['snippet'] as String),
+      ],
+      more: data['has_more'] == true,
+    );
+  }
+
+  Future<List<Message>> messageContext(int id) async {
+    final data = await _request('/api/v1/messages/$id/context');
+    return (data['messages'] as List)
+        .map((m) => Message.fromJson((m as Map).cast<String, dynamic>()))
+        .toList();
+  }
+
+  int _snapshotSerial = 0;
+  bool? hasMoreMessages;
+
+  Future<http.Response> _fetchHistory(Uri uri) async {
+    final abort = Completer<void>();
+    _historyAbort = abort;
+    final timeout = Duration(seconds: _resuming ? 8 : 30);
+    _resuming = false;
+    final request = http.AbortableRequest('GET', uri, abortTrigger: abort.future)
+      ..headers.addAll(_auth);
+    try {
+      return await _client.send(request).then(http.Response.fromStream).timeout(timeout);
+    } on TimeoutException {
+      if (!abort.isCompleted) abort.complete();
+      rethrow;
+    } finally {
+      if (identical(_historyAbort, abort)) _historyAbort = null;
+    }
+  }
+
+  Future<({List<Message> messages, bool more})> _messagePage({
+    required int limit,
+    int? afterId,
+    int? beforeId,
+  }) async {
+    final uri = config.endpoint('/api/v1/messages', {
+      'limit': '$limit',
+      if (afterId != null) 'after_id': '$afterId',
+      if (beforeId != null) 'before_id': '$beforeId',
+    });
+    final serial = beforeId == null ? ++_snapshotSerial : null;
+    final response = beforeId == null
+        ? await _fetchHistory(uri)
+        : await _client.get(uri, headers: _auth).timeout(const Duration(seconds: 30));
     final data = await _decode(response);
-    if (data is Map) {
+    if (data is! Map || data['messages'] is! List) {
+      throw const FormatException('消息列表格式无效');
+    }
+    final messages = (data['messages'] as List)
+        .map((e) => Message.fromJson((e as Map).cast<String, dynamic>()))
+        .toList();
+    // Backward paging must not overwrite a newer live snapshot or WS cursor.
+    if (serial == _snapshotSerial) {
+      hasMoreMessages = data['has_more'] as bool?;
       cursor = data['latest_event_id'] as int?;
       atomicInterrupt = data['atomic_interrupt'] == true;
       turns = data['turn_protocol'] == 1;
@@ -257,9 +351,16 @@ class TalariaApi {
           .map((e) => e.toInt())
           .toSet();
     }
-    final list = (data is Map && data['messages'] is List) ? data['messages'] as List : const [];
-    return list.whereType<Map>().map((e) => Message.fromJson(e.cast<String, dynamic>())).toList();
+    return (messages: messages, more: data['has_more'] == true);
   }
+
+  Future<List<Message>> getMessages({int limit = 40, int? afterId}) async =>
+      (await _messagePage(limit: limit, afterId: afterId)).messages;
+
+  Future<({List<Message> messages, bool more})> getOlderMessages({
+    required int beforeId,
+    int limit = 40,
+  }) => _messagePage(limit: limit, beforeId: beforeId);
 
   Stream<SseFrame> streamMessage({
     required String text,
@@ -589,7 +690,9 @@ class TalariaApi {
   }
 
   Future<ProfileInfo> getProfile() async {
-    final response = await _client.get(config.endpoint('/api/v1/profile'), headers: _auth);
+    final response = await _client
+        .get(config.endpoint('/api/v1/profile'), headers: _auth)
+        .timeout(const Duration(seconds: 15));
     final data = await _decode(response);
     return ProfileInfo.fromJson((data as Map).cast<String, dynamic>());
   }
@@ -679,7 +782,7 @@ class TalariaApi {
             'client_request_id': requestId,
           }),
         )
-        .timeout(const Duration(seconds: 150));
+        .timeout(const Duration(minutes: 61));
     final data = (await _decode(response) as Map).cast<String, dynamic>();
     if (_pendingWakeups[action] == requestId) _pendingWakeups.remove(action);
     final rawLog = data['log'];
@@ -712,7 +815,10 @@ class TalariaApi {
 
   Uri attachmentUri(String id) => config.endpoint('/api/v1/attachments/$id');
 
-  Future<List<int>> downloadAttachment(String id) async {
+  Future<List<int>> downloadAttachment(String id) =>
+      MediaCache.shared.get(attachmentUri(id).toString(), _auth, () => _download(id));
+
+  Future<Uint8List> _download(String id) async {
     final response = await _client.get(attachmentUri(id), headers: _auth).timeout(const Duration(seconds: 30));
     if (response.statusCode >= 400) {
       throw TalariaApiException(switch (response.statusCode) {

@@ -284,7 +284,7 @@ class WakeupService:
     def hermes(self) -> AgentRuntime:
         if self._hermes is not None:
             return self._hermes
-        return self.services.hermes
+        return self.services.acp_runtime
 
     @hermes.setter
     def hermes(self, value: AgentRuntime) -> None:
@@ -624,22 +624,17 @@ class WakeupService:
             wakeup_id=conversation,
             goals_context=goals_context or None,
         )
-        session_key = f"{self.settings.hermes_session_key}:wakeup"
         self._active_id = conversation
         self._request_id = client_request_id
         self._sent_ids = []
         self._forced = force
         error: str | None = None
         try:
-            timeout = max(0.001, float(self.settings.hermes_timeout_seconds))
-            if source == "manual":
-                # Leave room for the response before the mobile 150s deadline.
-                timeout = min(timeout, 120.0)
+            timeout = max(0.001, float(self.settings.wakeup_timeout_seconds))
             async with asyncio.timeout(timeout):
                 reply = await self.hermes.wakeup_turn(
                     prompt,
                     conversation=conversation,
-                    session_key=session_key,
                     instructions=wakeup_instructions(),
                 )
                 # Drain any MCP insert. add_message rechecks under the same lock

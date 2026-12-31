@@ -133,7 +133,7 @@ async def test_profile_and_health_probe_broadcast_only_on_status_change(
     app, client, auth_headers
 ):
     fake = HealthHermes()
-    app.state.services.hermes = fake
+    app.state.services.acp_runtime.health = fake.health
 
     r = await client.get("/api/v1/profile", headers=auth_headers)
     assert r.status_code == 200
@@ -180,7 +180,7 @@ def test_websocket_health_handshake_reports_latest_health(settings: Settings):
     app = create_app(settings)
     with TestClient(app) as tc:
         fake = HealthHermes()
-        app.state.services.hermes = fake
+        app.state.services.acp_runtime.health = fake.health
         with tc.websocket_connect(
             "/api/v1/ws?since=0&health=1",
             headers={"Authorization": "Bearer test-token"},
@@ -203,35 +203,16 @@ def test_websocket_health_handshake_reports_latest_health(settings: Settings):
 
 
 async def test_diagnostics_and_authenticated_mcp_observation(app, client, auth_headers):
-    from talaria_server.runtime import RuntimeCapabilities
-
-    class Runtime(HealthHermes):
-        probes = 0
-
-        async def capabilities(self):
-            self.probes += 1
-            return RuntimeCapabilities(interactive_approvals=True)
-
-        async def list_models(self):
-            return [app.state.settings.hermes_model]
-
-        async def list_skills(self):
-            return ["talaria"]
-
     services = app.state.services
-    services.hermes = runtime = Runtime()
     assert (await client.post("/mcp")).status_code == 401
     assert not (await services.hermes_diagnostics())["mcp"]["seen"]
     await client.post("/mcp", headers=auth_headers, json={})
     response = await client.get("/api/v1/profile", headers=auth_headers)
     data = response.json()["server"]["diagnostics"]
-    assert runtime.probes == 1
-    assert data["transport"] == "http" and data["capabilities"]["interactive_approvals"]
-    assert data["model_valid"] and data["configured_model"] == app.state.settings.hermes_model
-    assert "talaria" in data["warnings"][0]
+    assert data["transport"] == "acp" and data["capabilities"]["interactive_approvals"]
     assert data["mcp"]["seen"] and data["mcp"]["last_seen_at"]
     assert data["mcp"]["request_count"] == 1 and data["mcp"]["last_method"] == "POST"
-    assert "test-token" not in response.text and "hermes-key" not in response.text
+    assert "test-token" not in response.text
 
 
 async def test_segment_keys_migration_is_repeatable(settings):
@@ -248,6 +229,37 @@ async def test_segment_keys_migration_is_repeatable(settings):
         try:
             row = await db.fetchone("SELECT * FROM segment_keys WHERE segment_id=1")
             assert row["session_key"] == "original"
-            assert row["runtime_backend"] == "http" and row["upstream_session_id"] is None
+            assert row["runtime_backend"] == "acp" and row["upstream_session_id"] is None
+        finally:
+            await db.close()
+
+
+async def test_mixed_segment_bindings_keep_only_acp_ids(settings):
+    from talaria_server.db import Database
+
+    db = Database(settings.database_path)
+    await db.connect()
+    try:
+        async with db.transaction() as conn:
+            for i in range(1, 4):
+                await conn.execute(
+                    "INSERT INTO context_segments (id,external_id,created_at) VALUES (?,?,?)",
+                    (i, f"seg-{i}", "now"),
+                )
+            await conn.execute(
+                "INSERT INTO segment_keys VALUES (1,'old-key','http','obsolete'),"
+                "(2,'current-key','acp','existing-session')"
+            )
+    finally:
+        await db.close()
+    for _ in range(2):
+        await db.connect()
+        try:
+            rows = await db.fetchall("SELECT * FROM segment_keys ORDER BY segment_id")
+            assert [tuple(row) for row in rows] == [
+                (1, "old-key", "acp", None),
+                (2, "current-key", "acp", "existing-session"),
+                (3, "seg-3", "acp", None),
+            ]
         finally:
             await db.close()

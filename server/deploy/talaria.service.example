@@ -10,7 +10,6 @@ Group=hermes
 Environment=HOME=/home/hermes
 Environment=PATH=/opt/talaria/.venv/bin:/home/hermes/.local/bin:/usr/local/bin:/usr/bin:/bin
 # Set XDG_RUNTIME_DIR in the environment file if required by the Gateway.
-# Optional in server.env: TALARIA_ACP_MAX_TURN_SECONDS=1800 (<=0 disables the total cap).
 EnvironmentFile=/etc/talaria/server.env
 WorkingDirectory=/opt/talaria
 UMask=0077

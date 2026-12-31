@@ -4,6 +4,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../core/media_cache.dart';
 import '../../core/brand.dart';
 import '../../core/links.dart';
 import '../../core/models.dart';
@@ -1041,6 +1042,7 @@ class _FeedMediaGalleryState extends State<FeedMediaGallery> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted && !_failed.contains(url)) setState(() => _failed.add(url));
     });
+    WidgetsBinding.instance.ensureVisualUpdate();
   }
 
   @override
@@ -1158,7 +1160,7 @@ class _FeedMediaTile extends ConsumerWidget {
             mimeType: current.mimeType,
           )
         else
-          ImagePreviewItem(image: NetworkImage(current.externalUrl!), semanticLabel: current.label),
+          ImagePreviewItem(image: DiskNetworkImage(current.externalUrl!), semanticLabel: current.label),
     ], initialIndex: index);
   }
 
@@ -1187,10 +1189,9 @@ class _FeedMediaTile extends ConsumerWidget {
     final url = item.externalUrl!;
     return _frame(
       context,
-      Image.network(
-        url,
+      Image(
+        image: ResizeImage.resizeIfNeeded(allItems.length == 1 ? 720 : 320, null, DiskNetworkImage(url)),
         fit: BoxFit.cover,
-        cacheWidth: allItems.length == 1 ? 720 : 320,
         semanticLabel: item.label,
         loadingBuilder: (context, child, progress) =>
             progress == null ? child : _placeholder(context, loading: true),

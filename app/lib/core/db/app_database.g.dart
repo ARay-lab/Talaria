@@ -18,119 +18,19 @@ class $CachedMessagesTable extends CachedMessages
     type: DriftSqlType.int,
     requiredDuringInsert: false,
   );
-  static const VerificationMeta _segmentIdMeta = const VerificationMeta(
-    'segmentId',
+  static const VerificationMeta _payloadMeta = const VerificationMeta(
+    'payload',
   );
   @override
-  late final GeneratedColumn<int> segmentId = GeneratedColumn<int>(
-    'segment_id',
-    aliasedName,
-    false,
-    type: DriftSqlType.int,
-    requiredDuringInsert: true,
-  );
-  static const VerificationMeta _roleMeta = const VerificationMeta('role');
-  @override
-  late final GeneratedColumn<String> role = GeneratedColumn<String>(
-    'role',
-    aliasedName,
-    false,
-    type: DriftSqlType.string,
-    requiredDuringInsert: true,
-  );
-  static const VerificationMeta _contentMdMeta = const VerificationMeta(
-    'contentMd',
-  );
-  @override
-  late final GeneratedColumn<String> contentMd = GeneratedColumn<String>(
-    'content_md',
-    aliasedName,
-    false,
-    type: DriftSqlType.string,
-    requiredDuringInsert: true,
-  );
-  static const VerificationMeta _openuiDslMeta = const VerificationMeta(
-    'openuiDsl',
-  );
-  @override
-  late final GeneratedColumn<String> openuiDsl = GeneratedColumn<String>(
-    'openui_dsl',
-    aliasedName,
-    true,
-    type: DriftSqlType.string,
-    requiredDuringInsert: false,
-  );
-  static const VerificationMeta _toolTraceJsonMeta = const VerificationMeta(
-    'toolTraceJson',
-  );
-  @override
-  late final GeneratedColumn<String> toolTraceJson = GeneratedColumn<String>(
-    'tool_trace_json',
-    aliasedName,
-    false,
-    type: DriftSqlType.string,
-    requiredDuringInsert: false,
-    defaultValue: const Constant('[]'),
-  );
-  static const VerificationMeta _quoteRefJsonMeta = const VerificationMeta(
-    'quoteRefJson',
-  );
-  @override
-  late final GeneratedColumn<String> quoteRefJson = GeneratedColumn<String>(
-    'quote_ref_json',
-    aliasedName,
-    true,
-    type: DriftSqlType.string,
-    requiredDuringInsert: false,
-  );
-  static const VerificationMeta _attachmentsJsonMeta = const VerificationMeta(
-    'attachmentsJson',
-  );
-  @override
-  late final GeneratedColumn<String> attachmentsJson = GeneratedColumn<String>(
-    'attachments_json',
-    aliasedName,
-    false,
-    type: DriftSqlType.string,
-    requiredDuringInsert: false,
-    defaultValue: const Constant('[]'),
-  );
-  static const VerificationMeta _sourceTypeMeta = const VerificationMeta(
-    'sourceType',
-  );
-  @override
-  late final GeneratedColumn<String> sourceType = GeneratedColumn<String>(
-    'source_type',
-    aliasedName,
-    false,
-    type: DriftSqlType.string,
-    requiredDuringInsert: false,
-    defaultValue: const Constant('user'),
-  );
-  static const VerificationMeta _createdAtMeta = const VerificationMeta(
-    'createdAt',
-  );
-  @override
-  late final GeneratedColumn<String> createdAt = GeneratedColumn<String>(
-    'created_at',
+  late final GeneratedColumn<String> payload = GeneratedColumn<String>(
+    'payload',
     aliasedName,
     false,
     type: DriftSqlType.string,
     requiredDuringInsert: true,
   );
   @override
-  List<GeneratedColumn> get $columns => [
-    id,
-    segmentId,
-    role,
-    contentMd,
-    openuiDsl,
-    toolTraceJson,
-    quoteRefJson,
-    attachmentsJson,
-    sourceType,
-    createdAt,
-  ];
+  List<GeneratedColumn> get $columns => [id, payload];
   @override
   String get aliasedName => _alias ?? actualTableName;
   @override
@@ -146,76 +46,13 @@ class $CachedMessagesTable extends CachedMessages
     if (data.containsKey('id')) {
       context.handle(_idMeta, id.isAcceptableOrUnknown(data['id']!, _idMeta));
     }
-    if (data.containsKey('segment_id')) {
+    if (data.containsKey('payload')) {
       context.handle(
-        _segmentIdMeta,
-        segmentId.isAcceptableOrUnknown(data['segment_id']!, _segmentIdMeta),
+        _payloadMeta,
+        payload.isAcceptableOrUnknown(data['payload']!, _payloadMeta),
       );
     } else if (isInserting) {
-      context.missing(_segmentIdMeta);
-    }
-    if (data.containsKey('role')) {
-      context.handle(
-        _roleMeta,
-        role.isAcceptableOrUnknown(data['role']!, _roleMeta),
-      );
-    } else if (isInserting) {
-      context.missing(_roleMeta);
-    }
-    if (data.containsKey('content_md')) {
-      context.handle(
-        _contentMdMeta,
-        contentMd.isAcceptableOrUnknown(data['content_md']!, _contentMdMeta),
-      );
-    } else if (isInserting) {
-      context.missing(_contentMdMeta);
-    }
-    if (data.containsKey('openui_dsl')) {
-      context.handle(
-        _openuiDslMeta,
-        openuiDsl.isAcceptableOrUnknown(data['openui_dsl']!, _openuiDslMeta),
-      );
-    }
-    if (data.containsKey('tool_trace_json')) {
-      context.handle(
-        _toolTraceJsonMeta,
-        toolTraceJson.isAcceptableOrUnknown(
-          data['tool_trace_json']!,
-          _toolTraceJsonMeta,
-        ),
-      );
-    }
-    if (data.containsKey('quote_ref_json')) {
-      context.handle(
-        _quoteRefJsonMeta,
-        quoteRefJson.isAcceptableOrUnknown(
-          data['quote_ref_json']!,
-          _quoteRefJsonMeta,
-        ),
-      );
-    }
-    if (data.containsKey('attachments_json')) {
-      context.handle(
-        _attachmentsJsonMeta,
-        attachmentsJson.isAcceptableOrUnknown(
-          data['attachments_json']!,
-          _attachmentsJsonMeta,
-        ),
-      );
-    }
-    if (data.containsKey('source_type')) {
-      context.handle(
-        _sourceTypeMeta,
-        sourceType.isAcceptableOrUnknown(data['source_type']!, _sourceTypeMeta),
-      );
-    }
-    if (data.containsKey('created_at')) {
-      context.handle(
-        _createdAtMeta,
-        createdAt.isAcceptableOrUnknown(data['created_at']!, _createdAtMeta),
-      );
-    } else if (isInserting) {
-      context.missing(_createdAtMeta);
+      context.missing(_payloadMeta);
     }
     return context;
   }
@@ -230,41 +67,9 @@ class $CachedMessagesTable extends CachedMessages
         DriftSqlType.int,
         data['${effectivePrefix}id'],
       )!,
-      segmentId: attachedDatabase.typeMapping.read(
-        DriftSqlType.int,
-        data['${effectivePrefix}segment_id'],
-      )!,
-      role: attachedDatabase.typeMapping.read(
+      payload: attachedDatabase.typeMapping.read(
         DriftSqlType.string,
-        data['${effectivePrefix}role'],
-      )!,
-      contentMd: attachedDatabase.typeMapping.read(
-        DriftSqlType.string,
-        data['${effectivePrefix}content_md'],
-      )!,
-      openuiDsl: attachedDatabase.typeMapping.read(
-        DriftSqlType.string,
-        data['${effectivePrefix}openui_dsl'],
-      ),
-      toolTraceJson: attachedDatabase.typeMapping.read(
-        DriftSqlType.string,
-        data['${effectivePrefix}tool_trace_json'],
-      )!,
-      quoteRefJson: attachedDatabase.typeMapping.read(
-        DriftSqlType.string,
-        data['${effectivePrefix}quote_ref_json'],
-      ),
-      attachmentsJson: attachedDatabase.typeMapping.read(
-        DriftSqlType.string,
-        data['${effectivePrefix}attachments_json'],
-      )!,
-      sourceType: attachedDatabase.typeMapping.read(
-        DriftSqlType.string,
-        data['${effectivePrefix}source_type'],
-      )!,
-      createdAt: attachedDatabase.typeMapping.read(
-        DriftSqlType.string,
-        data['${effectivePrefix}created_at'],
+        data['${effectivePrefix}payload'],
       )!,
     );
   }
@@ -277,64 +82,18 @@ class $CachedMessagesTable extends CachedMessages
 
 class CachedMessage extends DataClass implements Insertable<CachedMessage> {
   final int id;
-  final int segmentId;
-  final String role;
-  final String contentMd;
-  final String? openuiDsl;
-  final String toolTraceJson;
-  final String? quoteRefJson;
-  final String attachmentsJson;
-  final String sourceType;
-  final String createdAt;
-  const CachedMessage({
-    required this.id,
-    required this.segmentId,
-    required this.role,
-    required this.contentMd,
-    this.openuiDsl,
-    required this.toolTraceJson,
-    this.quoteRefJson,
-    required this.attachmentsJson,
-    required this.sourceType,
-    required this.createdAt,
-  });
+  final String payload;
+  const CachedMessage({required this.id, required this.payload});
   @override
   Map<String, Expression> toColumns(bool nullToAbsent) {
     final map = <String, Expression>{};
     map['id'] = Variable<int>(id);
-    map['segment_id'] = Variable<int>(segmentId);
-    map['role'] = Variable<String>(role);
-    map['content_md'] = Variable<String>(contentMd);
-    if (!nullToAbsent || openuiDsl != null) {
-      map['openui_dsl'] = Variable<String>(openuiDsl);
-    }
-    map['tool_trace_json'] = Variable<String>(toolTraceJson);
-    if (!nullToAbsent || quoteRefJson != null) {
-      map['quote_ref_json'] = Variable<String>(quoteRefJson);
-    }
-    map['attachments_json'] = Variable<String>(attachmentsJson);
-    map['source_type'] = Variable<String>(sourceType);
-    map['created_at'] = Variable<String>(createdAt);
+    map['payload'] = Variable<String>(payload);
     return map;
   }
 
   CachedMessagesCompanion toCompanion(bool nullToAbsent) {
-    return CachedMessagesCompanion(
-      id: Value(id),
-      segmentId: Value(segmentId),
-      role: Value(role),
-      contentMd: Value(contentMd),
-      openuiDsl: openuiDsl == null && nullToAbsent
-          ? const Value.absent()
-          : Value(openuiDsl),
-      toolTraceJson: Value(toolTraceJson),
-      quoteRefJson: quoteRefJson == null && nullToAbsent
-          ? const Value.absent()
-          : Value(quoteRefJson),
-      attachmentsJson: Value(attachmentsJson),
-      sourceType: Value(sourceType),
-      createdAt: Value(createdAt),
-    );
+    return CachedMessagesCompanion(id: Value(id), payload: Value(payload));
   }
 
   factory CachedMessage.fromJson(
@@ -344,15 +103,7 @@ class CachedMessage extends DataClass implements Insertable<CachedMessage> {
     serializer ??= driftRuntimeOptions.defaultSerializer;
     return CachedMessage(
       id: serializer.fromJson<int>(json['id']),
-      segmentId: serializer.fromJson<int>(json['segmentId']),
-      role: serializer.fromJson<String>(json['role']),
-      contentMd: serializer.fromJson<String>(json['contentMd']),
-      openuiDsl: serializer.fromJson<String?>(json['openuiDsl']),
-      toolTraceJson: serializer.fromJson<String>(json['toolTraceJson']),
-      quoteRefJson: serializer.fromJson<String?>(json['quoteRefJson']),
-      attachmentsJson: serializer.fromJson<String>(json['attachmentsJson']),
-      sourceType: serializer.fromJson<String>(json['sourceType']),
-      createdAt: serializer.fromJson<String>(json['createdAt']),
+      payload: serializer.fromJson<String>(json['payload']),
     );
   }
   @override
@@ -360,61 +111,16 @@ class CachedMessage extends DataClass implements Insertable<CachedMessage> {
     serializer ??= driftRuntimeOptions.defaultSerializer;
     return <String, dynamic>{
       'id': serializer.toJson<int>(id),
-      'segmentId': serializer.toJson<int>(segmentId),
-      'role': serializer.toJson<String>(role),
-      'contentMd': serializer.toJson<String>(contentMd),
-      'openuiDsl': serializer.toJson<String?>(openuiDsl),
-      'toolTraceJson': serializer.toJson<String>(toolTraceJson),
-      'quoteRefJson': serializer.toJson<String?>(quoteRefJson),
-      'attachmentsJson': serializer.toJson<String>(attachmentsJson),
-      'sourceType': serializer.toJson<String>(sourceType),
-      'createdAt': serializer.toJson<String>(createdAt),
+      'payload': serializer.toJson<String>(payload),
     };
   }
 
-  CachedMessage copyWith({
-    int? id,
-    int? segmentId,
-    String? role,
-    String? contentMd,
-    Value<String?> openuiDsl = const Value.absent(),
-    String? toolTraceJson,
-    Value<String?> quoteRefJson = const Value.absent(),
-    String? attachmentsJson,
-    String? sourceType,
-    String? createdAt,
-  }) => CachedMessage(
-    id: id ?? this.id,
-    segmentId: segmentId ?? this.segmentId,
-    role: role ?? this.role,
-    contentMd: contentMd ?? this.contentMd,
-    openuiDsl: openuiDsl.present ? openuiDsl.value : this.openuiDsl,
-    toolTraceJson: toolTraceJson ?? this.toolTraceJson,
-    quoteRefJson: quoteRefJson.present ? quoteRefJson.value : this.quoteRefJson,
-    attachmentsJson: attachmentsJson ?? this.attachmentsJson,
-    sourceType: sourceType ?? this.sourceType,
-    createdAt: createdAt ?? this.createdAt,
-  );
+  CachedMessage copyWith({int? id, String? payload}) =>
+      CachedMessage(id: id ?? this.id, payload: payload ?? this.payload);
   CachedMessage copyWithCompanion(CachedMessagesCompanion data) {
     return CachedMessage(
       id: data.id.present ? data.id.value : this.id,
-      segmentId: data.segmentId.present ? data.segmentId.value : this.segmentId,
-      role: data.role.present ? data.role.value : this.role,
-      contentMd: data.contentMd.present ? data.contentMd.value : this.contentMd,
-      openuiDsl: data.openuiDsl.present ? data.openuiDsl.value : this.openuiDsl,
-      toolTraceJson: data.toolTraceJson.present
-          ? data.toolTraceJson.value
-          : this.toolTraceJson,
-      quoteRefJson: data.quoteRefJson.present
-          ? data.quoteRefJson.value
-          : this.quoteRefJson,
-      attachmentsJson: data.attachmentsJson.present
-          ? data.attachmentsJson.value
-          : this.attachmentsJson,
-      sourceType: data.sourceType.present
-          ? data.sourceType.value
-          : this.sourceType,
-      createdAt: data.createdAt.present ? data.createdAt.value : this.createdAt,
+      payload: data.payload.present ? data.payload.value : this.payload,
     );
   }
 
@@ -422,135 +128,46 @@ class CachedMessage extends DataClass implements Insertable<CachedMessage> {
   String toString() {
     return (StringBuffer('CachedMessage(')
           ..write('id: $id, ')
-          ..write('segmentId: $segmentId, ')
-          ..write('role: $role, ')
-          ..write('contentMd: $contentMd, ')
-          ..write('openuiDsl: $openuiDsl, ')
-          ..write('toolTraceJson: $toolTraceJson, ')
-          ..write('quoteRefJson: $quoteRefJson, ')
-          ..write('attachmentsJson: $attachmentsJson, ')
-          ..write('sourceType: $sourceType, ')
-          ..write('createdAt: $createdAt')
+          ..write('payload: $payload')
           ..write(')'))
         .toString();
   }
 
   @override
-  int get hashCode => Object.hash(
-    id,
-    segmentId,
-    role,
-    contentMd,
-    openuiDsl,
-    toolTraceJson,
-    quoteRefJson,
-    attachmentsJson,
-    sourceType,
-    createdAt,
-  );
+  int get hashCode => Object.hash(id, payload);
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
       (other is CachedMessage &&
           other.id == this.id &&
-          other.segmentId == this.segmentId &&
-          other.role == this.role &&
-          other.contentMd == this.contentMd &&
-          other.openuiDsl == this.openuiDsl &&
-          other.toolTraceJson == this.toolTraceJson &&
-          other.quoteRefJson == this.quoteRefJson &&
-          other.attachmentsJson == this.attachmentsJson &&
-          other.sourceType == this.sourceType &&
-          other.createdAt == this.createdAt);
+          other.payload == this.payload);
 }
 
 class CachedMessagesCompanion extends UpdateCompanion<CachedMessage> {
   final Value<int> id;
-  final Value<int> segmentId;
-  final Value<String> role;
-  final Value<String> contentMd;
-  final Value<String?> openuiDsl;
-  final Value<String> toolTraceJson;
-  final Value<String?> quoteRefJson;
-  final Value<String> attachmentsJson;
-  final Value<String> sourceType;
-  final Value<String> createdAt;
+  final Value<String> payload;
   const CachedMessagesCompanion({
     this.id = const Value.absent(),
-    this.segmentId = const Value.absent(),
-    this.role = const Value.absent(),
-    this.contentMd = const Value.absent(),
-    this.openuiDsl = const Value.absent(),
-    this.toolTraceJson = const Value.absent(),
-    this.quoteRefJson = const Value.absent(),
-    this.attachmentsJson = const Value.absent(),
-    this.sourceType = const Value.absent(),
-    this.createdAt = const Value.absent(),
+    this.payload = const Value.absent(),
   });
   CachedMessagesCompanion.insert({
     this.id = const Value.absent(),
-    required int segmentId,
-    required String role,
-    required String contentMd,
-    this.openuiDsl = const Value.absent(),
-    this.toolTraceJson = const Value.absent(),
-    this.quoteRefJson = const Value.absent(),
-    this.attachmentsJson = const Value.absent(),
-    this.sourceType = const Value.absent(),
-    required String createdAt,
-  }) : segmentId = Value(segmentId),
-       role = Value(role),
-       contentMd = Value(contentMd),
-       createdAt = Value(createdAt);
+    required String payload,
+  }) : payload = Value(payload);
   static Insertable<CachedMessage> custom({
     Expression<int>? id,
-    Expression<int>? segmentId,
-    Expression<String>? role,
-    Expression<String>? contentMd,
-    Expression<String>? openuiDsl,
-    Expression<String>? toolTraceJson,
-    Expression<String>? quoteRefJson,
-    Expression<String>? attachmentsJson,
-    Expression<String>? sourceType,
-    Expression<String>? createdAt,
+    Expression<String>? payload,
   }) {
     return RawValuesInsertable({
       if (id != null) 'id': id,
-      if (segmentId != null) 'segment_id': segmentId,
-      if (role != null) 'role': role,
-      if (contentMd != null) 'content_md': contentMd,
-      if (openuiDsl != null) 'openui_dsl': openuiDsl,
-      if (toolTraceJson != null) 'tool_trace_json': toolTraceJson,
-      if (quoteRefJson != null) 'quote_ref_json': quoteRefJson,
-      if (attachmentsJson != null) 'attachments_json': attachmentsJson,
-      if (sourceType != null) 'source_type': sourceType,
-      if (createdAt != null) 'created_at': createdAt,
+      if (payload != null) 'payload': payload,
     });
   }
 
-  CachedMessagesCompanion copyWith({
-    Value<int>? id,
-    Value<int>? segmentId,
-    Value<String>? role,
-    Value<String>? contentMd,
-    Value<String?>? openuiDsl,
-    Value<String>? toolTraceJson,
-    Value<String?>? quoteRefJson,
-    Value<String>? attachmentsJson,
-    Value<String>? sourceType,
-    Value<String>? createdAt,
-  }) {
+  CachedMessagesCompanion copyWith({Value<int>? id, Value<String>? payload}) {
     return CachedMessagesCompanion(
       id: id ?? this.id,
-      segmentId: segmentId ?? this.segmentId,
-      role: role ?? this.role,
-      contentMd: contentMd ?? this.contentMd,
-      openuiDsl: openuiDsl ?? this.openuiDsl,
-      toolTraceJson: toolTraceJson ?? this.toolTraceJson,
-      quoteRefJson: quoteRefJson ?? this.quoteRefJson,
-      attachmentsJson: attachmentsJson ?? this.attachmentsJson,
-      sourceType: sourceType ?? this.sourceType,
-      createdAt: createdAt ?? this.createdAt,
+      payload: payload ?? this.payload,
     );
   }
 
@@ -560,32 +177,8 @@ class CachedMessagesCompanion extends UpdateCompanion<CachedMessage> {
     if (id.present) {
       map['id'] = Variable<int>(id.value);
     }
-    if (segmentId.present) {
-      map['segment_id'] = Variable<int>(segmentId.value);
-    }
-    if (role.present) {
-      map['role'] = Variable<String>(role.value);
-    }
-    if (contentMd.present) {
-      map['content_md'] = Variable<String>(contentMd.value);
-    }
-    if (openuiDsl.present) {
-      map['openui_dsl'] = Variable<String>(openuiDsl.value);
-    }
-    if (toolTraceJson.present) {
-      map['tool_trace_json'] = Variable<String>(toolTraceJson.value);
-    }
-    if (quoteRefJson.present) {
-      map['quote_ref_json'] = Variable<String>(quoteRefJson.value);
-    }
-    if (attachmentsJson.present) {
-      map['attachments_json'] = Variable<String>(attachmentsJson.value);
-    }
-    if (sourceType.present) {
-      map['source_type'] = Variable<String>(sourceType.value);
-    }
-    if (createdAt.present) {
-      map['created_at'] = Variable<String>(createdAt.value);
+    if (payload.present) {
+      map['payload'] = Variable<String>(payload.value);
     }
     return map;
   }
@@ -594,15 +187,7 @@ class CachedMessagesCompanion extends UpdateCompanion<CachedMessage> {
   String toString() {
     return (StringBuffer('CachedMessagesCompanion(')
           ..write('id: $id, ')
-          ..write('segmentId: $segmentId, ')
-          ..write('role: $role, ')
-          ..write('contentMd: $contentMd, ')
-          ..write('openuiDsl: $openuiDsl, ')
-          ..write('toolTraceJson: $toolTraceJson, ')
-          ..write('quoteRefJson: $quoteRefJson, ')
-          ..write('attachmentsJson: $attachmentsJson, ')
-          ..write('sourceType: $sourceType, ')
-          ..write('createdAt: $createdAt')
+          ..write('payload: $payload')
           ..write(')'))
         .toString();
   }
@@ -1514,31 +1099,9 @@ abstract class _$AppDatabase extends GeneratedDatabase {
 }
 
 typedef $$CachedMessagesTableCreateCompanionBuilder =
-    CachedMessagesCompanion Function({
-      Value<int> id,
-      required int segmentId,
-      required String role,
-      required String contentMd,
-      Value<String?> openuiDsl,
-      Value<String> toolTraceJson,
-      Value<String?> quoteRefJson,
-      Value<String> attachmentsJson,
-      Value<String> sourceType,
-      required String createdAt,
-    });
+    CachedMessagesCompanion Function({Value<int> id, required String payload});
 typedef $$CachedMessagesTableUpdateCompanionBuilder =
-    CachedMessagesCompanion Function({
-      Value<int> id,
-      Value<int> segmentId,
-      Value<String> role,
-      Value<String> contentMd,
-      Value<String?> openuiDsl,
-      Value<String> toolTraceJson,
-      Value<String?> quoteRefJson,
-      Value<String> attachmentsJson,
-      Value<String> sourceType,
-      Value<String> createdAt,
-    });
+    CachedMessagesCompanion Function({Value<int> id, Value<String> payload});
 
 class $$CachedMessagesTableFilterComposer
     extends Composer<_$AppDatabase, $CachedMessagesTable> {
@@ -1554,48 +1117,8 @@ class $$CachedMessagesTableFilterComposer
     builder: (column) => ColumnFilters(column),
   );
 
-  ColumnFilters<int> get segmentId => $composableBuilder(
-    column: $table.segmentId,
-    builder: (column) => ColumnFilters(column),
-  );
-
-  ColumnFilters<String> get role => $composableBuilder(
-    column: $table.role,
-    builder: (column) => ColumnFilters(column),
-  );
-
-  ColumnFilters<String> get contentMd => $composableBuilder(
-    column: $table.contentMd,
-    builder: (column) => ColumnFilters(column),
-  );
-
-  ColumnFilters<String> get openuiDsl => $composableBuilder(
-    column: $table.openuiDsl,
-    builder: (column) => ColumnFilters(column),
-  );
-
-  ColumnFilters<String> get toolTraceJson => $composableBuilder(
-    column: $table.toolTraceJson,
-    builder: (column) => ColumnFilters(column),
-  );
-
-  ColumnFilters<String> get quoteRefJson => $composableBuilder(
-    column: $table.quoteRefJson,
-    builder: (column) => ColumnFilters(column),
-  );
-
-  ColumnFilters<String> get attachmentsJson => $composableBuilder(
-    column: $table.attachmentsJson,
-    builder: (column) => ColumnFilters(column),
-  );
-
-  ColumnFilters<String> get sourceType => $composableBuilder(
-    column: $table.sourceType,
-    builder: (column) => ColumnFilters(column),
-  );
-
-  ColumnFilters<String> get createdAt => $composableBuilder(
-    column: $table.createdAt,
+  ColumnFilters<String> get payload => $composableBuilder(
+    column: $table.payload,
     builder: (column) => ColumnFilters(column),
   );
 }
@@ -1614,48 +1137,8 @@ class $$CachedMessagesTableOrderingComposer
     builder: (column) => ColumnOrderings(column),
   );
 
-  ColumnOrderings<int> get segmentId => $composableBuilder(
-    column: $table.segmentId,
-    builder: (column) => ColumnOrderings(column),
-  );
-
-  ColumnOrderings<String> get role => $composableBuilder(
-    column: $table.role,
-    builder: (column) => ColumnOrderings(column),
-  );
-
-  ColumnOrderings<String> get contentMd => $composableBuilder(
-    column: $table.contentMd,
-    builder: (column) => ColumnOrderings(column),
-  );
-
-  ColumnOrderings<String> get openuiDsl => $composableBuilder(
-    column: $table.openuiDsl,
-    builder: (column) => ColumnOrderings(column),
-  );
-
-  ColumnOrderings<String> get toolTraceJson => $composableBuilder(
-    column: $table.toolTraceJson,
-    builder: (column) => ColumnOrderings(column),
-  );
-
-  ColumnOrderings<String> get quoteRefJson => $composableBuilder(
-    column: $table.quoteRefJson,
-    builder: (column) => ColumnOrderings(column),
-  );
-
-  ColumnOrderings<String> get attachmentsJson => $composableBuilder(
-    column: $table.attachmentsJson,
-    builder: (column) => ColumnOrderings(column),
-  );
-
-  ColumnOrderings<String> get sourceType => $composableBuilder(
-    column: $table.sourceType,
-    builder: (column) => ColumnOrderings(column),
-  );
-
-  ColumnOrderings<String> get createdAt => $composableBuilder(
-    column: $table.createdAt,
+  ColumnOrderings<String> get payload => $composableBuilder(
+    column: $table.payload,
     builder: (column) => ColumnOrderings(column),
   );
 }
@@ -1672,40 +1155,8 @@ class $$CachedMessagesTableAnnotationComposer
   GeneratedColumn<int> get id =>
       $composableBuilder(column: $table.id, builder: (column) => column);
 
-  GeneratedColumn<int> get segmentId =>
-      $composableBuilder(column: $table.segmentId, builder: (column) => column);
-
-  GeneratedColumn<String> get role =>
-      $composableBuilder(column: $table.role, builder: (column) => column);
-
-  GeneratedColumn<String> get contentMd =>
-      $composableBuilder(column: $table.contentMd, builder: (column) => column);
-
-  GeneratedColumn<String> get openuiDsl =>
-      $composableBuilder(column: $table.openuiDsl, builder: (column) => column);
-
-  GeneratedColumn<String> get toolTraceJson => $composableBuilder(
-    column: $table.toolTraceJson,
-    builder: (column) => column,
-  );
-
-  GeneratedColumn<String> get quoteRefJson => $composableBuilder(
-    column: $table.quoteRefJson,
-    builder: (column) => column,
-  );
-
-  GeneratedColumn<String> get attachmentsJson => $composableBuilder(
-    column: $table.attachmentsJson,
-    builder: (column) => column,
-  );
-
-  GeneratedColumn<String> get sourceType => $composableBuilder(
-    column: $table.sourceType,
-    builder: (column) => column,
-  );
-
-  GeneratedColumn<String> get createdAt =>
-      $composableBuilder(column: $table.createdAt, builder: (column) => column);
+  GeneratedColumn<String> get payload =>
+      $composableBuilder(column: $table.payload, builder: (column) => column);
 }
 
 class $$CachedMessagesTableTableManager
@@ -1739,54 +1190,14 @@ class $$CachedMessagesTableTableManager
               $$CachedMessagesTableOrderingComposer($db: db, $table: table),
           createComputedFieldComposer: () =>
               $$CachedMessagesTableAnnotationComposer($db: db, $table: table),
-          updateCompanionCallback:
-              ({
-                Value<int> id = const Value.absent(),
-                Value<int> segmentId = const Value.absent(),
-                Value<String> role = const Value.absent(),
-                Value<String> contentMd = const Value.absent(),
-                Value<String?> openuiDsl = const Value.absent(),
-                Value<String> toolTraceJson = const Value.absent(),
-                Value<String?> quoteRefJson = const Value.absent(),
-                Value<String> attachmentsJson = const Value.absent(),
-                Value<String> sourceType = const Value.absent(),
-                Value<String> createdAt = const Value.absent(),
-              }) => CachedMessagesCompanion(
-                id: id,
-                segmentId: segmentId,
-                role: role,
-                contentMd: contentMd,
-                openuiDsl: openuiDsl,
-                toolTraceJson: toolTraceJson,
-                quoteRefJson: quoteRefJson,
-                attachmentsJson: attachmentsJson,
-                sourceType: sourceType,
-                createdAt: createdAt,
-              ),
-          createCompanionCallback:
-              ({
-                Value<int> id = const Value.absent(),
-                required int segmentId,
-                required String role,
-                required String contentMd,
-                Value<String?> openuiDsl = const Value.absent(),
-                Value<String> toolTraceJson = const Value.absent(),
-                Value<String?> quoteRefJson = const Value.absent(),
-                Value<String> attachmentsJson = const Value.absent(),
-                Value<String> sourceType = const Value.absent(),
-                required String createdAt,
-              }) => CachedMessagesCompanion.insert(
-                id: id,
-                segmentId: segmentId,
-                role: role,
-                contentMd: contentMd,
-                openuiDsl: openuiDsl,
-                toolTraceJson: toolTraceJson,
-                quoteRefJson: quoteRefJson,
-                attachmentsJson: attachmentsJson,
-                sourceType: sourceType,
-                createdAt: createdAt,
-              ),
+          updateCompanionCallback: ({
+            Value<int> id = const Value.absent(),
+            Value<String> payload = const Value.absent(),
+          }) => CachedMessagesCompanion(id: id, payload: payload),
+          createCompanionCallback: ({
+            Value<int> id = const Value.absent(),
+            required String payload,
+          }) => CachedMessagesCompanion.insert(id: id, payload: payload),
           withReferenceMapper: (p0) => p0
               .map(
                 (e) => (

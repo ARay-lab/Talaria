@@ -45,7 +45,7 @@ class _RedesignFeedApi extends TalariaApi {
   final List<(int, String?)> feedbackCalls = [];
 
   @override
-  Future<List<Message>> getMessages({int limit = 300}) async => const [];
+  Future<List<Message>> getMessages({int limit = 40, int? afterId}) async => const [];
 
   @override
   Future<FeedPage> getFeed({bool includeArchived = false}) async {

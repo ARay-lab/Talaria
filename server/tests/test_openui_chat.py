@@ -1,15 +1,13 @@
 from __future__ import annotations
 
+from conftest import use_fake_acp
 import aiosqlite
 import pytest
 
-from talaria_server.channel_skill import chat_instructions
 from talaria_server.db import Database
-from talaria_server.hermes.client import HermesClient
-from talaria_server.hermes.parser import HermesEvent
+from talaria_server.hermes import HermesEvent
 from talaria_server.interactions import parse_openui_metadata
 from talaria_server.openui import (
-    TALARIA_CHANNEL_HINT,
     extract_inline_openui,
 )
 
@@ -117,7 +115,7 @@ def test_extract_inline_openui_ignores_nested_outer_fence_and_strips_empty():
 
 
 @pytest.mark.asyncio
-async def test_instructions_on_every_turn_including_retry_and_new_segment(
+async def test_plain_user_text_on_every_turn_including_retry_and_new_segment(
     app, client, auth_headers
 ):
     services = app.state.services
@@ -135,7 +133,7 @@ async def test_instructions_on_every_turn_including_retry_and_new_segment(
         async def close(self):
             pass
 
-    services.hermes = RecordingHermes()
+    use_fake_acp(services, RecordingHermes())
 
     async def submit(text: str):
         resp = await client.post("/api/v1/turns", headers=auth_headers, json={"text": text})
@@ -153,24 +151,9 @@ async def test_instructions_on_every_turn_including_retry_and_new_segment(
     await submit("新段落第一条")
     await submit("新段落第二条")
     assert len(calls) == 5
-    for call in calls:
-        assert call["instructions"] == chat_instructions()
-        assert not call.get("channel_hint")
-        assert TALARIA_CHANNEL_HINT not in call["text"]
-
-
-@pytest.mark.asyncio
-async def test_hermes_client_includes_channel_hint_only_when_supplied(settings):
-    hermes = HermesClient(settings)
-    try:
-        plain = hermes._build_input("你好", None, None)
-        assert plain == "你好"
-        with_hint = hermes._build_input("你好", None, None, channel_hint=TALARIA_CHANNEL_HINT)
-        assert isinstance(with_hint, str)
-        assert with_hint.startswith(TALARIA_CHANNEL_HINT)
-        assert with_hint.endswith("你好")
-    finally:
-        await hermes.close()
+    assert [call["text"] for call in calls] == [
+        "第一条（会失败）", "第一条重试", "第二条", "新段落第一条", "新段落第二条",
+    ]
 
 
 @pytest.mark.asyncio
@@ -197,7 +180,7 @@ async def test_regular_turn_extracts_inline_openui_and_supports_interaction(
         async def close(self):
             pass
 
-    services.hermes = OpenUIHermes()
+    use_fake_acp(services, OpenUIHermes())
 
     turn_resp = await client.post("/api/v1/turns", headers=auth_headers, json={"text": "看看状态"})
     assert turn_resp.status_code == 202
@@ -247,7 +230,7 @@ async def test_pure_openui_card_turn_sets_clean_notification_body(app, client, a
         async def close(self):
             pass
 
-    services.hermes = CardOnlyHermes()
+    use_fake_acp(services, CardOnlyHermes())
     turn_resp = await client.post("/api/v1/turns", headers=auth_headers, json={"text": "查磁盘"})
     assert turn_resp.status_code == 202
     turn_id = turn_resp.json()["turn_id"]
@@ -328,7 +311,7 @@ async def test_interrupted_turn_never_persists_partial_dsl_or_active_actions(app
             pass
 
     svc = app.state.services
-    svc.hermes = Interrupted()
+    use_fake_acp(svc, Interrupted())
     tid = (await svc.chat.submit("test"))["turn_id"]
     await _wait_turn(svc, tid)
     status = await svc.chat.status(tid)

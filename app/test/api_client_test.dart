@@ -98,7 +98,7 @@ void main() {
     final api = TalariaApi(config, client: client);
     final messages = await api.getMessages();
     expect(messages.single.contentMd, '你好');
-    expect(requests.last.url.toString(), 'http://server:8765/api/v1/messages?limit=300');
+    expect(requests.last.url.toString(), 'http://server:8765/api/v1/messages?limit=40');
     expect(requests.last.headers['Authorization'], 'Bearer tok');
 
     final feed = await api.getFeed();

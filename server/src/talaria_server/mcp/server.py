@@ -1,7 +1,8 @@
 from __future__ import annotations
 
-from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver import Context, MCPServer
 
+from talaria_server.channel_skill import chat_instructions
 from talaria_server.services import Services
 
 from .tools import (
@@ -28,7 +29,10 @@ def create_mcp_server(services_ref: dict[str, Services]) -> MCPServer:
         name="talaria_send_message",
         description=(
             "Send proactive chat with optional OpenUI and silent/normal/important/urgent "
-            "notification. For check-ins use talaria_send_wakeup_message."
+            "notification. For check-ins use talaria_send_wakeup_message.\n"
+            # Hermes exposes tool schemas to the model, even when the client
+            # ignores the optional MCP initialize instructions.
+            + chat_instructions()
         ),
     )
     async def talaria_send_message(
@@ -168,11 +172,18 @@ def create_mcp_server(services_ref: dict[str, Services]) -> MCPServer:
         ),
     )
     async def talaria_trigger_feed_refresh(
+        ctx: Context,
         count: int = 1,
         focus_hint: str = "",
         request_key: str | None = None,
     ) -> dict:
-        await services_ref["services"].feed_autonomy.check_mcp_trigger(request_key)
+        try:
+            headers = ctx.headers or {}
+        except ValueError:  # Direct invocation without a transport.
+            headers = {}
+        await services_ref["services"].feed_autonomy.check_mcp_trigger(
+            request_key, headers.get("x-talaria-probe", "")
+        )
         return await trigger_feed_refresh_tool(
             services_ref["services"],
             count=count,

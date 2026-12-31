@@ -1,4 +1,3 @@
-import asyncio
 import json
 from pathlib import Path
 
@@ -7,7 +6,6 @@ import pytest
 from httpx import ASGITransport
 
 from talaria_server.config import Settings
-from talaria_server.hermes import HermesClient
 from talaria_server.main import create_app
 
 
@@ -17,12 +15,7 @@ def settings(tmp_path: Path) -> Settings:
         talaria_token="test-token",
         database_path=tmp_path / "talaria.db",
         attachments_dir=tmp_path / "attachments",
-        hermes_base_url="http://hermes.test",
-        hermes_api_key="hermes-key",
-        hermes_model="hermes-agent",
-        hermes_session_key="talaria-test",
-        hermes_command_bridge_url=None,
-        commands_file=None,
+        hermes_acp_command="talaria-test-missing-acp",
         wakeup_scheduler_enabled=False,
         feed_autonomy_scheduler_enabled=False,
     )
@@ -30,11 +23,6 @@ def settings(tmp_path: Path) -> Settings:
 
 @pytest.fixture
 async def app(settings: Settings, monkeypatch):
-    # Keep startup diagnostics and health probes off the network.
-    def offline_hermes(config):
-        return HermesClient(config, transport=httpx.MockTransport(lambda _: httpx.Response(404)))
-
-    monkeypatch.setattr("talaria_server.main.HermesClient", offline_hermes)
     application = create_app(settings)
     async with application.router.lifespan_context(application):
         # Example URLs in unrelated tests must not trigger live media downloads.
@@ -85,3 +73,21 @@ def parse_sse_text(body: str) -> list[dict]:
             data = {"raw": raw}
         events.append({"event": event_name, "data": data})
     return events
+
+
+def use_fake_acp(services, fake):
+    from talaria_server.runtime.acp import Session
+
+    async def session(segment_id, **kwargs):
+        return Session(str(segment_id), False)
+
+    async def stream(sid, text, **kwargs):
+        async for event in fake.stream_turn(text, session_id=sid, **kwargs):
+            yield event
+
+    runtime = services.acp_runtime
+    runtime.ensure_session = session
+    runtime.stream_turn = stream
+    if hasattr(fake, "submit_approval"):
+        runtime.submit_approval = fake.submit_approval
+    return fake

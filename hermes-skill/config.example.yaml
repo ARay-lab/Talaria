@@ -1,5 +1,4 @@
-# Optional: merge into ~/.hermes/config.yaml only for HTTP mode or standalone Hermes cron push.
-# Not required when using Talaria ACP mode (TALARIA_HERMES_TRANSPORT=acp).
+# Optional static registration for standalone Hermes cron delivery.
 # Use ${TALARIA_MCP_TOKEN} when configured on Talaria Server, otherwise ${TALARIA_TOKEN}.
 mcp_servers:
   talaria:

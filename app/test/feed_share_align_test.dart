@@ -27,7 +27,7 @@ class _FeedTestApi extends TalariaApi {
   final feedbackGates = <int, Completer<void>>{};
 
   @override
-  Future<List<Message>> getMessages({int limit = 300}) async => const [];
+  Future<List<Message>> getMessages({int limit = 40, int? afterId}) async => const [];
 
   @override
   Future<List<SlashCommand>> getCommands() async => const [];
@@ -1905,7 +1905,7 @@ class _OpenUiHangingApi extends TalariaApi {
   final Completer<Map<String, dynamic>> completer;
 
   @override
-  Future<List<Message>> getMessages({int limit = 300}) async => const [];
+  Future<List<Message>> getMessages({int limit = 40, int? afterId}) async => const [];
 
   @override
   Future<FeedPage> getFeed({bool includeArchived = false}) async => const FeedPage(
@@ -1991,7 +1991,7 @@ class _SwitchableOpenUiApi extends TalariaApi {
   final List<Map<String, dynamic>> recordedPayloads;
 
   @override
-  Future<List<Message>> getMessages({int limit = 300}) async => const [];
+  Future<List<Message>> getMessages({int limit = 40, int? afterId}) async => const [];
 
   @override
   Future<FeedPage> getFeed({bool includeArchived = false}) async =>

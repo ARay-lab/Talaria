@@ -7,8 +7,7 @@ attachments, Feed, OpenUI interaction actions and slash-command pass-through.
 ## Requirements
 
 - Python 3.11+ (verified locally on Python 3.12.10)
-- A reachable Hermes Agent `api_server` (`API_SERVER_ENABLED=true`, default `http://127.0.0.1:8642`)
-- Hermes `API_SERVER_KEY` (passed as `HERMES_API_KEY`)
+- A working Hermes Gateway with `hermes-acp` or `hermes acp` available under the service account.
 
 ## Run locally (Windows PowerShell)
 
@@ -17,11 +16,13 @@ py -3 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -e .\server[dev]
 Copy-Item server\.env.example server\.env   # edit tokens and paths
 $env:TALARIA_TOKEN = "your-long-token"
-$env:HERMES_API_KEY = "hermes-api-key"
 .\.venv\Scripts\python.exe -m uvicorn talaria_server.main:app --app-dir server\src --host 0.0.0.0 --port 8765
 ```
 
-On Linux, follow the systemd guide below or use the bundled Dockerfile.
+On Linux, prefer the systemd guide below. The Dockerfile packages Talaria only.
+A custom image needs the ACP executable and access to the Gateway profile,
+runtime socket, MCP callback URL and shared attachment paths. Use
+`scripts/migrate_docker_data.sh --migrate-only` for data extraction alone.
 
 ## Host systemd deployment and Docker migration
 
@@ -29,17 +30,15 @@ Use [the single-worker unit](deploy/talaria.service.example) with the Gateway's
 Unix account, HOME, Hermes profile and runtime directory. Adapt the example
 account `hermes`, paths and group before installation. For a system unit, set
 `XDG_RUNTIME_DIR` to the Gateway user's actual runtime directory if needed and
-ensure the Gateway is running at boot. Keep the HTTP API enabled for background
-jobs. Use a trusted reverse proxy for remote access and suppress sensitive
+ensure the Gateway is running at boot. Use a trusted reverse proxy for remote access and suppress sensitive
 headers and query strings in logs. Prefer Bearer headers over WS query tokens.
 
 1. Install Python 3.11+ and SQLite CLI. From the checkout, create
    `/opt/talaria/.venv` with `python3 -m venv /opt/talaria/.venv` and run
    `/opt/talaria/.venv/bin/python -m pip install ./server`. Copy
    `server/.env.example` to `/etc/talaria/server.env` (root-owned, mode 0600).
-   Transfer existing credentials, session key, model and scheduling settings.
-   Set both `TALARIA_HOST` and `TALARIA_PORT`. Use a reachable host
-   `HERMES_BASE_URL` instead of Docker DNS. Keep transport `http` and temporarily
+   Transfer the Talaria credentials and scheduling settings.
+   Set `TALARIA_HOST` and `TALARIA_PORT`. During migration temporarily
    set `TALARIA_WAKEUP_SCHEDULER_ENABLED=false` and
    `TALARIA_FEED_AUTONOMY_SCHEDULER_ENABLED=false` until verification. Remove obsolete Docker path
    mappings, including `TALARIA_HOST_ATTACHMENTS_DIR` when paths match.
@@ -95,21 +94,16 @@ headers and query strings in logs. Prefer Bearer headers over WS query tokens.
 
 ## Native ACP runtime (zero-config Hermes integration)
 
-`TALARIA_HERMES_TRANSPORT=http` remains the default for backwards compatibility.
-Existing segments without a binding stay pinned to `http`; only `/new` selects
-a backend for the new segment (`acp` pins ACP, `auto` selects ACP when
-`hermes-acp` is discovered and falls back to `http` otherwise). Switching back
-to HTTP only requires setting `http`, restarting and issuing `/new` — existing
-bindings and upstream history remain intact. Wakeups and autonomous Feed
-generation always use the HTTP API with `store=false` so they never create
-persistent Gateway ACP sessions.
-
-ACP segments support the full main-chat experience without editing
-`~/.hermes/config.yaml` or installing a local `talaria` Skill:
+Talaria uses ACP for all Hermes work. Startup preserves message IDs, attachments,
+segment keys and existing ACP session IDs. Any unbound segment opens a fresh
+ACP session on first use. Historical messages remain visible in Talaria and are
+never resubmitted. Run the authenticated probe to verify a new deployment.
 
 - **Streaming chat & attachments**: Streams `delta`, `reasoning`, and tool
-  progress updates while isolating `session/load` history replay; injects
-  compact versioned channel rules per turn; passes validated images natively as
+  progress updates while isolating `session/load` history replay. Channel and
+  OpenUI rules travel with the `talaria_send_message` tool description during
+  discovery. Ordinary user text stays intact. Quotes, attachments, proactive
+  context and changed goals are supplied when relevant. Talaria passes validated images natively as
   ACP `ImageContent` blocks (magic-byte, 10-attachment, and 16 MiB frame checks)
   and safe/path-referenced text or binary attachments.
 - **Verified dynamic MCP mount**: Attaches `TALARIA_MCP_INTERNAL_URL` on
@@ -126,77 +120,50 @@ ACP segments support the full main-chat experience without editing
   locally (without sending `/new` into the old ACP session), forwards allowlisted
   commands advertised by Hermes (`/model`, `/compact`→`/compress`, `/skills`,
   `/tools`, `/context`, `/usage`, `/version`, `/title`, `/undo`) directly over
-  ACP without an external bridge, disables `/retry`, and rejects unknown `/xxx`
+  ACP, disables `/retry`, and rejects unknown `/xxx`
   commands before hitting the model.
 - **Conservative failure recovery**: Because `hermes-acp` cannot confirm an
   in-flight turn across subprocess crashes or server restarts, unconfirmed turns
-  persist as `outcome="outcome_unknown"` and never auto-resend, silently fall
-  back to HTTP, or consume proactive/goal injection markers.
+  persist as `outcome="outcome_unknown"`. They are never automatically retried
+  and their proactive/goal context remains available.
 
 Configuration knobs:
 
 - `HERMES_ACP_COMMAND` accepts an absolute executable or argv such as
   `hermes acp` (no shell, no secrets). Otherwise discovery checks `PATH` and
   common user install locations. `TALARIA_ACP_CWD` defaults to the user's home.
-- For ACP chat, `HERMES_TIMEOUT_SECONDS` (default 120) measures inactivity.
-  Progress resets the timer and pending approvals or clarifications pause it.
-  `TALARIA_ACP_MAX_TURN_SECONDS` (default 1800, <=0 disables) caps total prompt
-  time including user input waits. Native commands retain their own timeouts.
+- Main chat waits for a terminal reply, explicit cancellation or connection loss.
+  No idle or overall deadline applies. Commands have separate deadlines of 15
+  seconds, or 60 seconds for compression. Wakeups and Feed jobs each use a
+  dedicated process and session, decline interactive requests and close after use.
+  `TALARIA_WAKEUP_TIMEOUT_SECONDS` and `TALARIA_FEED_AUTONOMY_TIMEOUT_SECONDS`
+  default to 3600 seconds each. Hermes may retain these separate transcripts.
 - `TALARIA_MCP_INTERNAL_URL` defaults to `http://127.0.0.1:<TALARIA_PORT>/mcp`.
   Ensure the listener accepts loopback. Override only for a trusted endpoint
   that preserves custom headers.
 - `TALARIA_MCP_TOKEN` (recommended): Set a distinct random token to isolate
   `/mcp` from client management APIs (`TALARIA_TOKEN`). When set, `/mcp`
   accepts only `TALARIA_MCP_TOKEN` (including any static cron MCP callers), and
-  `TALARIA_TOKEN` is never passed to `hermes-acp`. Check `server.diagnostics`
-  for legacy local `talaria` Skill warnings.
-
-## Verified Hermes api_server contract
-
-Talaria uses the OpenAI-compatible Hermes API:
-
-- `GET /health`
-- `GET /v1/models`
-- `GET /v1/capabilities` (auto-probed: when `run_approval_response` and `run_events_sse` are advertised, regular chat turns upgrade automatically to interactive runs)
-- `POST /v1/runs`, `GET /v1/runs/{run_id}`, `GET /v1/runs/{run_id}/events`, `POST /v1/runs/{run_id}/approval`, `POST /v1/runs/{run_id}/stop`
-  - Streams live text deltas, tool progress, and `approval.request` / `approval.resolved` events for dangerous tools (`allow_once`, `allow_session`, `deny`).
-- `POST /v1/responses` with `{"input": "...", "stream": true, "store": true, "conversation": "talaria-<segment>"}` (fallback for regular chat when interactive runs are unavailable, and used with `store: false` for isolated wakeup and autonomous Feed generation sessions)
-  - SSE text deltas: `response.output_text.delta`
-  - Tool progress: `response.output_item.added/done` (`function_call`, `function_call_output`), `hermes.tool.progress`
-  - Terminal events: `response.completed`, `response.failed`, `response.cancelled`
-  - Keepalive comments (`: keepalive`) are skipped by the parser.
-- Headers sent by Talaria:
-  - `Authorization: Bearer <HERMES_API_KEY>`
-  - `X-Hermes-Session-Key` keeps the configured binding on the existing segment. Each `/new` persists an independent binding.
-  - `Idempotency-Key` uses `talaria-<segment_external_id>-<message_id>` so fresh databases or separate Talaria instances do not collide in Hermes's global admission ledger.
+  `TALARIA_TOKEN` is never passed to `hermes-acp`.
 
 ### Turn lifecycle
 
 Run one Uvicorn worker per SQLite database. The server owns a FIFO of accepted turns.
 Disconnecting a mobile SSE observer leaves the upstream request running. Explicit
 stop closes that turn's upstream stream. Already executed tools cannot be undone.
-Never use DELETE on stored responses to stop generation. In a restart, Talaria
-checks stored response IDs and marks unconfirmed turns failed without resending them.
+On restart, Talaria marks unfinished turns unconfirmed without resending them.
 
 Back up SQLite (including WAL via SQLite backup) and attachments before upgrading.
 Upgrade the server first. Tables are added on startup. Keep the existing data directory.
 Wait for the queue to drain before rollback. Native clients detect `turn_protocol: 1`
 in the history response and retain legacy chat support on older servers.
 
-Images (PNG, JPEG, WebP or GIF) are passed as inline `input_image` parts. Common text files
+Images (PNG, JPEG, WebP or GIF) are passed as ACP image blocks. Common text files
 (UTF-8 or GB18030, e.g. `.txt`, `.md`, `.csv`, `.json`, `.yaml`, `.log`) inline up to 64 KiB
 with their path when their encoding is unambiguous (explicit `charset`, UTF-8 BOM, or unique
 strict decode); ambiguous text files and all other formats (such as `.xlsx`, `.pdf`, or larger
-files) are passed to Hermes as file metadata + accessible path (configurable via
-`TALARIA_HOST_ATTACHMENTS_DIR`) so Hermes decides how to read them. When running Talaria Server in Docker alongside a host-installed Hermes, bind-mount a dedicated
-host directory (outside `0700` home directories) to `/data`, grant traversal on the data dir
-and read access on `attachments/` only to the Hermes user (via a dedicated shared group with
-`2750` `setgid` or POSIX ACLs, never world-readable), and set `TALARIA_HOST_ATTACHMENTS_DIR`
-to that host attachments directory. Talaria Server writes `talaria.db` as `0600` and uploaded
-attachments as `0640`. When upgrading an existing Docker `talaria-data` named-volume
-deployment, use `server/scripts/migrate_docker_data.sh` so source validation, non-empty target
-protection, `0700`/`0600` backups, staged copy + SHA-256/SQLite integrity checks, least-privilege
-permissions, and rollback safety are enforced before switching mounts. Default upload and per-turn limit is 5 MB (`TALARIA_MAX_ATTACHMENT_BYTES`). The selected model must support vision for images.
+files) are passed to Hermes as metadata and a readable local path.
+Default upload and per-turn limit is 5 MB (`TALARIA_MAX_ATTACHMENT_BYTES`). The selected model must support vision for images.
 
 ### Inline OpenUI cards & `MEDIA:` extraction
 
@@ -205,45 +172,12 @@ permissions, and rollback safety are enforced before switching mounts. Default u
 
 ### Autonomous Feed generation
 
-Talaria Server includes an autonomous Feed scheduler (`feed_autonomy.py`, disable with `TALARIA_FEED_AUTONOMY_SCHEDULER_ENABLED=false`) plus chat-triggered refreshes (`talaria_trigger_feed_refresh`). Background runs execute isolated `store: false` Hermes sessions (`<HERMES_SESSION_KEY>:feed`), enforce cooldown/unread-backlog/daily-cap/active-chat guards, deduplicate candidates, localize cover images from `media` or `source_urls`, and persist silently (Feed never emits push notifications).
-
-### Slash commands
-
-- **ACP segments**: `/new`, `/status`, `/help`, and `/answer` run locally, while
-  allowlisted commands advertised by Hermes (`/model`, `/compact`→`/compress`,
-  `/skills`, `/tools`, `/context`, `/usage`, `/version`, `/title`, `/undo`) run
-  natively over ACP with no external bridge required. `/retry` is disabled and
-  unknown `/xxx` commands are rejected locally before reaching the model.
-- **HTTP segments**: Without a bridge, `/new`, `/status` and `/help` run locally.
-  Other commands return an explicit error without calling the model. With
-  `HERMES_COMMAND_BRIDGE_URL` configured, the server reads `GET /api/commands`
-  from that bridge and merges the optional `TALARIA_COMMANDS_FILE` manifest and
-  baseline suggestions. `POST /api/commands/exec` receives `command`,
-  `message_id`, `session_key` and `conversation`, returning
-  `{"reply":"...", "success":true}`.
-
-Send one command per request. Only an explicit successful `/compact` or
-`/compress` inserts a compression divider. Standard commands time out after 15
-seconds; `/compact` and `/compress` allow up to 60 seconds (capped by
-`HERMES_TIMEOUT_SECONDS`). Always check the upstream outcome before manually
-retrying a timeout.
+Talaria Server includes an autonomous Feed scheduler (`feed_autonomy.py`, disable with `TALARIA_FEED_AUTONOMY_SCHEDULER_ENABLED=false`) plus chat-triggered refreshes (`talaria_trigger_feed_refresh`). Background runs execute isolated ACP sessions, enforce cooldown/unread-backlog/daily-cap/active-chat guards, deduplicate candidates, localize cover images from `media` or `source_urls`, and persist silently (Feed never emits push notifications).
 
 ## MCP connection for Hermes
 
-For manual HTTP integration use the MCP credential (replace TALARIA_TOKEN below
-with TALARIA_MCP_TOKEN when configured). ACP supplies its own session mount.
-
-Streamable HTTP endpoint: `POST http://<server>:8765/mcp`
-
-```yaml
-# ~/.hermes/config.yaml
-mcp_servers:
-  talaria:
-    url: "http://127.0.0.1:8765/mcp"
-    headers:
-      Authorization: "Bearer ${TALARIA_TOKEN}"
-    timeout: 120
-```
+Talaria mounts its authenticated `/mcp` endpoint dynamically. Only independent
+cron jobs need [optional static registration](../hermes-skill/README.md).
 
 Tools (11 total):
 
@@ -263,12 +197,8 @@ All `/mcp` requests require `Authorization: Bearer <TALARIA_MCP_TOKEN>` (or `<TA
 
 ## Autonomous wakeups
 
-Wakeups use the Hermes HTTP API (`instructions` + `store: false`) and require no MCP configuration. The model returns JSON with `action` set to `send` or `silent`, and invalid responses are logged as `woken_error`. The legacy `talaria_send_wakeup_message` tool remains backwards-compatible and shares the same single-message lock and quota checks.
-
-Each wakeup runs in an isolated one-off Hermes conversation (`talaria-wakeup-...`,
-`store: false`) with a dedicated `X-Hermes-Session-Key` (`<HERMES_SESSION_KEY>:wakeup`)
-so it does not pollute the main chat history while still retaining Hermes's
-Hindsight memory, SOUL persona, and skills/tools. The server validates
+Wakeups use a fresh ACP session. The model returns JSON with `action` set to
+`send` or `silent`. The server validates
 `wakeup_id`, enforces daily message quotas, cancels sends if active chat
 resumes, and rechecks settings inside the reservation transaction before launch.
 Set `TALARIA_WAKEUP_SCHEDULER_ENABLED=false` to disable just the background timer.
@@ -276,6 +206,35 @@ Set `TALARIA_WAKEUP_SCHEDULER_ENABLED=false` to disable just the background time
 Manual callers should keep the same `client_request_id` on retries. SQLite
 retains a small receipt for each admitted manual request beyond the 50 recent
 logs so an interrupted response cannot cause a second send.
+
+## History pagination
+
+Use `GET /api/v1/messages?limit=40` for the newest page. For older rows use
+`before_id=<smallest ID>`. For changes use `after_id=<largest confirmed ID>`.
+Both cursors are exclusive and mutually exclusive. The server selects by
+message ID before pairing replies for display. `has_more` refers to the chosen
+direction. Older pages omit live state. The newest and forward pages include
+`latest_event_id`, pending turns, approvals and queue metadata. A WebSocket
+with `since=-1` skips replay when a cold client has no snapshot yet.
+
+The app fills its SQLite cache a page at a time. Upgrading discards legacy
+message cache rows without credential attribution and reloads the recent page.
+The server history is unaffected. Images and downloads share a 128 MiB
+disk cache, keyed by URL and authorization. Attachments expire after 30 days
+and other URLs after one day. The OS can reclaim cached files earlier.
+
+Search all conversation segments with `POST /api/v1/messages/search` and a
+JSON body such as `{"query":"会议","limit":20}`. Results are newest first,
+with a short snippet per hit. If `has_more` is true, pass the last hit's ID as
+`before_id` on the next request. Queries are literal, case-insensitive
+substrings of message text. A dedicated SQLite reader keeps scans off the
+chat writer. `GET /api/v1/messages/{id}/context` returns the message and up
+to five visible neighbors on each side without changing the live cursor.
+
+On resume, the app retires idle HTTP connections and probes its WebSocket.
+A silent socket reconnects after three seconds using its last event ID.
+Clients advertising gzip receive compressed JSON responses from 1 KiB when
+compression reduces the size. SSE, downloads and WebSockets pass through.
 
 ## REST / SSE / WebSocket summary
 
@@ -294,7 +253,7 @@ All REST and WS endpoints require Bearer auth. WSS accepts `Authorization` heade
 | `POST /api/v1/turns/{id}/approval` | Submit a Hermes dangerous-tool approval decision (`allow_once`, `allow_session`, `deny`) |
 | `POST /api/v1/messages/stop?turn_id={id}` | Cancel one running or queued turn. Omitting the ID is allowed only for a single turn. |
 | `GET /api/v1/spaces/inbox` | Shared inbox entries and attachment metadata |
-| `GET /api/v1/commands`, `POST /api/v1/commands/exec` | Dynamic commands / local commands & optional bridge |
+| `GET /api/v1/commands`, `POST /api/v1/commands/exec` | Local and advertised ACP commands |
 | `POST /api/v1/interactions` | OpenUI card action / form submission |
 | `POST /api/v1/attachments`, `GET /api/v1/attachments/{id}` | Upload / authenticated download (default 5 MB limit) |
 | `POST /api/v1/share` | Share to `chat` (background Hermes turn) or `space` (Spaces inbox) |
@@ -317,12 +276,11 @@ Event envelope:
 .\.venv\Scripts\python.exe -m pytest server\tests -q
 ```
 
-The suite uses an in-process fake Hermes SSE source; it does not require a live
+The suite uses ACP subprocess and loopback fixtures. It does not require a live
 Hermes instance or Android device.
 
 ## Security notes
 
 - `TALARIA_TOKEN` is the only client credential; use a long random value and HTTPS/WSS or Tailscale outside trusted LAN.
-- Hermes `API_SERVER_KEY` stays server-side only and is never returned to the mobile client.
 - Attachments are served only through authenticated endpoints.
 - The default dev token (`talaria-dev-token`) is for local smoke tests only.

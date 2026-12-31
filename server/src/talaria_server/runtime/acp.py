@@ -3,14 +3,13 @@ from __future__ import annotations
 
 import asyncio
 import json
-import logging
 import os
 import re
 import shlex
 import shutil
 import uuid
 from contextlib import nullcontext, suppress
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
@@ -19,11 +18,8 @@ from ..db import Repository
 from . import RuntimeCapabilities
 from .acp_events import FRAME_LIMIT, events, prompt_blocks
 from .acp_permissions import Permission, preview
-from ..hermes.client import HermesError, HermesApprovalConflict
-from ..hermes.parser import HermesEvent
+from ..hermes import HermesError, HermesApprovalConflict, HermesEvent, HermesStreamInterrupted
 
-logger = logging.getLogger(__name__)
-CANCEL_GRACE_SECONDS = 4.0
 
 Handler = Callable[[dict, bool], Awaitable[Any]]
 POLICY = {
@@ -205,6 +201,7 @@ class StdioRPC:
 class Session:
     session_id: str
     mcp_degraded: bool
+    marker: str = field(default="", repr=False)
 
 
 class HermesACPBackend:
@@ -220,7 +217,7 @@ class HermesACPBackend:
             "session/update": self._update,
             "session/request_permission": self._permission,
         }
-        self.streams: dict[str, tuple[asyncio.Queue[HermesEvent | None], str | None]] = {}
+        self.streams: dict[str, tuple[asyncio.Queue[HermesEvent], str | None]] = {}
         self.models: dict[str, str] = {}
         self.commands: dict[str, dict[str, str]] = {}
         self.commands_updated = asyncio.Event()
@@ -229,18 +226,27 @@ class HermesACPBackend:
         self.agent_capabilities: dict = {}
         self._initialized = False
         self._lock = asyncio.Lock()
-        self._sessions: dict[int, Session] = {}
+        self._sessions: dict[int | None, Session] = {}
         self._probe: str | None = None
+        self._workers: set[HermesACPBackend] = set()
         self._seen = False
         self.reason = None
         self.mcp_degraded = None
 
     def observe_tools(self, marker: str):
+        for worker in self._workers:
+            worker.observe_tools(marker)
         if marker and marker == self._probe:
             self._seen = True
 
+    def matches_chat_session(self, session_id: str | None, marker: str) -> bool:
+        return bool(marker) and any(
+            s.session_id == session_id and not s.mcp_degraded and s.marker == marker
+            for s in self._sessions.values()
+        )
+
     async def capabilities(self):
-        return RuntimeCapabilities(dynamic_mcp=True, interactive_approvals=True)
+        return RuntimeCapabilities(dynamic_mcp=True, interactive_approvals=True, isolated_oneshot=True)
 
     async def diagnostics(self):
         running = bool(self.rpc and self.rpc.running)
@@ -263,7 +269,7 @@ class HermesACPBackend:
             status = "unavailable"
         else:
             status = "ready" if data["initialized"] else "idle"
-        return {**data, "status": status}
+        return {**data, "status": status, "reachable": status in {"idle", "ready"}}
 
     async def _connect(self):
         if self.rpc and self.rpc.running and self._initialized:
@@ -340,7 +346,8 @@ class HermesACPBackend:
             if (not isinstance(sid, str) or not sid
                     or any(t and t in sid for t in (cfg.talaria_token, cfg.mcp_token))):
                 raise ACPError("Invalid ACP session ID")
-            await self.repo.bind_acp_session(binding["segment_id"], sid)
+            if binding["segment_id"] is not None:
+                await self.repo.bind_acp_session(binding["segment_id"], sid)
         if not rpc.running:
             raise ACPError("ACP connection lost")
         if isinstance(result, dict):
@@ -352,7 +359,7 @@ class HermesACPBackend:
                 self.models[sid] = self.clean(model)
         self.mcp_degraded = not self._seen
         self.reason = "未观测到本次 MCP 工具发现，请检查地址、鉴权后重新绑定" if not self._seen else None
-        session = Session(sid, self.mcp_degraded)
+        session = Session(sid, self.mcp_degraded, self._probe)
         self._sessions[binding["segment_id"]] = session
         return session
 
@@ -394,8 +401,7 @@ class HermesACPBackend:
 
     def clean(self, value):
         text = str(value)
-        for secret in (self.settings.talaria_token, self.settings.mcp_token,
-                       self.settings.hermes_api_key):
+        for secret in (self.settings.talaria_token, self.settings.mcp_token):
             if secret:
                 text = text.replace(secret, "[redacted]")
         text = re.sub(r"(?i)\b(bearer|basic)\s+[^\s'\"]+", r"\1 [redacted]", text)
@@ -423,12 +429,12 @@ class HermesACPBackend:
                         if owner == stream_id and event.tool_call_id and card.tool_id == event.tool_call_id:
                             self.dismiss(key)
                             queue.put_nowait(HermesEvent("approval_resolved", approval={
-                                "request_id": key, "expired": True, "reason": "upstream_closed",
+                                "request_id": key, "reason": "upstream_closed",
                             }))
                 if event.kind.startswith("tool_"):
-                    for field in ("tool_name", "arguments", "output", "error"):
-                        if value := getattr(event, field):
-                            setattr(event, field, self.clean(value))
+                    for attr in ("tool_name", "arguments", "output", "error"):
+                        if value := getattr(event, attr):
+                            setattr(event, attr, self.clean(value))
                 queue.put_nowait(event)
 
     async def _permission(self, params, replay):
@@ -441,8 +447,6 @@ class HermesACPBackend:
                 key = f"acp-{self.rpc.connection_generation}-{uuid.uuid4().hex}"
                 card = Permission(data["allowed_decisions"], (params.get("toolCall") or {}).get("toolCallId"))
                 self.cards[key] = (run_id, card)
-                # Wake the idle timer on submission or dismissal, even if Hermes stays silent.
-                card.answer.add_done_callback(lambda _: queue.put_nowait(None))
                 if data["approval_kind"] == "clarify":
                     # The current mobile dock renders only the three approval buttons.
                     # Keep real choice IDs and provide copyable, card-scoped commands.
@@ -458,7 +462,7 @@ class HermesACPBackend:
         if entry and not entry[1].answer.done():
             entry[1].answer.set_result(None)
 
-    async def submit_approval(self, run_id, *, decision, request_id, **kwargs):
+    async def submit_approval(self, run_id, *, decision, request_id):
         entry = self.cards.get(request_id)
         if (not entry or entry[0] != run_id or entry[1].answer.done()
                 or not self.rpc or not self.rpc.running
@@ -483,7 +487,7 @@ class HermesACPBackend:
             raise ACPUnconfirmed("ACP 停止结果未确认") from None
 
     async def stream_turn(self, session_id, text, *, quote=None, attachments=None,
-                          proactive_context=None, goal_index=None, command=False):
+                          proactive_context=None, goal_index=None, command=False, interactive=True):
         blocks = ([dict(type="text", text=text)] if command else
                   await asyncio.to_thread(prompt_blocks, self.settings, text, quote,
                                           proactive_context, goal_index, attachments or []))
@@ -499,7 +503,7 @@ class HermesACPBackend:
         if len(json.dumps(params)) + 128 > FRAME_LIMIT:
             raise ValueError("输入及附件编码后超过 ACP 帧大小限制")
         queue = asyncio.Queue()
-        run_id = None if command else "acp-" + uuid.uuid4().hex
+        run_id = None if command or not interactive else "acp-" + uuid.uuid4().hex
         # Let the consumer persist the local correlation ID before any wire submission.
         yield HermesEvent("started", response_id=run_id)
         if self.rpc is not rpc or not rpc.running or session_id in self.streams:
@@ -525,46 +529,12 @@ class HermesACPBackend:
             queue.put_nowait(terminal)
             return terminal.kind
 
-        clock = asyncio.get_running_loop().time
-        started = clock()
-        limit = self.settings.acp_max_turn_seconds
-        maximum = started + limit if limit > 0 else float("inf")
-        idle = self.settings.hermes_timeout_seconds
+        # Main chat stays attached until a terminal RPC, disconnect or explicit stop.
         task = asyncio.create_task(prompt())
         confirmed = False
         try:
             while True:
-                waiting = any(owner == run_id and not card.answer.done()
-                              for owner, card in self.cards.values())
-                # Native commands have their own deadline in Services.execute_command.
-                now = clock()
-                deadline = maximum if command or waiting else min(maximum, now + idle)
-                try:
-                    # A continuously nonempty queue never suspends for asyncio timers.
-                    if now >= maximum:
-                        raise TimeoutError
-                    async with asyncio.timeout_at(deadline if deadline < float("inf") else None):
-                        event = await queue.get()
-                except TimeoutError:
-                    capped = deadline == maximum
-                    kind = "max_turn_timeout" if capped else "idle_timeout"
-                    logger.warning("ACP session_id=%s timeout=%s elapsed=%.3fs limit=%gs",
-                                   self.clean(session_id), kind, clock() - started,
-                                   limit if capped else idle)
-                    try:
-                        await self.cancel_turn(session_id)
-                        async with asyncio.timeout(CANCEL_GRACE_SECONDS):
-                            confirmed = await asyncio.shield(task) != "outcome_unknown"
-                    except (ACPUnconfirmed, TimeoutError):
-                        pass
-                    if confirmed:
-                        detail = f"超过最大时长 {limit:g}s" if capped else f"超过 {idle:g}s 无进展"
-                        event = HermesEvent("failed", error=f"ACP 执行超时（{detail}），已停止本轮")
-                    else:
-                        event = HermesEvent("outcome_unknown")
-                    break
-                if event is None:
-                    continue
+                event = await queue.get()
                 if event.kind in ("completed", "cancelled", "failed", "outcome_unknown"):
                     confirmed = event.kind != "outcome_unknown"
                     break
@@ -589,3 +559,41 @@ class HermesACPBackend:
                     if self.rpc is rpc:
                         await self._shutdown()
         yield event
+
+    async def wakeup_turn(self, prompt, *, conversation, instructions=None):
+        return await self._oneshot(prompt, instructions)
+
+    async def feed_generation_turn(self, prompt, *, conversation, instructions=None):
+        return await self._oneshot(prompt, instructions)
+
+    async def _oneshot(self, prompt, instructions):
+        # A job must never attach to, cancel or drain the main chat observer.
+        worker = HermesACPBackend(self.settings, self.repo)
+        worker.argv = self.argv
+        self._workers.add(worker)
+        try:
+            rpc = await worker._connect()
+            session = await worker._attach(
+                rpc, dict(segment_id=None, upstream_session_id=None), None, None
+            )
+            sid = session.session_id
+            if session.mcp_degraded:
+                raise ACPError(worker.reason)
+            chunks = []
+            text = f"{instructions}\n\n{prompt}" if instructions else prompt
+            async for event in worker.stream_turn(sid, text, interactive=False):
+                if event.kind == "delta":
+                    chunks.append(event.text)
+                elif event.kind == "outcome_unknown":
+                    raise HermesStreamInterrupted("ACP 后台任务结果未确认")
+                elif event.kind in {"failed", "cancelled"}:
+                    raise ACPError(event.error or "后台任务已停止")
+            return "".join(chunks)
+        finally:
+            self._workers.discard(worker)
+            try:
+                for session in list(worker._sessions.values()):
+                    with suppress(ACPError):
+                        await worker.close_session(session.session_id)
+            finally:
+                await worker.close()

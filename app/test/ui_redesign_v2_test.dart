@@ -66,7 +66,7 @@ class _QueueAndFeedTestApi extends TalariaApi {
   final StreamController<SseFrame> sseController = StreamController<SseFrame>.broadcast();
 
   @override
-  Future<List<Message>> getMessages({int limit = 300}) async {
+  Future<List<Message>> getMessages({int limit = 40, int? afterId}) async {
     turns = true;
     if (messagesGate != null) await messagesGate!.future;
     pending = pendingToReturn;
@@ -131,7 +131,7 @@ class _RedesignV2Api extends TalariaApi {
   final List<Map<String, dynamic>> sentTurns = [];
 
   @override
-  Future<List<Message>> getMessages({int limit = 300}) async {
+  Future<List<Message>> getMessages({int limit = 40, int? afterId}) async {
     turns = true;
     return const [];
   }
@@ -609,6 +609,7 @@ void main() {
         if (request.url.path == '/api/v1/messages') {
           return http.Response(jsonEncode({
             'turn_protocol': 1,
+            'messages': [],
             if (modern) 'queue_controls': true,
           }), 200);
         }

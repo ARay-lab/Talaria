@@ -4,7 +4,13 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request
 from fastapi.responses import StreamingResponse
 
 from talaria_server.hermes import HermesError
-from talaria_server.schemas import CommandExec, MessageCreate, TurnApprovalCreate, TurnReorder
+from talaria_server.schemas import (
+    CommandExec,
+    MessageCreate,
+    MessageSearch,
+    TurnApprovalCreate,
+    TurnReorder,
+)
 from talaria_server.services import sse_event
 from talaria_server.turns import AttachmentNotFound, Conflict, TurnNotFound
 
@@ -17,14 +23,31 @@ router = APIRouter()
 async def list_messages(
     request: Request,
     after_id: int | None = Query(default=None, ge=1),
+    before_id: int | None = Query(default=None, ge=1),
     limit: int = Query(default=300, ge=1, le=1000),
 ):
     repo = request.app.state.repo
     cursor = await repo.latest_event_id()
-    messages = await repo.list_messages(after_id=after_id, limit=limit)
+    if after_id is not None and before_id is not None:
+        raise HTTPException(422, "只能指定一个分页方向")
+    messages = await repo.list_messages(after_id=after_id, before_id=before_id, limit=limit + 1)
+    has_more = len(messages) > limit
+    if has_more:
+        extra = (max if after_id is not None else min)(messages, key=lambda m: m["id"])
+        messages.remove(extra)
+    page = {"messages": messages, "has_more": has_more}
+    if before_id is not None:
+        return page
     pending = await request.app.state.services.chat.pending_turns()
+    # A long running turn or reordered queue may predate the latest page.
+    # Include missing user rows on bootstrap, keeping deltas lightweight.
+    if after_id is None:
+        included = {m["id"] for m in messages}
+        for turn in pending:
+            if turn["turn_id"] not in included:
+                turn["message"] = await repo.get_message(turn["turn_id"])
     return {
-        "messages": messages,
+        **page,
         "latest_event_id": cursor,
         "turn_protocol": 1,
         "atomic_interrupt": True,
@@ -42,6 +65,22 @@ async def list_messages(
             )
         ],
     }
+
+
+@router.post("/api/v1/messages/search", dependencies=[Depends(require_auth)])
+async def search_messages(payload: MessageSearch, request: Request):
+    # Keep private search terms out of URLs and access logs.
+    return await request.app.state.repo.search_messages(
+        payload.query, payload.before_id, payload.limit
+    )
+
+
+@router.get("/api/v1/messages/{message_id:int}/context", dependencies=[Depends(require_auth)])
+async def message_context(request: Request, message_id: int = Path(ge=1, le=9223372036854775807)):
+    messages = await request.app.state.repo.message_context(message_id)
+    if not any(m["id"] == message_id for m in messages):
+        raise HTTPException(404, "消息不存在")
+    return {"messages": messages}
 
 
 @router.get("/api/v1/messages/{message_id:int}", dependencies=[Depends(require_auth)])

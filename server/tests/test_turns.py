@@ -1,59 +1,23 @@
+from conftest import use_fake_acp
 import asyncio
-import base64
-import json
 
-import httpx
-from talaria_server.hermes.client import HermesClient
-from talaria_server.hermes.parser import HermesEvent, iter_hermes_events
+from talaria_server.hermes import HermesEvent
 from test_messages_api import FakeHermes, happy_events
+
+
+def render(call):
+    from talaria_server.runtime.context import context_text
+    return context_text(call["text"], call["quote"], call["proactive_context"], call["goal_index"])
 
 
 async def collect(app, tid):
     return [f async for f in app.state.services.chat.stream(tid)]
 
 
-async def test_mixed_attachments_and_share_destinations(app, settings, client, auth_headers):
-    requests = []
-
-    def handler(request):
-        requests.append(json.loads(request.content))
-        return httpx.Response(200, text='data: {"type":"response.completed","response":{"id":"r1"}}\n\n')
-
-    hermes = HermesClient(settings, transport=httpx.MockTransport(handler))
-    app.state.services.hermes = hermes
-    png = b"\x89PNG\r\n\x1a\npayload"
-    ids = []
-    for file in [("demo.png", png, "image/png"), ("demo.md", b"sentinel-123", "text/plain")]:
-        response = await client.post("/api/v1/attachments", files={"file": file}, headers=auth_headers)
-        ids.append(response.json()["id"])
-    for target in ("chat", "space"):
-        r = await client.post(
-            "/api/v1/share",
-            headers=auth_headers,
-            json={"target": target, "attachment_ids": ids, "text": "read"},
-        )
-        assert r.status_code == 202
-        data = r.json()
-        if target == "chat":
-            await collect(app, data["turn_id"])
-            items = data["message"]["attachments"]
-        else:
-            inbox = await client.get("/api/v1/spaces/inbox", headers=auth_headers)
-            items = inbox.json()["entries"][0]["attachments"]
-        assert [item["id"] for item in items] == ids
-        assert all("path" not in item and item["url"].endswith(item["id"]) for item in items)
-    assert len(requests) == 1
-    content = requests[0]["input"][0]["content"]
-    assert "sentinel-123" in content[0]["text"] and "[附件:" not in content[0]["text"]
-    assert base64.b64decode(content[1]["image_url"].split(",")[1]) == png
-    history = await client.get("/api/v1/messages", headers=auth_headers)
-    assert "path" not in history.json()["messages"][0]["attachments"][0]
-
-
 async def test_card_commit_opens_one_turn_even_if_double_clicked(app, client, auth_headers):
     fake = FakeHermes(events=happy_events())
     svc = app.state.services
-    svc.hermes = fake
+    use_fake_acp(svc, fake)
     card, _ = await svc.publish_proactive_message("choose")
     post = {
         "card_id": "message-1",
@@ -75,40 +39,14 @@ async def test_card_commit_opens_one_turn_even_if_double_clicked(app, client, au
     ]
 
 
-async def test_response_incomplete_does_not_mean_success():
-    async def lines():
-        for line in (
-            'data: {"type":"response.created","response":{"id":"abc"}}',
-            "",
-            'data: {"type":"response.incomplete","response":{"id":"abc","status":"incomplete"}}',
-            "",
-        ):
-            yield line
-
-    events = [e async for e in iter_hermes_events(lines())]
-    assert [e.kind for e in events] == ["created", "failed"]
-    assert events[0].response_id == "abc"
-
-
 async def test_proactive_messages_injected_once_into_next_turn_context(
     app, settings, client, auth_headers
 ):
-    requests = []
-
-    def handler(request):
-        requests.append(json.loads(request.content))
-        return httpx.Response(
-            200,
-            headers={"content-type": "text/event-stream"},
-            content=(
-                'data: {"type":"response.completed","response":{"id":"r_p1","status":"completed",'
-                '"output":[{"type":"message","content":[{"type":"output_text","text":"好的，已补充链接"}]}]}}\n\n'
-            ).encode(),
-        )
 
     svc = app.state.services
-    svc.hermes = HermesClient(settings, transport=httpx.MockTransport(handler))
 
+    fake = FakeHermes(events=happy_events())
+    use_fake_acp(svc, fake)
     await svc.publish_proactive_message("GitHub 热点日报：Thysrael/Horizon")
     await svc.publish_proactive_message("提醒：15 分钟后开会")
 
@@ -122,8 +60,8 @@ async def test_proactive_messages_injected_once_into_next_turn_context(
     assert first_data["message"]["content_md"] == "这个github热点没有链接啊"
     await collect(app, first_data["turn_id"])
 
-    assert len(requests) == 1
-    first_input = requests[0]["input"]
+    assert len(fake.calls) == 1
+    first_input = render(fake.calls[0])
     assert "[系统主动推送，非用户发言" in first_input
     assert "GitHub 热点日报：Thysrael/Horizon" in first_input
     assert "提醒：15 分钟后开会" in first_input
@@ -138,9 +76,9 @@ async def test_proactive_messages_injected_once_into_next_turn_context(
     )
     assert second.status_code == 202
     await collect(app, second.json()["turn_id"])
-    assert len(requests) == 2
-    assert "[系统主动推送，非用户发言" not in requests[1]["input"]
-    assert requests[1]["input"] == "谢谢，收到了"
+    assert len(fake.calls) == 2
+    assert "[系统主动推送，非用户发言" not in render(fake.calls[1])
+    assert render(fake.calls[1]) == "谢谢，收到了"
 
     # Stored user messages remain unmodified original text and do not leak internal column.
     history = (await client.get("/api/v1/messages", headers=auth_headers)).json()["messages"]
@@ -152,42 +90,21 @@ async def test_proactive_messages_injected_once_into_next_turn_context(
 async def test_proactive_not_consumed_on_upstream_failure_or_budget_overflow(
     app, settings, client, auth_headers
 ):
-    requests = []
-    mode = {"fail": True}
-
-    def handler(request):
-        requests.append(json.loads(request.content))
-        if mode["fail"]:
-            return httpx.Response(
-                200,
-                headers={"content-type": "text/event-stream"},
-                content=(
-                    'data: {"type":"response.created","response":{"id":"r_fail"}}\n\n'
-                    'data: {"type":"response.failed","response":{"id":"r_fail","error":{"message":"upstream boom"}}}\n\n'
-                ).encode(),
-            )
-        return httpx.Response(
-            200,
-            headers={"content-type": "text/event-stream"},
-            content=(
-                'data: {"type":"response.completed","response":{"id":"r_ok","status":"completed",'
-                '"output":[{"type":"message","content":[{"type":"output_text","text":"done"}]}]}}\n\n'
-            ).encode(),
-        )
 
     svc = app.state.services
-    svc.hermes = HermesClient(settings, transport=httpx.MockTransport(handler))
 
+    fake = FakeHermes(events=[HermesEvent("failed")])
+    use_fake_acp(svc, fake)
     # 1. Failed turn must NOT consume the proactive message.
     await svc.publish_proactive_message("PUSH_MUST_SURVIVE_FAILURE")
     r1 = await client.post("/api/v1/turns", headers=auth_headers, json={"text": "try 1"})
     await collect(app, r1.json()["turn_id"])
-    assert "PUSH_MUST_SURVIVE_FAILURE" in requests[0]["input"]
+    assert "PUSH_MUST_SURVIVE_FAILURE" in render(fake.calls[0])
 
-    mode["fail"] = False
+    fake.events = happy_events()
     r2 = await client.post("/api/v1/turns", headers=auth_headers, json={"text": "try 2"})
     await collect(app, r2.json()["turn_id"])
-    assert "PUSH_MUST_SURVIVE_FAILURE" in requests[1]["input"]
+    assert "PUSH_MUST_SURVIVE_FAILURE" in render(fake.calls[1])
 
     # 2. Messages excluded by the 8000-char budget must remain unconsumed for the next turn.
     await svc.publish_proactive_message("A" * 4000)
@@ -196,173 +113,22 @@ async def test_proactive_not_consumed_on_upstream_failure_or_budget_overflow(
 
     r3 = await client.post("/api/v1/turns", headers=auth_headers, json={"text": "turn 3"})
     await collect(app, r3.json()["turn_id"])
-    assert "LATEST_OVER_BUDGET" not in requests[2]["input"]
+    assert "LATEST_OVER_BUDGET" not in render(fake.calls[2])
 
     r4 = await client.post("/api/v1/turns", headers=auth_headers, json={"text": "turn 4"})
     await collect(app, r4.json()["turn_id"])
-    assert "LATEST_OVER_BUDGET" in requests[3]["input"]
-
-
-async def test_proactive_consumed_when_read_timeout_recovers_as_completed(
-    app, settings, client, auth_headers
-):
-    requests = []
-
-    class _TimeoutAfterCreatedStream(httpx.AsyncByteStream):
-        async def __aiter__(self):
-            yield b'data: {"type":"response.created","response":{"id":"rid_rec"}}\n\n'
-            raise httpx.ReadTimeout("simulated stream timeout")
-
-        async def aclose(self):
-            pass
-
-    def handler(request):
-        if request.method == "POST" and request.url.path == "/v1/responses":
-            requests.append(json.loads(request.content))
-            if len(requests) == 1:
-                return httpx.Response(
-                    200,
-                    headers={"content-type": "text/event-stream"},
-                    stream=_TimeoutAfterCreatedStream(),
-                )
-            return httpx.Response(
-                200,
-                headers={"content-type": "text/event-stream"},
-                content=(
-                    'data: {"type":"response.completed","response":{"id":"rid_2","status":"completed",'
-                    '"output":[{"type":"message","content":[{"type":"output_text","text":"ok2"}]}]}}\n\n'
-                ).encode(),
-            )
-        if request.method == "GET" and request.url.path == "/v1/responses/rid_rec":
-            return httpx.Response(
-                200,
-                json={
-                    "id": "rid_rec",
-                    "status": "completed",
-                    "output": [{"type": "message", "content": [{"type": "output_text", "text": "recovered"}]}],
-                },
-            )
-        return httpx.Response(404)
-
-    svc = app.state.services
-    svc.hermes = HermesClient(settings, transport=httpx.MockTransport(handler))
-
-    await svc.publish_proactive_message("PUSH_RECOVER")
-    r1 = await client.post("/api/v1/turns", headers=auth_headers, json={"text": "first"})
-    await collect(app, r1.json()["turn_id"])
-    assert "PUSH_RECOVER" in requests[0]["input"]
-
-    # Since recovery confirmed completed, next turn must NOT repeat PUSH_RECOVER.
-    r2 = await client.post("/api/v1/turns", headers=auth_headers, json={"text": "second"})
-    await collect(app, r2.json()["turn_id"])
-    assert "PUSH_RECOVER" not in requests[1]["input"]
-
-
-async def test_proactive_consumption_rolls_back_on_finish_error_and_stays_pending_on_stop(
-    app, settings, client, auth_headers
-):
-    requests = []
-
-    def handler(request):
-        requests.append(json.loads(request.content))
-        return httpx.Response(
-            200,
-            headers={"content-type": "text/event-stream"},
-            content=(
-                'data: {"type":"response.completed","response":{"id":"r_fin","status":"completed",'
-                '"output":[{"type":"message","content":[{"type":"output_text","text":"done"}]}]}}\n\n'
-            ).encode(),
-        )
-
-    svc = app.state.services
-    svc.hermes = HermesClient(settings, transport=httpx.MockTransport(handler))
-
-    # 1. If terminal transaction rolls back, proactive consumption must also roll back.
-    await svc.publish_proactive_message("PUSH_ROLLBACK")
-    original_append_event = svc.repo.append_event
-    fail_once = {"armed": True}
-
-    async def flaky_append_event(type_, payload=None, notify=None):
-        if fail_once["armed"] and type_ == "chat.message" and (payload or {}).get("status") == "completed":
-            fail_once["armed"] = False
-            raise RuntimeError("simulated finish persistence failure")
-        return await original_append_event(type_, payload, notify)
-
-    svc.repo.append_event = flaky_append_event
-    try:
-        r1 = await client.post("/api/v1/turns", headers=auth_headers, json={"text": "first"})
-        frames1 = await collect(app, r1.json()["turn_id"])
-        assert frames1[-1]["type"] == "message.failed"
-    finally:
-        svc.repo.append_event = original_append_event
-
-    # Next turn must still carry PUSH_ROLLBACK because the previous terminal tx rolled back.
-    r2 = await client.post("/api/v1/turns", headers=auth_headers, json={"text": "second"})
-    await collect(app, r2.json()["turn_id"])
-    assert "PUSH_ROLLBACK" in requests[0]["input"]
-    assert "PUSH_ROLLBACK" in requests[1]["input"]
-
-    # 2. If stop is accepted before terminal commit, turn ends cancelled and proactive stays unconsumed.
-    await svc.publish_proactive_message("PUSH_STOPPED")
-    stop_gate = asyncio.Event()
-    resume_gate = asyncio.Event()
-
-    class _PausingCompletedHermes(HermesClient):
-        async def stream_turn(self, text, **kwargs):
-            requests.append({"input": self._build_input(text, kwargs.get("quote"), kwargs.get("attachments"), kwargs.get("proactive_context"))})
-            yield HermesEvent(kind="delta", text="partial")
-            stop_gate.set()
-            await resume_gate.wait()
-            yield HermesEvent(kind="completed", text="done", response_id="r_stop")
-
-    svc.hermes = _PausingCompletedHermes(settings, transport=httpx.MockTransport(handler))
-    r3 = await client.post("/api/v1/turns", headers=auth_headers, json={"text": "third"})
-    tid3 = r3.json()["turn_id"]
-    await stop_gate.wait()
-    stopped = await svc.chat.stop_active(tid3)
-    assert stopped is True
-    resume_gate.set()
-    frames3 = await collect(app, tid3)
-    assert frames3[-1]["type"] == "message.cancelled"
-
-    # Next normal turn must still receive PUSH_STOPPED.
-    svc.hermes = HermesClient(settings, transport=httpx.MockTransport(handler))
-    r4 = await client.post("/api/v1/turns", headers=auth_headers, json={"text": "fourth"})
-    await collect(app, r4.json()["turn_id"])
-    assert "PUSH_STOPPED" in requests[-1]["input"]
-
-
-async def test_restart_recovers_by_id_without_resubmitting(app):
-    class Recover(FakeHermes):
-        async def get_response(self, response_id):
-            assert response_id == "r"
-            return {"status": "completed", "output_text": "finished"}
-
-    svc = app.state.services
-    svc.hermes = Recover()
-    segment = await svc.repo.get_or_create_active_segment()
-    msg = await svc.repo.add_message(segment["id"], "user", "test")
-    async with svc.repo.db.transaction() as conn:
-        await conn.execute(
-            "INSERT INTO turns(turn_id,status,request_id,response_id) VALUES(?,'running','x','r')",
-            (msg["id"],),
-        )
-    await svc.chat.recover_pending()
-    await svc.chat.recover_pending()
-    assert not svc.hermes.calls
-    assert (await svc.chat.status(msg["id"]))["result"]["content_md"] == "finished"
-    assert len(await svc.repo.list_messages()) == 2
+    assert "LATEST_OVER_BUDGET" in render(fake.calls[3])
 
 
 async def test_ten_turn_history_and_snapshot_when_observer_falls_behind(app):
     svc = app.state.services
-    svc.hermes = FakeHermes(events=happy_events())
+    fake = use_fake_acp(svc, FakeHermes(events=happy_events()))
     for i in range(10):
         t = await svc.chat.submit(str(i))
         assert (await collect(app, t["turn_id"]))[-1]["type"] == "message.completed"
     assert len(await svc.repo.list_messages()) == 20
-    assert len(svc.hermes.calls) == 10
-    assert len({c["session_key"] for c in svc.hermes.calls}) == 1
+    assert len(fake.calls) == 10
+    assert len({c["session_id"] for c in fake.calls}) == 1
     from talaria_server.turns import Turn
 
     turn = Turn(9)
@@ -377,7 +143,7 @@ async def test_ten_turn_history_and_snapshot_when_observer_falls_behind(app):
 async def test_cancel_waiting_turn_is_immediate(app, client, auth_headers):
     svc = app.state.services
     release = asyncio.Event()
-    svc.hermes = FakeHermes(events=happy_events(), wait_event=release)
+    fake = use_fake_acp(svc, FakeHermes(events=happy_events(), wait_event=release))
     running = await svc.chat.submit("running")
     queued = await svc.chat.submit("queued")
     await asyncio.sleep(0)
@@ -391,14 +157,14 @@ async def test_cancel_waiting_turn_is_immediate(app, client, auth_headers):
     assert running["turn_id"] not in page["cancelled_queued_turns"]
     release.set()
     await collect(app, running["turn_id"])
-    assert len(svc.hermes.calls) == 1
+    assert len(fake.calls) == 1
 
 
 async def test_retry_with_own_ws_turn_as_interrupt_target_does_not_cancel(app, client, auth_headers):
     svc = app.state.services
     release = asyncio.Event()
     fake = FakeHermes(events=happy_events(), wait_event=release)
-    svc.hermes = fake
+    use_fake_acp(svc, fake)
     original = await svc.chat.submit("old")
     body = {"text": "new", "client_request_id": "stable", "interrupt_turn_id": original["turn_id"]}
 
@@ -414,37 +180,6 @@ async def test_retry_with_own_ws_turn_as_interrupt_target_does_not_cancel(app, c
     release.set()
     assert (await collect(app, tid))[-1]["type"] == "message.completed"
     assert [c["text"] for c in fake.calls].count("new") == 1
-
-
-async def test_stop_during_response_recovery_wins_over_late_success(app):
-    pending = asyncio.Event()
-    cancelled = asyncio.Event()
-
-    class Recovering(FakeHermes):
-        async def stream_turn(self, text, **kwargs):
-            yield HermesEvent(kind="created", response_id="r")
-            raise httpx.ReadTimeout("timeout")
-
-        async def get_response(self, response_id):
-            pending.set()
-            try:
-                await asyncio.Event().wait()
-            except asyncio.CancelledError:
-                cancelled.set()
-                return {"status": "completed", "output_text": "late reply"}
-
-    svc = app.state.services
-    svc.hermes = Recovering()
-    tid = (await svc.chat.submit("test"))["turn_id"]
-    await asyncio.wait_for(pending.wait(), 2)
-    assert await svc.chat.stop_active(tid)
-    frames = await asyncio.wait_for(collect(app, tid), 2)
-    assert cancelled.is_set()
-    assert frames[-1]["type"] == "message.cancelled"
-    assert (await svc.chat.status(tid))["status"] == "cancelled"
-    events = await svc.repo.list_events()
-    assert events[-1].type == "chat.stopped"
-    assert not any(e.notify for e in events)
 
 
 async def test_concurrent_share_and_lost_ack_retry_reuse_durable_receipt(app, client, auth_headers):
@@ -499,7 +234,7 @@ async def test_queued_and_interrupted_turns_keep_reply_paired_after_user_message
                 yield HermesEvent(kind="completed", text=f"reply-to-{text}")
 
     svc = app.state.services
-    svc.hermes = GatedHermes()
+    use_fake_acp(svc, GatedHermes())
     t1 = (await svc.chat.submit("first"))["turn_id"]
     await asyncio.wait_for(started.wait(), 2)
     t2 = (await svc.chat.submit("queued-second"))["turn_id"]

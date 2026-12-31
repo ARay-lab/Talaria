@@ -1,3 +1,6 @@
+import 'dart:convert';
+
+import 'package:crypto/crypto.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -22,6 +25,9 @@ class AppConfig {
       serverUrl.trim().isNotEmpty && token.trim().isNotEmpty;
 
   String get baseUrl => serverUrl.trim().replaceAll(RegExp(r'/+$'), '');
+
+  // Scope private cached content to the exact server and credential.
+  String get cacheKey => '$baseUrl#${sha256.convert(utf8.encode(token))}';
 
   Uri endpoint(String path, [Map<String, String>? query]) {
     final base = Uri.parse('$baseUrl$path');

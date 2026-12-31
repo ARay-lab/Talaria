@@ -73,18 +73,14 @@ for line in sys.stdin:
 @pytest.fixture
 async def foundation(settings, tmp_path, monkeypatch):
     from talaria_server.main import create_app
-    from talaria_server.hermes import HermesClient
 
     script = tmp_path / "fake acp.py"
     script.write_text(STUB)
     settings.hermes_acp_command = shlex.join([sys.executable, str(script)])
-    settings.hermes_transport = "acp"
     settings.acp_cwd = tmp_path
     settings.mcp_token = "restricted-secret"
     monkeypatch.setenv("TALARIA_TOKEN", settings.talaria_token)
     monkeypatch.setenv("TALARIA_MCP_TOKEN", settings.mcp_token)
-    monkeypatch.setattr("talaria_server.main.HermesClient", lambda cfg: HermesClient(
-        cfg, transport=httpx.MockTransport(lambda _: httpx.Response(404))))
     app = create_app(settings)
     async with app.router.lifespan_context(app):
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
@@ -99,7 +95,8 @@ async def foundation(settings, tmp_path, monkeypatch):
                     headers["Accept"] = "application/json, text/event-stream"
                     result = await client.post("/mcp", headers=headers, json={
                         "jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}})
-                    assert result.json()["result"]["tools"]
+                    tools = result.json()["result"]["tools"]
+                    assert any("root = Card" in t["description"] for t in tools)
                     writer.write(b"HTTP/1.0 200 OK\r\n\r\n")
                     await writer.drain()
                 finally:
@@ -183,39 +180,22 @@ async def test_rpc_multiplex_timeout_and_restart(foundation, tmp_path):
     assert backend.rpc is not rpc
 
 
-async def test_pinning_and_fail_closed(foundation):
+async def test_first_segment_requires_authenticated_tools(foundation):
     services, _ = foundation
-    old = await services.repo.get_or_create_active_segment()
-    assert await services.chat.session_key(old) == "talaria-test"
-    with pytest.raises(ACPError):
-        await services.acp_runtime.ensure_session(old["id"])
-    sid = (await services.execute_command("/new"))["segment_id"]
     with pytest.raises(Conflict, match="MCP"):
         await services.chat.submit("hello")
-    services.settings.hermes_transport = "http"
-    with pytest.raises(Conflict, match="不可用"):
-        await services.chat.submit("hello")
-    assert (await services.repo.segment_binding(sid))["runtime_backend"] == "acp"
-    new = (await services.execute_command("/new"))["segment_id"]
-    services.settings.hermes_transport = "acp"
-    assert (await services.repo.segment_binding(new))["runtime_backend"] == "http"
-    assert await services.chat.session_key({"id": new}) != "talaria-test"
+    assert not await services.repo.list_messages()
 
 
 def test_config(monkeypatch):
     monkeypatch.setenv("TALARIA_PORT", "8888")
     monkeypatch.delenv("TALARIA_MCP_INTERNAL_URL", raising=False)
     assert Settings.from_env().mcp_internal_url == "http://127.0.0.1:8888/mcp"
-    assert Settings().hermes_transport == "http"
-    with pytest.raises(ValueError):
-        Settings(hermes_transport="typo")
 
 
-async def test_auto_selects_only_at_new_and_close_clears_mount(foundation):
+async def test_close_clears_mount(foundation):
     services, _ = foundation
-    services.settings.hermes_transport = "auto"
     sid = (await services.execute_command("/new"))["segment_id"]
-    assert (await services.repo.segment_binding(sid))["runtime_backend"] == "acp"
     await services.probe_acp()
     assert (await services.acp_runtime.health())["status"] == "degraded"
     diagnostics = await services.hermes_diagnostics()
@@ -224,12 +204,11 @@ async def test_auto_selects_only_at_new_and_close_clears_mount(foundation):
     assert not diagnostics["capabilities"]["reliable_recovery"]
     services.acp_runtime.argv = []
     await services.execute_command("/new")
-    assert await services.repo.active_backend() == "http"
     assert (await services.acp_runtime.diagnostics())["mcp_degraded"] is None
     assert (await services.repo.segment_binding(sid))["upstream_session_id"] == "saved"
 
 
-async def test_unconfirmed_acp_turn_never_recovers_over_http(foundation, monkeypatch):
+async def test_unconfirmed_acp_turn_is_not_resubmitted(foundation, monkeypatch):
     services, _ = foundation
     sid = (await services.execute_command("/new"))["segment_id"]
     message = await services.repo.add_message(sid, "user", "pending")
@@ -238,13 +217,6 @@ async def test_unconfirmed_acp_turn_never_recovers_over_http(foundation, monkeyp
             "INSERT INTO turns(turn_id, request_id, status, response_id) VALUES(?,?,?,?)",
             (message["id"], "pending", "running", "run_must_not_be_touched"),
         )
-    services.settings.hermes_transport = "http"
-
-    async def forbidden(*args, **kwargs):
-        pytest.fail("HTTP recovery crossed the segment boundary")
-
-    monkeypatch.setattr(services.hermes, "get_response", forbidden)
-    monkeypatch.setattr(services.hermes, "stop_run", forbidden)
     await services.chat.recover_pending()
     status = await services.chat.status(message["id"])
     assert status["result_id"] and status["outcome"] == "outcome_unknown"

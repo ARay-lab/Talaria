@@ -17,8 +17,6 @@ umask 077
 #   TALARIA_PORT            Host port mapping (default: 8765)
 #   READY_TIMEOUT_SECONDS   Seconds to wait for container /health readiness (default: 15)
 #   TALARIA_TOKEN           Required unless --migrate-only is passed
-#   HERMES_BASE_URL         Default: http://host.docker.internal:8642
-#   HERMES_API_KEY          Required unless --migrate-only is passed
 
 MIGRATE_ONLY=0
 for arg in "$@"; do
@@ -45,9 +43,7 @@ HERMES_USER="${HERMES_USER:-}"
 TALARIA_CONTAINER_USER="${TALARIA_CONTAINER_USER:-}"
 TALARIA_PORT="${TALARIA_PORT:-8765}"
 READY_TIMEOUT_SECONDS="${READY_TIMEOUT_SECONDS:-15}"
-HERMES_BASE_URL="${HERMES_BASE_URL:-http://host.docker.internal:8642}"
 TALARIA_TOKEN="${TALARIA_TOKEN:-}"
-HERMES_API_KEY="${HERMES_API_KEY:-}"
 
 STAGING_ROOT=""
 PROMOTED_IN_THIS_RUN=0
@@ -207,8 +203,8 @@ trap cleanup_on_exit EXIT
 
 # 1. Pre-flight checks (before stopping old container or touching any data).
 if [ "$MIGRATE_ONLY" -eq 0 ]; then
-  if [ -z "$TALARIA_TOKEN" ] || [ -z "$HERMES_API_KEY" ]; then
-    echo "ERROR: TALARIA_TOKEN and HERMES_API_KEY must be set (or pass --migrate-only)." >&2
+  if [ -z "$TALARIA_TOKEN" ]; then
+    echo "ERROR: TALARIA_TOKEN must be set (or pass --migrate-only)." >&2
     exit 1
   fi
 fi
@@ -370,9 +366,8 @@ PROBE_ARGS=(
   run -d --name "$PROBE_NAME"
   -v "${TALARIA_DATA_DIR}:/data"
   -e "TALARIA_TOKEN=${TALARIA_TOKEN}"
+  -e "HERMES_ACP_COMMAND=${HERMES_ACP_COMMAND:-}"
   -e "TALARIA_HOST_ATTACHMENTS_DIR=${TALARIA_DATA_DIR}/attachments"
-  -e "HERMES_BASE_URL=${HERMES_BASE_URL}"
-  -e "HERMES_API_KEY=${HERMES_API_KEY}"
 )
 if [ -n "$TALARIA_CONTAINER_USER" ]; then
   PROBE_ARGS+=(--user "$TALARIA_CONTAINER_USER")
@@ -401,9 +396,8 @@ DOCKER_ARGS=(
   -p "${TALARIA_PORT}:8765"
   -v "${TALARIA_DATA_DIR}:/data"
   -e "TALARIA_TOKEN=${TALARIA_TOKEN}"
+  -e "HERMES_ACP_COMMAND=${HERMES_ACP_COMMAND:-}"
   -e "TALARIA_HOST_ATTACHMENTS_DIR=${TALARIA_DATA_DIR}/attachments"
-  -e "HERMES_BASE_URL=${HERMES_BASE_URL}"
-  -e "HERMES_API_KEY=${HERMES_API_KEY}"
 )
 if [ -n "$TALARIA_CONTAINER_USER" ]; then
   DOCKER_ARGS+=(--user "$TALARIA_CONTAINER_USER")

@@ -68,6 +68,17 @@ def test_websocket_replay_pages_through_more_than_one_batch(settings, monkeypatc
             assert ws.receive_json()["event_id"] == live.event_id
 
 
+def test_websocket_without_snapshot_skips_existing_events(settings):
+    app = create_app(settings)
+    with TestClient(app) as tc:
+        tc.portal.call(app.state.repo.append_event, "seed", {})
+        with tc.websocket_connect(
+            "/api/v1/ws?since=-1", headers={"Authorization": "Bearer test-token"}
+        ) as ws:
+            event = tc.portal.call(app.state.bus.emit, app.state.repo, "new", {})
+            assert ws.receive_json()["event_id"] == event.event_id
+
+
 def test_websocket_ignores_malformed_client_frame(settings):
     app = create_app(settings)
     with TestClient(app) as tc:

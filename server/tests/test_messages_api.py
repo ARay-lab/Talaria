@@ -1,9 +1,10 @@
+from conftest import use_fake_acp
 import asyncio
 from contextlib import suppress
 
 import pytest
 from conftest import parse_sse_text
-from talaria_server.hermes.parser import HermesEvent
+from talaria_server.hermes import HermesEvent
 
 
 class FakeHermes:
@@ -59,7 +60,7 @@ def happy_events():
 async def test_send_message_streams_events_persists_messages_and_appends_core_events(
     app, client, auth_headers
 ):
-    app.state.services.hermes = FakeHermes(events=happy_events())
+    fake = use_fake_acp(app.state.services, FakeHermes(events=happy_events()))
     r = await client.post("/api/v1/messages", headers=auth_headers, json={"text": "你好"})
     assert r.status_code == 200
     assert r.headers["content-type"].startswith("text/event-stream")
@@ -90,15 +91,14 @@ async def test_send_message_streams_events_persists_messages_and_appends_core_ev
     event_types = [e["type"] for e in r.json()["events"]]
     assert "chat.message" in event_types
     assert event_types.count("chat.message") >= 2
-    assert app.state.services.hermes.calls[0]["message_id"] == str(msgs[0]["id"])
-    assert app.state.services.hermes.calls[0]["segment_external_id"]
+    assert fake.calls[0]["session_id"] == str(msgs[0]["segment_id"])
 
 
 @pytest.mark.asyncio
 async def test_failed_hermes_turn_persists_system_error_and_sse_does_not_crash(
     app, client, auth_headers
 ):
-    app.state.services.hermes = FakeHermes(fail_with="upstream down")
+    use_fake_acp(app.state.services, FakeHermes(fail_with="upstream down"))
     r = await client.post("/api/v1/messages", headers=auth_headers, json={"text": "hi"})
     assert r.status_code == 200
     types = [e["data"].get("type") for e in parse_sse_text(r.text)]
@@ -146,7 +146,7 @@ async def test_unsupported_attachment_reference_is_rejected(client, auth_headers
 async def test_detached_stream_reconnect_and_idempotency(app, client, auth_headers):
     release = asyncio.Event()
     fake = FakeHermes(events=happy_events(), wait_event=release)
-    app.state.services.hermes = fake
+    use_fake_acp(app.state.services, fake)
     chat = app.state.services.chat
     first = await chat.submit("hello", client_request_id="req1")
     stream = chat.stream(first["turn_id"])
@@ -165,13 +165,13 @@ async def test_detached_stream_reconnect_and_idempotency(app, client, auth_heade
 @pytest.mark.asyncio
 async def test_targeted_stop_and_queue(app, client, auth_headers):
     fake = BlockingHermes()
-    app.state.services.hermes = fake
+    use_fake_acp(app.state.services, fake)
     chat = app.state.services.chat
     first = await chat.submit("hello")
     await asyncio.wait_for(fake.started.wait(), 2)
     next_turn = await chat.submit("next")
     assert (await client.post("/api/v1/messages/stop", headers=auth_headers)).status_code == 409
-    app.state.services.hermes = FakeHermes(events=happy_events())
+    fake = use_fake_acp(app.state.services, FakeHermes(events=happy_events()))
     assert await chat.stop_active(first["turn_id"])
     frames = [e async for e in chat.stream(next_turn["turn_id"])]
     assert frames[-1]["type"] == "message.completed"
@@ -183,7 +183,7 @@ async def test_targeted_stop_and_queue(app, client, auth_headers):
 
 @pytest.mark.asyncio
 async def test_cancelled_subscription_during_terminal_persist(app):
-    app.state.services.hermes = FakeHermes(events=happy_events())
+    use_fake_acp(app.state.services, FakeHermes(events=happy_events()))
     repo = app.state.repo
     original = repo.add_message
     blocked, release = asyncio.Event(), asyncio.Event()
@@ -210,3 +210,33 @@ async def test_cancelled_subscription_during_terminal_persist(app):
     await consume()
     assert (await chat.status(tid))["result"]["content_md"] == "Hello"
     assert len(await repo.list_messages()) == 2
+
+
+async def test_history_pages_use_physical_ids_before_pairing_replies(app, client, auth_headers):
+    repo = app.state.repo
+    segment = (await repo.get_or_create_active_segment())["id"]
+    for i in range(7):
+        await repo.add_message(segment, "assistant" if i == 6 else "user", str(i))
+    async with repo.db.transaction() as conn:
+        await conn.execute(
+            "INSERT INTO turns(turn_id,request_id,status,result_id) VALUES(1,'a','completed',7)"
+        )
+
+    async def page(**params):
+        r = await client.get("/api/v1/messages", headers=auth_headers, params={"limit": 3, **params})
+        assert r.status_code == 200
+        data = r.json()
+        return [m["id"] for m in data["messages"]], data
+
+    ids, newest = await page()
+    assert ids == [7, 5, 6] and newest["has_more"]
+    ids, older = await page(before_id=min(ids))
+    assert ids == [2, 3, 4] and older["has_more"] and "pending" not in older
+    ids, oldest = await page(before_id=min(ids))
+    assert ids == [1] and not oldest["has_more"]
+    ids, delta = await page(after_id=2)
+    assert ids == [3, 4, 5] and delta["has_more"]
+    ids, last = await page(after_id=max(ids))
+    assert ids == [7, 6] and not last["has_more"]
+    r = await client.get("/api/v1/messages?after_id=2&before_id=4", headers=auth_headers)
+    assert r.status_code == 422

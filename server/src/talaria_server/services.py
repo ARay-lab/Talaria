@@ -9,7 +9,6 @@ import os
 import uuid
 from contextlib import asynccontextmanager, suppress
 from contextvars import ContextVar
-from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
@@ -35,8 +34,6 @@ from .media_extract import (
     notification_body,
     process_media_text,
 )
-from .openui import TALARIA_CHANNEL_HINT, TALARIA_CHANNEL_HINT_SIGNATURE
-from .runtime import AgentRuntime, RuntimeCapabilities
 from .runtime import acp_commands
 from .runtime.acp import ACPError, HermesACPBackend
 from .schemas import normalize_feed_media, normalize_topic, normalize_source_urls
@@ -68,15 +65,11 @@ class Services:
         settings: Settings,
         repo: Repository,
         bus: EventBus,
-        hermes: AgentRuntime,
-        commands: Any,
     ) -> None:
         self.settings = settings
         self.repo = repo
         self.bus = bus
-        self.hermes = hermes  # HTTP also owns background jobs, regardless of segment.
         self.acp_runtime = HermesACPBackend(settings, repo)
-        self.commands = commands
         self.chat = ChatService(self)
         self.wakeup = WakeupService(self)
         self.feed_autonomy = FeedAutonomyService(self)
@@ -88,23 +81,11 @@ class Services:
         self._health_state: dict[str, Any] = {"status": "unknown", "reachable": False}
         self._health_initialized = False
         self._health_task: asyncio.Task | None = None
-        self._diagnostics_lock = asyncio.Lock()
-        self._diagnostics_until = 0.0
-        self._diagnostics_runtime: AgentRuntime | None = None
-        self._diagnostics: dict[str, Any] = {}
         self._mcp = {"seen": False, "last_seen_at": None, "request_count": 0, "last_method": None}
-
-    def new_segment_backend(self):
-        mode = self.settings.hermes_transport
-        if mode == "auto":
-            return "acp" if self.acp_runtime.argv else "http"
-        return mode
 
     async def probe_acp(self, *, rebind=False):
         async with self.chat.admission:
             active = await self.repo.get_or_create_active_segment()
-            if self.settings.hermes_transport == "http":
-                raise Conflict("ACP 未启用")
             try:
                 await self.acp_runtime.ensure_session(active["id"], rebind=rebind)
             except ACPError as exc:
@@ -118,48 +99,16 @@ class Services:
         )
 
     async def hermes_diagnostics(self) -> dict[str, Any]:
-        async with self._diagnostics_lock:
-            clock = asyncio.get_running_loop().time
-            runtime = self.hermes
-            if runtime is not self._diagnostics_runtime or clock() >= self._diagnostics_until:
-                async def probe(name: str):
-                    try:
-                        async with asyncio.timeout(2):
-                            return await getattr(runtime, name)()
-                    except Exception:
-                        # Never include upstream error bodies or headers in diagnostics.
-                        return None
+        acp = await self.acp_runtime.diagnostics()
+        return {
+            "mcp": dict(self._mcp), "transport": "acp",
+            "capabilities": acp["capabilities"], "acp": acp,
+        }
 
-                caps, models, skills = await asyncio.gather(
-                    probe("capabilities"), probe("list_models"), probe("list_skills")
-                )
-                model = self.settings.hermes_model
-                valid = model in models if isinstance(models, list) else None
-                warnings = []
-                if valid is False:
-                    warnings.append("配置模型未出现在 Hermes 模型列表中，请核对模型名称。")
-                if isinstance(skills, list) and any(
-                    isinstance(name, str) and name.casefold() == "talaria" for name in skills
-                ):
-                    warnings.append("Hermes 本地 talaria Skill 可能与服务端注入规则冲突，建议检查旧配置。")
-                self._diagnostics = {
-                    "capabilities": asdict(caps) if isinstance(caps, RuntimeCapabilities) else {},
-                    "configured_model": model,
-                    "model_valid": valid,
-                    "warnings": warnings,
-                }
-                self._diagnostics_runtime = runtime
-                self._diagnostics_until = clock() + 60
-            active = await self.repo.active_backend()
-            acp = await self.acp_runtime.diagnostics()
-            return {
-                **self._diagnostics, "mcp": dict(self._mcp),
-                "transport": active,
-                "capabilities": (acp["capabilities"] if active == "acp"
-                                 else self._diagnostics["capabilities"]),
-                "new_segment_backend": self.new_segment_backend(),
-                "acp": acp,
-            }
+    async def session_model(self):
+        active = await self.repo.get_or_create_active_segment()
+        binding = await self.repo.segment_binding(active["id"])
+        return self.acp_runtime.models.get(binding["upstream_session_id"], "Hermes 默认模型")
 
     async def close(self) -> None:
         await self.stop_health_monitor()
@@ -167,33 +116,15 @@ class Services:
         await self.wakeup.close()
         await self.chat.close()
         await self.acp_runtime.close()
-        with suppress(Exception):
-            await self.commands.close()
-        with suppress(Exception):
-            await self.hermes.close()
 
-    # --------------------------------------------------------------- hermes health
     async def _read_hermes_health(self) -> dict[str, Any]:
-        health: dict[str, Any] = {"status": "unknown", "reachable": False}
-        if hasattr(self.hermes, "health"):
-            try:
-                result = await self.hermes.health()
-                if isinstance(result, dict):
-                    health = {
-                        "status": str(result.get("status") or "unknown"),
-                        "reachable": bool(result.get("reachable")),
-                    }
-                    if result.get("error"):
-                        health["error"] = str(result["error"])[:300]
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:  # noqa: BLE001 - health probe must stay lightweight
-                health = {
-                    "status": "unreachable",
-                    "reachable": False,
-                    "error": (str(exc) or type(exc).__name__)[:300],
-                }
-        return health
+        try:
+            result = await self.acp_runtime.health()
+            error = result.get("error") or result.get("reason")
+            return {"status": result["status"], "reachable": result["reachable"],
+                    **({"error": error} if error else {})}
+        except Exception:
+            return {"status": "unreachable", "reachable": False}
 
     def server_health_payload(self, health: dict[str, Any] | None = None) -> dict[str, Any]:
         current = health if health is not None else self._health_state
@@ -253,37 +184,28 @@ class Services:
         return await self.bus.emit(self.repo, type, payload=payload or {}, notify=notify)
 
     async def list_commands(self) -> list[dict[str, Any]]:
-        acp = await self.repo.active_backend() == "acp"
-        if acp or not self.commands.bridge_client:
-            commands = [
-                {"name": name, "description": desc, "source": "local", "args": ""}
-                for name, desc in (
-                    ("new", "新对话段落"),
-                    ("status", "连接与回合状态"),
-                    ("help", "列出可用指令"),
-                )
-            ]
-            if acp and self.settings.hermes_transport != "http":
-                commands.append(dict(name="answer", description="按澄清卡指令回答问题",
-                                     source="local", args="卡片编号 选项"))
-                active = await self.repo.get_or_create_active_segment()
-                binding = await self.repo.segment_binding(active["id"])
-                sid = binding["upstream_session_id"]
-                commands.extend(dict(name=name, description=desc, source="acp", args="")
-                                for name, desc in acp_commands.advertised(self.acp_runtime, sid).items())
-            return commands
-        return await self.commands.list_commands(hermes_client=self.hermes)
+        commands = [
+            {"name": name, "description": desc, "source": "local", "args": args}
+            for name, desc, args in (
+                ("new", "新对话段落", ""),
+                ("status", "连接与回合状态", ""),
+                ("help", "列出可用指令", ""),
+                ("answer", "按澄清卡指令回答问题", "卡片编号 选项"),
+            )
+        ]
+        active = await self.repo.get_or_create_active_segment()
+        binding = await self.repo.segment_binding(active["id"])
+        sid = binding["upstream_session_id"]
+        commands.extend(dict(name=name, description=desc, source="acp", args="")
+                        for name, desc in acp_commands.advertised(self.acp_runtime, sid).items())
+        return commands
 
     async def execute_command(self, command_text: str) -> dict[str, Any]:
         if self.chat.admission.locked():
             raise Conflict("正在处理其他请求，请稍后再试")
         stripped = command_text.strip()
         cmd_name = stripped.split(maxsplit=1)[0].lower() if stripped else ""
-        timeout_seconds = (
-            min(60.0, max(15.0, float(self.settings.hermes_timeout_seconds)))
-            if cmd_name in {"/compact", "/compress"}
-            else 15.0
-        )
+        timeout_seconds = 60.0 if cmd_name in {"/compact", "/compress"} else 15.0
         async with self.chat.admission:
             try:
                 async with asyncio.timeout(timeout_seconds):
@@ -298,20 +220,14 @@ class Services:
 
         if len(stripped.splitlines()) != 1:
             raise Conflict("请分开发送指令")
-        acp = await self.repo.active_backend() == "acp"
-        local = {"/status", "/help", "/answer"} if acp else {"/status", "/help"}
-        if self.chat._active and ((not acp and self.commands.bridge_client) or name not in local):
+        local = {"/status", "/help", "/answer"}
+        if self.chat._active and name not in local:
             raise Conflict("请等待当前回合结束或先停止生成")
         if name == "/new":
             previous = await self.repo.segment_binding(active["id"])
             async with self.repo.db.transaction():
                 new_segment = await self.repo.create_segment()
-                await self.repo.bind_segment(
-                    new_segment["id"],
-                    self.settings.hermes_session_key + "-" + new_segment["external_id"],
-                    self.new_segment_backend(),
-                )
-            if previous["runtime_backend"] == "acp" and previous["upstream_session_id"]:
+            if previous["upstream_session_id"]:
                 with suppress(ACPError):
                     await self.acp_runtime.close_session(previous["upstream_session_id"])
             label = "── 新对话段落 ──"
@@ -334,60 +250,38 @@ class Services:
                 "segment_id": new_segment["id"],
             }
 
-        if acp and name == "/retry":
+        if name == "/retry":
             raise Conflict("为避免重复执行，ACP 禁用 /retry，请核对结果后手动发送")
-        if acp and name not in local:
+        if name not in local:
             if name[1:] not in acp_commands.NATIVE:
                 raise Conflict("未知或未开放的指令，请输入 /help 查看可用指令")
             sid = await self.chat._check_runtime(active)
-        command_id = f"cmd-{uuid.uuid4().hex}"
         try:
-            if acp and name == "/answer":
+            if name == "/answer":
                 result = await acp_commands.answer(self.chat, stripped)
-            elif acp and name not in local:
+            elif name not in local:
                 result = await acp_commands.execute(self.acp_runtime, sid, stripped)
-            elif not acp and self.commands.bridge_client:
-                result = await self.commands.execute(
-                    command_text,
-                    message_id=command_id,
-                    segment_external_id=active["external_id"],
-                    session_key=await self.chat.session_key(active),
-                )
             elif name == "/help":
                 listed = await self.list_commands()
                 lines = [f"- /{c['name']} · {c['description']}" for c in listed]
-                if (
-                    acp
-                    and self.settings.hermes_transport != "http"
-                    and not any(c.get("source") == "acp" for c in listed)
-                ):
+                if not any(c.get("source") == "acp" for c in listed):
                     lines.append(
                         "\n（ACP 当前空闲，发送一条消息或建连后将显示 Hermes 可用的 /model、/compact、/undo 等指令）"
                     )
                 result = {"reply": "Talaria 本地指令\n\n" + "\n".join(lines)}
             elif name == "/status":
-                runtime = self.acp_runtime if acp else self.hermes
-                health = await runtime.health() if hasattr(runtime, "health") else {}
-                backend = "http"
-                model = f"配置模型 {self.settings.hermes_model}"
-                if acp:
-                    binding = await self.repo.segment_binding(active["id"])
-                    if current := runtime.models.get(binding["upstream_session_id"]):
-                        model = f"会话模型 {current}"
-                    mount = {True: "降级", False: "已挂载", None: "未验证"}[health["mcp_degraded"]]
-                    backend = f"acp · MCP {mount}"
+                health = await self.acp_runtime.health()
+                model = await self.session_model()
+                mount = {True: "降级", False: "已挂载", None: "未验证"}[health["mcp_degraded"]]
+                backend = f"acp · MCP {mount}"
                 result = {
                     "reply": f"Talaria 本地状态 · {backend} · Hermes {health.get('status', '未知')} · "
                     f"{model} · 待完成 {len(self.chat._active)} 轮"
                 }
-            else:
-                raise HermesError(f"未配置指令桥，暂不支持 {name}。输入 /help 查看可用指令")
         except (HermesError, Conflict):
             raise
-        except Exception as exc:
-            if acp:
-                raise HermesError("ACP 指令异常，请核对执行结果") from None
-            raise HermesError(str(exc)) from exc
+        except Exception:
+            raise HermesError("ACP 指令异常，请核对执行结果") from None
 
         reply = str(result.get("reply") or "")
         if not reply and isinstance(result.get("message"), dict):
@@ -398,20 +292,6 @@ class Services:
         await self.emit("chat.message", {"message": feedback, "message_id": feedback["id"]})
         payload: dict[str, Any] = {"message": feedback, "segment_id": active["id"]}
 
-        if name in {"/compact", "/compress"} and result.get("success") is True:
-            label = "── 上下文已压缩 ──"
-            divider = await self.repo.add_message(active["id"], "system", label, source_type="system")
-            await self.emit(
-                "chat.divider",
-                {
-                    "kind": "compact",
-                    "label": label,
-                    "message": divider,
-                    "message_id": divider["id"],
-                    "segment_id": active["id"],
-                },
-            )
-            payload["divider"] = {"kind": "compact", "label": label}
         return payload
 
     @asynccontextmanager
@@ -972,7 +852,7 @@ class Services:
             "unread_feed_count": await self.repo.unread_feed_count(),
             "server": {
                 "health": health,
-                "model": self.settings.hermes_model,
+                "model": await self.session_model(),
                 "command_count": len(await self.list_commands()),
                 "diagnostics": await self.hermes_diagnostics(),
             },
@@ -1699,17 +1579,6 @@ class Services:
 
     async def mark_goal_index_injected(self, segment_id: int, signature: str) -> None:
         await self.repo.set_app_setting(f"goal_index_injected::{int(segment_id)}", signature)
-
-    async def channel_hint_for_segment(self, segment_id: int) -> tuple[str, str] | None:
-        """Legacy compatibility for turns persisted before native instructions."""
-        key = f"channel_hint_injected::{int(segment_id)}"
-        previous = await self.repo.get_app_setting(key)
-        if previous == TALARIA_CHANNEL_HINT_SIGNATURE:
-            return None
-        return TALARIA_CHANNEL_HINT, TALARIA_CHANNEL_HINT_SIGNATURE
-
-    async def mark_channel_hint_injected(self, segment_id: int, signature: str) -> None:
-        await self.repo.set_app_setting(f"channel_hint_injected::{int(segment_id)}", signature)
 
 
 def sse_event(payload: dict[str, Any]) -> str:

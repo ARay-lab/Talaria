@@ -2,7 +2,7 @@
 import asyncio
 from contextlib import suppress
 
-from ..hermes.client import HermesError
+from ..hermes import HermesError
 
 NATIVE = {"model", "compress", "compact", "skills", "tools", "context", "usage",
           "version", "title", "undo"}

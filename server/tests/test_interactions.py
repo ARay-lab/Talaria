@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from conftest import use_fake_acp
 import json
 import sqlite3
 
@@ -20,7 +21,7 @@ async def test_action_button_receipt_splits_readable_message_and_structured_herm
 ):
     fake = FakeHermes(events=happy_events())
     svc = app.state.services
-    svc.hermes = fake
+    use_fake_acp(svc, fake)
     dsl = (
         'root = Card([Title("确认重启？"), '
         'ActionButtons([Action("restart", "重启服务", style: "primary"), Action("ignore", "忽略")])])'
@@ -77,7 +78,7 @@ async def test_action_button_receipt_splits_readable_message_and_structured_herm
 async def test_combined_choices_and_button_receipt_with_client_labels(app, client, auth_headers):
     fake = FakeHermes(events=happy_events())
     svc = app.state.services
-    svc.hermes = fake
+    use_fake_acp(svc, fake)
     dsl = (
         'root = Card([Title("清理日志"), Text("清理范围"), '
         'ChoiceList("scope", [Choice("m1", "访问日志"), Choice("m2", "错误日志"), Choice("m3", "调试日志")], multi: true), '
@@ -139,7 +140,7 @@ async def test_legacy_client_without_labels_falls_back_to_source_openui_dsl(
 ):
     fake = FakeHermes(events=happy_events())
     svc = app.state.services
-    svc.hermes = fake
+    use_fake_acp(svc, fake)
     dsl = (
         'opts = [Choice("a1", "立即执行"), Choice("a2", "今晚十点")]\n'
         'root = Card([Title("备份计划"), '
@@ -176,7 +177,7 @@ async def test_legacy_client_without_labels_falls_back_to_source_openui_dsl(
 async def test_quick_form_on_feed_item_with_and_without_client_labels(app, client, auth_headers):
     fake = FakeHermes(events=happy_events())
     svc = app.state.services
-    svc.hermes = fake
+    use_fake_acp(svc, fake)
     dsl = (
         'root = Card([Title("服务反馈"), '
         'QuickForm([Field("service", "服务名"), Field("note", "备注")], submit_label: "发送")])'
@@ -344,7 +345,7 @@ def test_parse_openui_metadata_handles_multiple_choice_lists_and_malformed_dsl()
 @pytest.mark.parametrize("source_type", ["message", "feed"])
 async def test_history_recovers_labels_from_original_card(app, client, auth_headers, source_type):
     svc = app.state.services
-    svc.hermes = FakeHermes(events=happy_events())
+    use_fake_acp(svc, FakeHermes(events=happy_events()))
     dsl = (
         'root = Card([ChoiceList("main", [Choice("rice", "米饭")]), '
         'ActionButtons([Action("submit", "确认下单")])])'

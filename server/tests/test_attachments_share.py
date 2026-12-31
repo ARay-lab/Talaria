@@ -1,3 +1,4 @@
+from conftest import use_fake_acp
 import pytest
 from test_messages_api import FakeHermes, happy_events
 
@@ -85,7 +86,7 @@ async def test_attachment_defaults_to_5mb_and_guesses_mime_for_octet_stream(
 @pytest.mark.asyncio
 async def test_share_to_chat_saves_message_and_runs_background_turn(app, client, auth_headers):
     fake = FakeHermes(events=happy_events())
-    app.state.services.hermes = fake
+    use_fake_acp(app.state.services, fake)
     r = await client.post(
         "/api/v1/share",
         headers=auth_headers,
@@ -129,7 +130,7 @@ async def test_share_rejects_feed_and_unknown_target_and_saves_to_space(app, cli
 
 @pytest.mark.asyncio
 async def test_share_dedupes_url_already_contained_in_text(app, client, auth_headers):
-    app.state.services.hermes = FakeHermes(events=happy_events())
+    use_fake_acp(app.state.services, FakeHermes(events=happy_events()))
     r = await client.post(
         "/api/v1/share",
         headers=auth_headers,
@@ -191,7 +192,6 @@ async def test_profile_get_and_patch(app, client, auth_headers):
 async def test_docker_data_migration_preserves_history_downloads_and_hermes_host_read(
     tmp_path, auth_headers
 ):
-    import json
     import re
     import shutil
     from pathlib import Path
@@ -200,7 +200,6 @@ async def test_docker_data_migration_preserves_history_downloads_and_hermes_host
     from httpx import ASGITransport
 
     from talaria_server.config import Settings
-    from talaria_server.hermes.client import HermesClient
     from talaria_server.main import create_app
 
     old_volume = tmp_path / "talaria-data-volume"
@@ -215,14 +214,10 @@ async def test_docker_data_migration_preserves_history_downloads_and_hermes_host
         talaria_token="test-token",
         database_path=container_data / "talaria.db",
         attachments_dir=container_data / "attachments",
-        hermes_base_url="http://hermes.test",
-        hermes_api_key="hermes-key",
-        hermes_model="hermes-agent",
-        hermes_session_key="talaria-test",
     )
     old_app = create_app(old_settings)
     async with old_app.router.lifespan_context(old_app):
-        old_app.state.services.hermes = FakeHermes(events=happy_events())
+        use_fake_acp(old_app.state.services, FakeHermes(events=happy_events()))
         async with httpx.AsyncClient(
             transport=ASGITransport(app=old_app), base_url="http://test"
         ) as old_client:
@@ -261,37 +256,29 @@ async def test_docker_data_migration_preserves_history_downloads_and_hermes_host
     # Phase 3: recreated container mounts migrated host directory and configures TALARIA_HOST_ATTACHMENTS_DIR.
     opened_by_hermes: list[tuple[Path, bytes]] = []
 
-    def hermes_handler(request: httpx.Request) -> httpx.Response:
-        prompt = json.loads(request.content)["input"]
+    class InspectACP:
+        async def stream_turn(self, text, **kwargs):
+            from talaria_server.runtime.acp_events import prompt_blocks
+            blocks = prompt_blocks(new_settings, text, None, None, None, kwargs["attachments"])
+            inspect_path(blocks[-1]["text"])
+            yield happy_events()[-1]
+
+    def inspect_path(prompt):
         match = re.search(rf"本地路径:\s*(.+{re.escape(old_att_id)}\.xlsx)", prompt)
         assert match is not None, prompt
         host_path = Path(match.group(1).strip())
         assert str(host_path).startswith(str(host_data / "attachments"))
         opened_by_hermes.append((host_path, host_path.read_bytes()))
-        return httpx.Response(
-            200,
-            headers={"content-type": "text/event-stream"},
-            content=(
-                'data: {"type":"response.output_text.delta","delta":"已读取旧附件"}\n\n'
-                'data: {"type":"response.completed","response":{"id":"resp-migrated"}}\n\n'
-            ).encode(),
-        )
 
     new_settings = Settings(
         talaria_token="test-token",
         database_path=container_data / "talaria.db",
         attachments_dir=container_data / "attachments",
         host_attachments_dir=host_data / "attachments",
-        hermes_base_url="http://hermes.test",
-        hermes_api_key="hermes-key",
-        hermes_model="hermes-agent",
-        hermes_session_key="talaria-test",
     )
     new_app = create_app(new_settings)
     async with new_app.router.lifespan_context(new_app):
-        new_app.state.services.hermes = HermesClient(
-            new_settings, transport=httpx.MockTransport(hermes_handler)
-        )
+        use_fake_acp(new_app.state.services, InspectACP())
         async with httpx.AsyncClient(
             transport=ASGITransport(app=new_app), base_url="http://test"
         ) as new_client:
@@ -319,7 +306,6 @@ async def test_docker_data_migration_preserves_history_downloads_and_hermes_host
             assert turn.status_code == 202
             assert [e async for e in new_app.state.services.chat.stream(turn.json()["turn_id"])]
 
-        await new_app.state.services.hermes.close()
 
     assert len(opened_by_hermes) == 1
     assert opened_by_hermes[0][1] == legacy_xlsx

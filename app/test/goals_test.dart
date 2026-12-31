@@ -108,7 +108,7 @@ class GoalsTestApi extends TalariaApi {
   }
 
   @override
-  Future<List<Message>> getMessages({int limit = 300}) async => const [];
+  Future<List<Message>> getMessages({int limit = 40, int? afterId}) async => const [];
 
   @override
   Future<List<SlashCommand>> getCommands() async => const [];
