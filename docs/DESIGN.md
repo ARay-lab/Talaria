@@ -273,14 +273,17 @@ Talaria/
 │   └── DESIGN.md               # 项目总体架构与产品设计文档（本文档）
 ├── server/                     # Talaria Server (FastAPI + SQLite + MCP Server)
 │   ├── src/talaria_server/
-│   │   ├── api/                # REST & SSE & WebSocket 路由
-│   │   ├── hermes/             # Hermes api_server 与指令适配客户端
-│   │   ├── mcp/                # Talaria MCP Server 工具实现
+│   │   ├── api/                # REST & SSE & WebSocket 路由（含 /api/v1/acp/probe）
+│   │   ├── runtime/            # 运行时抽象与 Hermes ACP 客户端（动态 MCP、权限审批、原生指令）
+│   │   ├── hermes/             # Hermes api_server HTTP 客户端与可选指令桥
+│   │   ├── mcp/                # Talaria MCP Server 工具实现（11 工具）
 │   │   ├── db/                 # SQLite Schema、迁移与仓储层
+│   │   ├── channel_skill.py    # 服务端统一注入的版本化 Channel Skill
 │   │   └── spaces/             # Spaces 静态包托管与安全 Action 执行器
+│   ├── deploy/                 # 宿主机 systemd unit 示例
 │   ├── pyproject.toml
 │   └── Dockerfile
-├── hermes-skill/               # 提供给 Hermes Agent 安装的 Talaria Skill（及可选 Gateway 适配插件）
+├── hermes-skill/               # 无痛接入说明与可选静态 MCP 配置模板（HTTP / 独立 Cron 用）
 └── app/                        # Flutter 跨端客户端
     ├── lib/
     │   ├── core/               # 网络/多地址探测、主题、本地库、同步引擎
@@ -302,10 +305,10 @@ Talaria/
   - **静默 Feed 闭环与自主生成**：绝对静默、短帖化与原文链接、配图画廊与自动封面抓取、按主题「喜欢 / 不感兴趣」反馈、零维护口味档案、对话内异步触发刷新与定时自主生成；
   - **长期目标库（Goals）**：`active` / `archived` 双状态、两层子目标、时间线进展日志与对话/动态/唤醒联动上下文；
   - **随机唤醒（自主查看窗口）**：服务端定时预检、静默时段/冷却/配额/活跃聊天保护；
-  - **常规对话内联 OpenUI + Composer Action Dock + Hermes 高危工具审批**：普通回复内联卡片、输入框上方统一交互与审批面板、消息队列排序与立即插队发送、`MEDIA:` 内联媒体提取。
+  - **常规对话内联 OpenUI + Composer Action Dock + Hermes 高危工具审批**：普通回复内联卡片、输入框上方统一交互与审批面板、消息队列排序与立即插队发送、`MEDIA:` 内联媒体提取；
+  - **无痛零配置 Hermes 集成与宿主机 `systemd` 部署**：服务端统一注入版本化 Channel Skill（`channel_skill.py`）、原生 Hermes ACP 通道与动态 MCP 探活校验（无需编辑 `~/.hermes/config.yaml` 与 `~/.hermes/skills/`）、原生斜杠指令直通、权限与澄清卡交互、`outcome_unknown` 保守故障恢复及独立 `TALARIA_MCP_TOKEN` 隔离（已于宿主机实机验证通过）。
 - **进行中 / 待完成**：
-  - **无痛 Hermes 集成**：服务端统一注入 Channel Skill、减少/消除 Hermes 侧手工配置与漂移、面向宿主机 `systemd` 部署推进基于 ACP 的零配置接入；
-  - **Ideas 可执行提案池**、**Android 桌面小部件（Jetpack Glance）**、**多地址自动切换**、**统一资源库（#19）**。
+  - **Ideas 可执行提案池**、**Android 桌面小部件（Jetpack Glance）**、**多地址自动切换**、**统一资源库（#19）**、**Hermes 常用配置可视化（#85）**。
 
 ### Phase 3 与远期规划
 - **Spaces 双引擎**：OpenUI 声明式空间 + 沙盒 Web Mini-App 空间（`window.talaria` 桥接），以 HomeLab 监控面板作为首个标杆空间验证。

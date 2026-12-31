@@ -1,10 +1,11 @@
-# Merge into ~/.hermes/config.yaml
-# Talaria must already be running and its token must match the server.
+# Optional: merge into ~/.hermes/config.yaml only for HTTP mode or standalone Hermes cron push.
+# Not required when using Talaria ACP mode (TALARIA_HERMES_TRANSPORT=acp).
+# Use ${TALARIA_MCP_TOKEN} when configured on Talaria Server, otherwise ${TALARIA_TOKEN}.
 mcp_servers:
   talaria:
     url: "http://127.0.0.1:8765/mcp"
     headers:
-      Authorization: "Bearer ${TALARIA_TOKEN}"
+      Authorization: "Bearer ${TALARIA_MCP_TOKEN}"
     timeout: 120
     tools:
       resources: false

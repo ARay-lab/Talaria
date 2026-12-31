@@ -93,37 +93,59 @@ headers and query strings in logs. Prefer Bearer headers over WS query tokens.
    paths to preserve new history. Starting the untouched old volume alone would
    omit those writes. Never run both schedulers together.
 
-## Optional ACP foundation
+## Native ACP runtime (zero-config Hermes integration)
 
-`TALARIA_HERMES_TRANSPORT=http` is the production default. Existing segments
-without a binding use HTTP. Only `/new` selects a backend. `acp` pins ACP even
-if the command is unavailable. `auto` selects ACP if an executable is found,
-otherwise HTTP. Both opt-in modes are for testing. ACP segments currently
-support session discovery only. Chat and bridged commands return a conflict
-without submitting a prompt. To resume HTTP chat set `http`, restart and issue
-`/new`. Existing bindings and upstream history remain intact. Wakeup and Feed
-generation always use the HTTP API with `store=false`.
+`TALARIA_HERMES_TRANSPORT=http` remains the default for backwards compatibility.
+Existing segments without a binding stay pinned to `http`; only `/new` selects
+a backend for the new segment (`acp` pins ACP, `auto` selects ACP when
+`hermes-acp` is discovered and falls back to `http` otherwise). Switching back
+to HTTP only requires setting `http`, restarting and issuing `/new` — existing
+bindings and upstream history remain intact. Wakeups and autonomous Feed
+generation always use the HTTP API with `store=false` so they never create
+persistent Gateway ACP sessions.
+
+ACP segments support the full main-chat experience without editing
+`~/.hermes/config.yaml` or installing a local `talaria` Skill:
+
+- **Streaming chat & attachments**: Streams `delta`, `reasoning`, and tool
+  progress updates while isolating `session/load` history replay; injects
+  compact versioned channel rules per turn; passes validated images natively as
+  ACP `ImageContent` blocks (magic-byte, 10-attachment, and 16 MiB frame checks)
+  and safe/path-referenced text or binary attachments.
+- **Verified dynamic MCP mount**: Attaches `TALARIA_MCP_INTERNAL_URL` on
+  `session/new` / `session/load` with a per-attach `X-Talaria-Probe` header and
+  verifies that `/mcp` actually served `tools/list` containing
+  `talaria_send_message`, surfacing silent discovery failures as
+  `mcp_degraded: true`. Use `POST /api/v1/acp/probe` (or `?rebind=true` when
+  idle) and inspect `GET /api/v1/profile` under `server.diagnostics.acp`.
+- **Interactive approvals & clarifications**: Maps ACP `session/request_permission`
+  for dangerous commands, edit diffs (no `allow_session`), and `clarify` prompts
+  (resolved via REST or `/answer <card> <option>` without client changes),
+  rejecting stale or disconnected cards with `409`.
+- **Native slash commands**: Handles `/new`, `/status`, `/help`, and `/answer`
+  locally (without sending `/new` into the old ACP session), forwards allowlisted
+  commands advertised by Hermes (`/model`, `/compact`→`/compress`, `/skills`,
+  `/tools`, `/context`, `/usage`, `/version`, `/title`, `/undo`) directly over
+  ACP without an external bridge, disables `/retry`, and rejects unknown `/xxx`
+  commands before hitting the model.
+- **Conservative failure recovery**: Because `hermes-acp` cannot confirm an
+  in-flight turn across subprocess crashes or server restarts, unconfirmed turns
+  persist as `outcome="outcome_unknown"` and never auto-resend, silently fall
+  back to HTTP, or consume proactive/goal injection markers.
+
+Configuration knobs:
 
 - `HERMES_ACP_COMMAND` accepts an absolute executable or argv such as
-  `hermes acp` (no shell, no secrets). Otherwise discovery checks PATH and
+  `hermes acp` (no shell, no secrets). Otherwise discovery checks `PATH` and
   common user install locations. `TALARIA_ACP_CWD` defaults to the user's home.
 - `TALARIA_MCP_INTERNAL_URL` defaults to `http://127.0.0.1:<TALARIA_PORT>/mcp`.
   Ensure the listener accepts loopback. Override only for a trusted endpoint
-  that preserves custom headers. Set a distinct random `TALARIA_MCP_TOKEN`
-  to isolate MCP from management APIs. This replaces `TALARIA_TOKEN` for
-  all MCP callers, including any old global MCP configuration. Without it
-  the full client credential is sent to ACP. Check for duplicate global
-  Talaria tools and legacy Skill warnings before testing.
-- After startup and an ACP `/new`, use authenticated `POST /api/v1/acp/probe`
-  with the management credential. This creates or loads a persistent session
-  without a model prompt. Inspect `GET /api/v1/profile` under
-  `server.diagnostics.acp`. Executable discovery alone does not prove Gateway
-  connectivity. A null `mcp_degraded` means unverified. Only a correlated
-  tools list containing `talaria_send_message` clears degradation. Check URL, credentials, proxy
-  headers and Gateway policy on failure. Retry with `?rebind=true` when idle.
-  A fresh probe header changes the MCP fingerprint on attach, so restoring
-  a session may require Gateway control permission. Session load replays
-  history and cannot confirm the outcome of a previous turn.
+  that preserves custom headers.
+- `TALARIA_MCP_TOKEN` (recommended): Set a distinct random token to isolate
+  `/mcp` from client management APIs (`TALARIA_TOKEN`). When set, `/mcp`
+  accepts only `TALARIA_MCP_TOKEN` (including any static cron MCP callers), and
+  `TALARIA_TOKEN` is never passed to `hermes-acp`. Check `server.diagnostics`
+  for legacy local `talaria` Skill warnings.
 
 ## Verified Hermes api_server contract
 
@@ -183,14 +205,24 @@ Talaria Server includes an autonomous Feed scheduler (`feed_autonomy.py`, disabl
 
 ### Slash commands
 
-Without a bridge, `/new`, `/status` and `/help` run locally. Other commands return an
-explicit error without calling the model. Send one command per request.
-With `HERMES_COMMAND_BRIDGE_URL` configured, the server reads `GET /api/commands`
-from that bridge and merges the optional `TALARIA_COMMANDS_FILE` manifest and baseline
-suggestions. `POST /api/commands/exec` receives `command`, `message_id`, `session_key`
-and `conversation`. Return `{"reply":"...", "success":true}`. Only an explicit
-successful `/compact` or `/compress` inserts a compression divider. Limit commands
-to 15 seconds and check the upstream outcome before manually retrying a timeout.
+- **ACP segments**: `/new`, `/status`, `/help`, and `/answer` run locally, while
+  allowlisted commands advertised by Hermes (`/model`, `/compact`→`/compress`,
+  `/skills`, `/tools`, `/context`, `/usage`, `/version`, `/title`, `/undo`) run
+  natively over ACP with no external bridge required. `/retry` is disabled and
+  unknown `/xxx` commands are rejected locally before reaching the model.
+- **HTTP segments**: Without a bridge, `/new`, `/status` and `/help` run locally.
+  Other commands return an explicit error without calling the model. With
+  `HERMES_COMMAND_BRIDGE_URL` configured, the server reads `GET /api/commands`
+  from that bridge and merges the optional `TALARIA_COMMANDS_FILE` manifest and
+  baseline suggestions. `POST /api/commands/exec` receives `command`,
+  `message_id`, `session_key` and `conversation`, returning
+  `{"reply":"...", "success":true}`.
+
+Send one command per request. Only an explicit successful `/compact` or
+`/compress` inserts a compression divider. Standard commands time out after 15
+seconds; `/compact` and `/compress` allow up to 60 seconds (capped by
+`HERMES_TIMEOUT_SECONDS`). Always check the upstream outcome before manually
+retrying a timeout.
 
 ## MCP connection for Hermes
 
@@ -223,7 +255,7 @@ Tools (11 total):
 - `talaria_upsert_goal(goal_id=None, parent_id=None, title=None, description=None, status=None, allow_proactive=None)` → creates or updates a top-level goal or small step (max two levels).
 - `talaria_append_goal_log(goal_id, content_md, entry_type="note")` → appends an agent-authored timeline entry (`note`, `milestone`, `adjustment`, or `review`).
 
-All `/mcp` requests require `Authorization: Bearer <TALARIA_TOKEN>`.
+All `/mcp` requests require `Authorization: Bearer <TALARIA_MCP_TOKEN>` (or `<TALARIA_TOKEN>` when `TALARIA_MCP_TOKEN` is unset).
 
 ## Autonomous wakeups
 
@@ -266,6 +298,7 @@ All REST and WS endpoints require Bearer auth. WSS accepts `Authorization` heade
 | `GET/PATCH /api/v1/feed/autonomy`, `DELETE /api/v1/feed/preferences` | Autonomous Feed generation settings, recent runs & taste profile reset |
 | `GET/POST /api/v1/goals`, `GET/PATCH/DELETE /api/v1/goals/{id}`, `POST /api/v1/goals/{id}/logs`, `PATCH/DELETE /api/v1/goals/{id}/logs/{log_id}` | Two-level long-term goals (`active`/`archived`) and chronological progress logs |
 | `GET/PATCH /api/v1/settings/wakeup`, `POST /api/v1/settings/wakeup/trigger` | Autonomous wakeup settings, recent logs & manual/dry-run trigger |
+| `POST /api/v1/acp/probe` | Probe or rebind (`?rebind=true`) the active ACP session and verify dynamic MCP mounting without sending a model prompt |
 | `GET/PATCH /api/v1/profile`, `POST /api/v1/profile/avatar` | Assistant name/avatar, theme, unread count, Hermes health & integration diagnostics (`server.diagnostics`) |
 
 Event envelope:

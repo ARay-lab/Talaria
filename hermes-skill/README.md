@@ -1,9 +1,19 @@
 # Talaria and Hermes
 
-Talaria Server sends versioned channel rules through top-level HTTP
-`instructions` on every chat, wakeup and Feed generation request. Skip manual
-`SKILL.md` installation. Review any old local `talaria` skill for conflicts.
-Chat, inline OpenUI, JSON wakeups and automatic Feed generation work without MCP.
+Talaria Server automatically injects versioned channel rules (via HTTP
+`instructions` on HTTP/wakeup/Feed turns and per-turn framing on ACP turns), so
+manual `SKILL.md` installation is no longer required. Review and remove any old
+local `~/.hermes/skills/talaria/` skill to avoid rule conflicts.
+
+- **Zero-config ACP mode (`TALARIA_HERMES_TRANSPORT=acp` or `auto` on host `systemd`)**:
+  Main chat, all 11 Talaria MCP tools (dynamically mounted and probe-verified),
+  interactive approvals, and native Hermes slash commands (`/model`, `/compact`,
+  `/undo`, etc.) work out of the box with **no edits to `~/.hermes/config.yaml`
+  or `~/.hermes/skills/`**.
+- **HTTP mode or external Hermes `cron` push**: Chat, inline OpenUI, JSON wakeups
+  and automatic Feed generation still work without MCP; register the static MCP
+  server once below only if HTTP sessions or standalone Hermes cron jobs need to
+  call `talaria_*` tools directly.
 
 ## 1. Enable Hermes api_server
 
@@ -22,33 +32,36 @@ Start/restart the gateway (`hermes gateway`) and verify:
 curl http://127.0.0.1:8642/health
 ```
 
-## 2. Optional MCP tools
+## 2. Optional static MCP registration (HTTP mode / external Hermes cron)
 
-Register MCP once for external cron delivery or HTTP sessions that need direct
-Talaria tool calls (including older installations). Instructions alone grant no tools.
-Remove any old `tools.include` allowlist so newly registered tools are available.
+In ACP mode, Talaria dynamically mounts `/mcp` per session without editing
+`~/.hermes/config.yaml`. Register static MCP once only for external Hermes cron
+delivery or HTTP sessions that need direct Talaria tool calls. Remove any old
+`tools.include` allowlist so all 11 tools remain available.
 
-See `config.example.yaml` and merge into `~/.hermes/config.yaml`:
+See `config.example.yaml` and merge into `~/.hermes/config.yaml` (prefer a
+separate `TALARIA_MCP_TOKEN` to isolate `/mcp` from client management APIs):
 
 ```yaml
 mcp_servers:
   talaria:
     url: "http://127.0.0.1:8765/mcp"
     headers:
-      Authorization: "Bearer ${TALARIA_TOKEN}"
+      Authorization: "Bearer ${TALARIA_MCP_TOKEN}" # or ${TALARIA_TOKEN} if TALARIA_MCP_TOKEN is unset
     timeout: 120
 ```
 
 Reload with `/reload mcp` or restart the gateway. Check
 `GET /api/v1/profile` under `server.diagnostics` for model validation, capabilities,
-legacy skill warnings and authenticated MCP activity. Activity is process-local
-and does not confirm that a specific tool was discovered.
+ACP dynamic MCP status, legacy skill warnings and authenticated MCP activity.
 
-## 3. Optional command bridge / manifest
+## 3. Optional command bridge / manifest (HTTP segments only)
 
-Current Hermes `api_server` does not expose an HTTP command registry endpoint.
-To provide richer command
-metadata and native command execution:
+ACP segments forward allowlisted Hermes slash commands (`/model`, `/compact`,
+`/skills`, `/tools`, `/context`, `/usage`, `/version`, `/title`, `/undo`)
+natively without a bridge. For HTTP segments, current Hermes `api_server` does
+not expose an HTTP command registry endpoint. To provide richer command metadata
+and native command execution on HTTP segments:
 
 - Set `TALARIA_COMMANDS_FILE` on Talaria Server to a JSON manifest exported from
   your Hermes version. See `commands.example.json`.

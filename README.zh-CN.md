@@ -33,10 +33,10 @@
 - **静默 Feed 动态流与自主生成闭环**：绝对静默不弹推送通知；支持短帖展示、来源原文跳转、单图/多图画廊预览与服务端自动封面抓取；内置「喜欢 / 不感兴趣」按主题反馈统计、零维护口味档案、对话内异步触发刷新，以及受未读水位/冷却/每日预算保护的定时自主生成。
 - **长期目标库（Goals）与进展时间线**：支持顶层目标与两层小步子（`active` / `archived` 双状态，无逾期焦虑）、时间线进展日志（`note` / `milestone` / `adjustment` / `review`）、一键引用到主对话，以及向主对话、动态与随机唤醒自动注入轻量目标上下文（提醒调度与 Hermes cron 解耦）。
 - **Android 系统级分享接收**：在浏览器、相册、文件管理器或任意 App 中点击「分享 → Talaria」，通过轻量底部面板一键 **发给助手** 或 **存入空间**。
-- **内置 MCP Server（11 个工具）与 Hermes Skill**：通过 Streamable HTTP MCP 暴露主动消息、唤醒消息、静默 Feed 发布、偏好与反馈读写、异步动态刷新，以及完整 Goals 读写与日志工具。
+- **无痛零配置接入 Hermes**：服务端自动注入版本化通道 Skill（无需再手工同步 `~/.hermes/skills/talaria/SKILL.md`）；支持宿主机 `systemd` 直装与原生 **Hermes ACP** 通道（`TALARIA_HERMES_TRANSPORT=acp|auto`），每会话动态挂载全量 11 个 MCP 工具并做真实探活校验、直连 Hermes 原生斜杠指令（`/model` `/compact` `/undo` 等，无需外部指令桥）、支持权限与澄清卡交互、`outcome_unknown` 保守故障恢复及独立 `TALARIA_MCP_TOKEN` 最小权限隔离。
+- **内置 MCP Server（11 个工具）**：通过 Streamable HTTP MCP 暴露主动消息、唤醒消息、静默 Feed 发布、偏好与反馈读写、异步动态刷新，以及完整 Goals 读写与日志工具（ACP 模式下由服务端自动挂载；HTTP 模式或外部 Hermes Cron 主动推送按需静态注册一次即可）。
 
 ### 后续规划
-- **无痛 Hermes 集成与宿主机演进**：Talaria 服务端统一注入通道 Skill、减少/消除 Hermes 侧手工配置维护、探索基于 ACP 的零配置接入。
 - **Phase 2 剩余项**：AI 可执行点子提案池（Ideas）、Jetpack Glance Android 桌面小部件、局域网 / Tailscale / 外网多地址自动切换、资源库（[#19](https://github.com/ARay-lab/Talaria/issues/19)）与 Hermes 常用配置可视化（[#85](https://github.com/ARay-lab/Talaria/issues/85)）。
 - **Phase 3 与远期方向**：Spaces 双引擎专属小应用（OpenUI 声明式空间 + 沙盒 Web Mini-App 与 `window.talaria` 桥接）、OpenUI v2 组件、电脑 Web 客户端（[#86](https://github.com/ARay-lab/Talaria/issues/86)）、基于 ACP 的多 Agent 适配（[#87](https://github.com/ARay-lab/Talaria/issues/87)），以及桌面端与 iOS 适配。
 
@@ -57,8 +57,8 @@ flowchart TB
     subgraph HomeLab["自托管服务端 (HomeLab / VPS)"]
         Server["Talaria Server (FastAPI + SQLite WAL)\nREST · SSE · WebSocket Hub · 唤醒/动态调度 · 事件日志 · 附件托管"]
         MCP["Talaria MCP Server\n(/mcp Streamable HTTP · 11 工具)"]
-        Hermes["Hermes Agent\napi_server (/v1/responses & /v1/runs) · Gateway · Cron · Skills · Hindsight"]
-        Server -- "HTTP / SSE (对话 · 审批 · 唤醒 · 动态生成)" --> Hermes
+        Hermes["Hermes Agent\nACP (hermes-acp) & api_server (/v1/responses, /v1/runs) · Gateway · Cron · Skills · Hindsight"]
+        Server -- "ACP 或 HTTP/SSE (对话 · 动态 MCP · 审批 · 指令 · 唤醒 · 动态生成)" --> Hermes
         Hermes -- "MCP 工具调用 (主动消息 · 动态 · 目标)" --> MCP
         MCP <--> Server
     end
@@ -182,23 +182,23 @@ sudo \
 
 更多接口说明、systemd 部署及可选指令桥接配置，见 [`server/README.md`](./server/README.md)。
 
-### 3. 按需接入 Hermes MCP 工具
+### 3. Hermes MCP 接入（ACP 模式下零配置）
 
-Talaria Server 每轮通过 HTTP `instructions` 自动注入渠道规范，无需手动安装 Skill。仅当需要外部 cron 主动推送或直接调用 Talaria 工具时，按以下步骤配置一次 MCP：
+Talaria Server 会自动注入版本化渠道规范，无需手动安装或同步 `SKILL.md`。
 
-1. 若已有 Talaria MCP 配置，请移除旧的 `tools.include` 白名单。
-2. 将 [`hermes-skill/config.example.yaml`](./hermes-skill/config.example.yaml) 合并到 `~/.hermes/config.yaml`：
+- **ACP 模式（宿主机 `systemd` 搭配 `TALARIA_HERMES_TRANSPORT=acp` 或 `auto`）**：Talaria 会在每个 ACP 会话动态挂载 `/mcp`（全部 11 个工具）并自动验证探活，同时直连 Hermes 原生斜杠指令，**无需修改 `~/.hermes/config.yaml` 或 `~/.hermes/skills/`**。
+- **HTTP 模式或外部 Hermes Cron 主动推送**：仅在这类场景下需在 `~/.hermes/config.yaml` 中静态注册一次 MCP（移除旧的 `tools.include` 白名单；若设置了独立的 `TALARIA_MCP_TOKEN`，请优先使用该令牌以隔离客户端管理权限，见 [`hermes-skill/config.example.yaml`](./hermes-skill/config.example.yaml)）：
 
 ```yaml
 mcp_servers:
   talaria:
     url: "http://127.0.0.1:8765/mcp"
     headers:
-      Authorization: "Bearer ${TALARIA_TOKEN}"
+      Authorization: "Bearer ${TALARIA_MCP_TOKEN}" # 未设置 TALARIA_MCP_TOKEN 时使用 ${TALARIA_TOKEN}
     timeout: 120
 ```
 
-3. 在 Hermes 中执行 `/reload mcp` 或重启 `hermes gateway`。详见 [`hermes-skill/README.md`](./hermes-skill/README.md)。
+随后在 Hermes 中执行 `/reload mcp` 或重启 `hermes gateway`。详见 [`hermes-skill/README.md`](./hermes-skill/README.md) 与 [`server/README.md`](./server/README.md)。
 
 ### 4. 构建并运行 Android 客户端
 
@@ -239,8 +239,8 @@ cd app/android
 ## 路线图
 
 - [x] **Phase 1**：单一时间线主对话、富文本/横滑表格/代码/附件、工具状态胶囊、OpenUI v1 原生卡片、本地指令与可选指令桥、Kotlin 前台 WSS 保活与原生通知、Android 系统分享、Feed 动态页 v1、Talaria MCP Server 与 Hermes Skill。
-- [x] **Phase 2（已完成核心）**：静默 Feed 闭环 + 口味档案 + 自主生成 + 配图画廊与自动封面抓取、长期目标库（`active`/`archived`、两层子目标与时间线日志）、随机唤醒调度、常规聊天内联 OpenUI + Composer Action Dock、Hermes 高危工具实时审批、消息队列排序/立即插队发送、`MEDIA:` 内联附件提取。
-- [ ] **Phase 2（剩余项）**：无痛 Hermes 集成（服务端 Skill 注入 / ACP 适配）、AI 可执行点子提案池（Ideas）、Jetpack Glance Android 桌面小部件、多地址（局域网 / Tailscale / 外网）自动探测切换、资源库（#19）。
+- [x] **Phase 2（已完成核心）**：静默 Feed 闭环 + 口味档案 + 自主生成 + 配图画廊与自动封面抓取、长期目标库（`active`/`archived`、两层子目标与时间线日志）、随机唤醒调度、常规聊天内联 OpenUI + Composer Action Dock、Hermes 高危工具实时审批、消息队列排序/立即插队发送、`MEDIA:` 内联附件提取、无痛零配置 Hermes 集成（服务端注入 Channel Skill、原生 ACP 运行时与动态 MCP/斜杠指令、`TALARIA_MCP_TOKEN` 隔离与宿主机 `systemd` 部署）。
+- [ ] **Phase 2（剩余项）**：AI 可执行点子提案池（Ideas）、Jetpack Glance Android 桌面小部件、多地址（局域网 / Tailscale / 外网）自动探测切换、资源库（#19）、Hermes 常用配置可视化（#85）。
 - [ ] **Phase 3 与远期**：Spaces 双引擎专属小应用（OpenUI 空间 + 沙盒 Web Mini-App 与 `window.talaria` 桥接）、OpenUI v2 组件、电脑 Web 客户端（#86）、基于 ACP 的多 Agent 适配（#87）、桌面端与 iOS 适配。
 
 ## 致谢
