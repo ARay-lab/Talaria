@@ -446,7 +446,7 @@ void main() {
     expect(quote!.messageId, 55);
   });
 
-  testWidgets('#28: bubble image is placed above text as 1:1 square; preview has no AppBar and swipes down to close',
+  testWidgets('#28: bubble image is placed above text at natural aspect ratio; preview has no AppBar and swipes down to close',
       (tester) async {
     SharedPreferences.setMockInitialValues({});
     final prefs = await SharedPreferences.getInstance();
@@ -493,9 +493,9 @@ void main() {
 
     final imgRect = tester.getRect(imageFinder);
     final textRect = tester.getRect(textFinder);
-    // Image is above text and square (1:1).
+    // The square PNG fixture stays above the message text.
     expect(imgRect.bottom, lessThanOrEqualTo(textRect.top + 1));
-    expect(imgRect.width, closeTo(imgRect.height, 1.0));
+    expect(imgRect.height, closeTo(imgRect.width, 0.1));
 
     // Open preview: no AppBar, no filename header, fullscreen canvas, swipe down closes.
     await tester.tap(imageFinder);
@@ -664,7 +664,7 @@ void main() {
     expect(find.text('小飞鞋'), findsOneWidget);
   });
 
-  testWidgets('Review P1 & P2-1: square thumbnail preserves aspect ratio (single cache axis) and zoomed preview allows vertical pan',
+  testWidgets('Review P1 & P2-1: single thumbnail preserves aspect ratio (single cache axis) and zoomed preview allows vertical pan',
       (tester) async {
     SharedPreferences.setMockInitialValues({});
     final prefs = await SharedPreferences.getInstance();
@@ -705,9 +705,9 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    // P1: ResizeImage only specifies width (not both width and height), preserving original aspect ratio before BoxFit.cover.
+    // P1: ResizeImage only specifies width (not both width and height), preserving original aspect ratio before BoxFit.contain.
     final imageWidget = tester.widget<Image>(find.byType(Image));
-    expect(imageWidget.fit, BoxFit.cover);
+    expect(imageWidget.fit, BoxFit.contain);
     expect(imageWidget.image, isA<ResizeImage>());
     final resized = imageWidget.image as ResizeImage;
     expect(resized.width, 560);

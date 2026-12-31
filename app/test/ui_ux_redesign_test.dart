@@ -323,6 +323,8 @@ void main() {
     await tester.tap(find.text('存入空间'));
     await tester.pump();
 
+    final popScope = find.descendant(of: find.byType(ShareIntakeSheet), matching: find.byWidgetPredicate((w) => w is PopScope));
+    expect(tester.widget<PopScope>(popScope.first).canPop, isFalse);
     final spaceBtn = find.ancestor(of: find.text('存入空间'), matching: find.byType(FilledButton));
     final chatBtn = find.ancestor(of: find.text('发给助手'), matching: find.byType(FilledButton));
     expect(find.descendant(of: spaceBtn, matching: find.byType(CircularProgressIndicator)), findsOneWidget);

@@ -924,36 +924,12 @@ class _OpenUIRendererState extends State<OpenUIRenderer> {
         if (headers.isEmpty && rows.isEmpty) return const SizedBox.shrink();
         final columns = headers.isNotEmpty ? headers.length : (rows.isNotEmpty ? rows.first.length : 0);
         if (columns == 0) return const SizedBox.shrink();
-        final tableView = SingleChildScrollView(
-          scrollDirection: Axis.horizontal,
-          child: DataTable(
-            headingRowHeight: 38,
-            dataRowMinHeight: 36,
-            dataRowMaxHeight: 72,
-            horizontalMargin: 12,
-            columnSpacing: 20,
-            headingRowColor: WidgetStatePropertyAll(
-              _isBubbleFused ? p.surfaceSoft.withValues(alpha: 0.72) : p.surfaceSoft,
-            ),
-            columns: [
-              for (var i = 0; i < columns; i++)
-                DataColumn(
-                  label: Text(
-                    i < headers.length ? headers[i] : '',
-                    style: textTheme.labelMedium?.copyWith(fontWeight: FontWeight.w700),
-                  ),
-                ),
-            ],
-            rows: [
-              for (final row in rows)
-                DataRow(
-                  cells: [
-                    for (var i = 0; i < columns; i++)
-                      DataCell(Text(i < row.length ? row[i] : '', style: textTheme.bodySmall)),
-                  ],
-                ),
-            ],
-          ),
+        final tableView = CompactTable(
+          headers: [for (var i = 0; i < columns; i++) Text(i < headers.length ? headers[i] : '')],
+          rows: [
+            for (final row in rows)
+              [for (var i = 0; i < columns; i++) Text(i < row.length ? row[i] : '')],
+          ],
         );
         if (_isBubbleFused || _isStandaloneCard) {
           return Container(

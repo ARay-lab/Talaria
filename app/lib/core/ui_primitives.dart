@@ -1,5 +1,6 @@
 import 'dart:ui';
 
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'brand.dart';
@@ -153,7 +154,7 @@ class SegmentedPill<T> extends StatelessWidget {
           decoration: BoxDecoration(
             color: p.surfaceSoft,
             borderRadius: BorderRadius.circular(999),
-            border: Border.all(color: p.hairline, width: 0.75),
+            border: Border.all(color: p.hairline, width: 1),
           ),
           child: IntrinsicHeight(
             child: Row(
@@ -422,6 +423,150 @@ class _StatusDotState extends State<StatusDot> with SingleTickerProviderStateMix
         child: child,
       ),
       child: dot,
+    );
+  }
+}
+
+class TalariaFloatingBanner extends StatelessWidget {
+  const TalariaFloatingBanner({
+    super.key,
+    required this.message,
+    this.detail,
+    this.onRetry,
+    this.onClose,
+    this.info = false,
+    this.action = '重试',
+  });
+  final String message;
+  final String? detail;
+  final VoidCallback? onRetry;
+  final VoidCallback? onClose;
+  final bool info;
+  final String action;
+
+  void _showDetail(BuildContext context) {
+    final text = detail ?? message;
+    showDialog<void>(
+      context: context,
+      builder: (context) => AlertDialog(
+        scrollable: true,
+        title: const Text('错误详情'),
+        content: SelectableText(text),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context), child: const Text('关闭')),
+          TextButton(
+            onPressed: () {
+              Clipboard.setData(ClipboardData(text: text));
+              Navigator.pop(context);
+            },
+            child: const Text('复制'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.talaria;
+    final color = info ? p.accent : p.danger;
+    return Container(
+      margin: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+      decoration: BoxDecoration(
+        color: Color.alphaBlend(info ? p.accentSoft : p.dangerSoft, p.elevated),
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: color.withValues(alpha: .22)),
+        boxShadow: p.cardShadow,
+      ),
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: info ? null : () => _showDetail(context),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(12, 4, 4, 4),
+          child: Row(
+            children: [
+              Icon(
+                info ? Icons.sensors_off_rounded : Icons.error_outline_rounded,
+                color: color,
+                size: 18,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  message,
+                  maxLines: 3,
+                  overflow: TextOverflow.ellipsis,
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(color: color),
+                ),
+              ),
+              if (onRetry != null)
+                TextButton(
+                  onPressed: onRetry,
+                  style: TextButton.styleFrom(
+                    foregroundColor: color,
+                    padding: const EdgeInsets.symmetric(horizontal: 6),
+                  ),
+                  child: Text(action),
+                ),
+              if (onClose != null)
+                IconButton(
+                  tooltip: '关闭提示',
+                  onPressed: onClose,
+                  icon: Icon(Icons.close_rounded, color: color, size: 18),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class CompactTable extends StatelessWidget {
+  const CompactTable({super.key, required this.headers, required this.rows});
+  final List<Widget> headers;
+  final List<List<Widget>> rows;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.talaria;
+    final count = headers.length;
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final available = constraints.hasBoundedWidth ? constraints.maxWidth : 0.0;
+        final minimum = count <= 3 && available > 0 ? available : count * 122.0;
+        final width = available > minimum ? available : minimum;
+        TableRow row(List<Widget> cells, bool header) => TableRow(
+          decoration: header ? BoxDecoration(color: p.surfaceSoft) : null,
+          children: [
+            for (final cell in cells)
+              Padding(
+                padding: EdgeInsets.symmetric(horizontal: 10, vertical: header ? 8 : 10),
+                child: DefaultTextStyle.merge(
+                  style: TextStyle(
+                    fontSize: header ? 12 : 13,
+                    height: 1.45,
+                    color: header ? p.textMuted : p.textPrimary,
+                    fontWeight: header ? FontWeight.w700 : FontWeight.normal,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                  child: cell,
+                ),
+              ),
+          ],
+        );
+        return SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(minWidth: available, maxWidth: width),
+            child: Table(
+              border: TableBorder(horizontalInside: BorderSide(color: p.hairline)),
+              defaultVerticalAlignment: TableCellVerticalAlignment.middle,
+              children: [row(headers, true), for (final cells in rows) row(cells, false)],
+            ),
+          ),
+        );
+      },
     );
   }
 }

@@ -8,6 +8,7 @@ import 'package:path/path.dart' as p_path;
 import 'package:path_provider/path_provider.dart';
 
 import '../../core/api_client.dart';
+import '../../core/error_format.dart';
 import '../../core/brand.dart';
 import '../../core/config.dart';
 import '../../core/models.dart';
@@ -23,49 +24,68 @@ class SettingsScaffold extends StatelessWidget {
     required this.title,
     required this.body,
     this.bottomBar,
+    this.dirty = false,
   });
 
   final String title;
   final Widget body;
   final Widget? bottomBar;
+  final bool dirty;
 
   @override
   Widget build(BuildContext context) {
     final p = context.talaria;
     final textTheme = Theme.of(context).textTheme;
-    return Scaffold(
-      backgroundColor: p.canvas,
-      bottomNavigationBar: bottomBar,
-      body: Column(
-        children: [
-          SafeArea(
-            bottom: false,
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(16, 8, 16, 10),
-              child: Row(
-                children: [
-                  FloatingCircleButton(
-                    tooltip: '返回',
-                    onPressed: () => Navigator.of(context).maybePop(),
-                    icon: const Icon(Icons.arrow_back_ios_new_rounded, size: 18),
-                  ),
-                  Expanded(
-                    child: Center(
-                      child: Text(
-                        title,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
+    return PopScope(
+      canPop: !dirty,
+      onPopInvokedWithResult: (didPop, _) async {
+        if (didPop || !dirty) return;
+        final discard = await showDialog<bool>(
+          context: context,
+          builder: (context) => AlertDialog(
+            title: const Text('放弃未保存的更改？'),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('继续编辑')),
+              TextButton(onPressed: () => Navigator.pop(context, true), child: const Text('放弃更改')),
+            ],
+          ),
+        );
+        if (context.mounted && discard == true) Navigator.pop(context);
+      },
+      child: Scaffold(
+        backgroundColor: p.canvas,
+        bottomNavigationBar: bottomBar,
+        body: Column(
+          children: [
+            SafeArea(
+              bottom: false,
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 10),
+                child: Row(
+                  children: [
+                    FloatingCircleButton(
+                      tooltip: '返回',
+                      onPressed: () => Navigator.of(context).maybePop(),
+                      icon: const Icon(Icons.arrow_back_ios_new_rounded, size: 18),
+                    ),
+                    Expanded(
+                      child: Center(
+                        child: Text(
+                          title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
+                        ),
                       ),
                     ),
-                  ),
-                  const SizedBox(width: 48),
-                ],
+                    const SizedBox(width: 48),
+                  ],
+                ),
               ),
             ),
-          ),
-          Expanded(child: body),
-        ],
+            Expanded(child: body),
+          ],
+        ),
       ),
     );
   }
@@ -326,7 +346,7 @@ class _ConnectionSettingsPageState extends ConsumerState<ConnectionSettingsPage>
     } catch (e) {
       if (mounted) {
         setState(() {
-          _connectionMessage = '保存失败：$e';
+          _connectionMessage = formatUserError(e, prefix: '保存失败');
           _connectionStatus = ServerConnectionStatus.offline;
         });
       }
@@ -359,25 +379,17 @@ class _ConnectionSettingsPageState extends ConsumerState<ConnectionSettingsPage>
       setState(() {
         if (health.hermesReachable) {
           _connectionStatus = ServerConnectionStatus.online;
-          _connectionMessage =
-              '连接成功 · ${profile.assistantName} · ${profile.model} · ${hermesHealthLabel(health)}';
+          _connectionMessage = '连接成功 · ${profile.assistantName} · ${profile.model}';
         } else {
           _connectionStatus = ServerConnectionStatus.degraded;
           _connectionMessage =
               '服务已连接，但 ${hermesHealthLabel(health)} · ${profile.model}';
         }
       });
-    } on TalariaApiException catch (e) {
-      if (mounted) {
-        setState(() {
-          _connectionMessage = '连接失败：${e.message}';
-          _connectionStatus = ServerConnectionStatus.offline;
-        });
-      }
     } catch (e) {
       if (mounted) {
         setState(() {
-          _connectionMessage = '连接失败：$e';
+          _connectionMessage = formatUserError(e, prefix: '连接失败');
           _connectionStatus = ServerConnectionStatus.offline;
         });
       }
@@ -452,10 +464,9 @@ class _ConnectionSettingsPageState extends ConsumerState<ConnectionSettingsPage>
                     children: [
                       Icon(
                         switch (_connectionStatus) {
-                          ServerConnectionStatus.online =>
-                            Icons.check_circle_outline_rounded,
-                          ServerConnectionStatus.degraded =>
-                            Icons.warning_amber_rounded,
+                          ServerConnectionStatus.online => Icons.check_circle_outline_rounded,
+                          ServerConnectionStatus.degraded => Icons.warning_amber_rounded,
+                          ServerConnectionStatus.offline => Icons.error_outline_rounded,
                           _ => Icons.info_outline_rounded,
                         },
                         size: 17,
@@ -592,7 +603,9 @@ class _AssistantIdentitySettingsPageState extends ConsumerState<AssistantIdentit
   }
 
   void _showMessage(String message) {
-    ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(content: Text(message)));
+    ScaffoldMessenger.maybeOf(context)
+      ?..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(message)));
   }
 
   Future<void> _onTapAvatarPreview() async {
@@ -667,7 +680,7 @@ class _AssistantIdentitySettingsPageState extends ConsumerState<AssistantIdentit
         _avatarEdited = true;
       });
     } catch (e) {
-      if (mounted) _showMessage('上传头像失败：$e');
+      if (mounted) _showMessage(formatUserError(e, prefix: '上传头像失败'));
     } finally {
       if (mounted) setState(() => _picking = false);
     }
@@ -747,7 +760,7 @@ class _AssistantIdentitySettingsPageState extends ConsumerState<AssistantIdentit
       });
       _showMessage('助手形象已保存');
     } catch (e) {
-      if (mounted) _showMessage('保存失败：$e');
+      if (mounted) _showMessage(formatUserError(e, prefix: '保存失败'));
     } finally {
       if (mounted) setState(() => _saving = false);
     }
@@ -768,6 +781,7 @@ class _AssistantIdentitySettingsPageState extends ConsumerState<AssistantIdentit
 
     return SettingsScaffold(
       title: '助手形象',
+      dirty: _nameEdited || _avatarEdited,
       body: ListView(
         padding: EdgeInsets.fromLTRB(16, 4, 16, 36 + bottomInset),
         children: [
@@ -828,26 +842,7 @@ class _AssistantIdentitySettingsPageState extends ConsumerState<AssistantIdentit
                   style: textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
                 ),
                 const SizedBox(height: 4),
-                Text(
-                  '轻点头像更换图片',
-                  style: textTheme.labelSmall?.copyWith(color: p.textSubtle),
-                ),
-                if (previewAvatar != null) ...[
-                  const SizedBox(height: 4),
-                  TextButton(
-                    onPressed: _saving || _picking
-                        ? null
-                        : () => setState(() {
-                              _avatarController.clear();
-                              _avatarEdited = true;
-                            }),
-                    style: TextButton.styleFrom(
-                      foregroundColor: p.textMuted,
-                      visualDensity: VisualDensity.compact,
-                    ),
-                    child: const Text('恢复默认'),
-                  ),
-                ],
+                Text('轻点头像更换图片', style: textTheme.labelSmall?.copyWith(color: p.textSubtle)),
               ],
             ),
           ),
@@ -1015,9 +1010,9 @@ class _NotificationSettingsPageState extends ConsumerState<NotificationSettingsP
     final ok = await NativeBridge.requestNotificationPermission();
     await _refreshPermissions();
     if (mounted) {
-      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-        SnackBar(content: Text(ok ? '已允许通知' : '请在系统设置中开启通知')),
-      );
+      ScaffoldMessenger.maybeOf(context)
+        ?..hideCurrentSnackBar()
+        ..showSnackBar(SnackBar(content: Text(ok ? '已允许通知' : '请在系统设置中开启通知')));
     }
   }
 
@@ -1025,18 +1020,18 @@ class _NotificationSettingsPageState extends ConsumerState<NotificationSettingsP
     final ok = await NativeBridge.requestBatteryOptimizationExemption();
     await _refreshPermissions();
     if (mounted) {
-      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-        SnackBar(content: Text(ok ? '已开启后台不受限运行' : '请在系统设置中允许后台不受限运行')),
-      );
+      ScaffoldMessenger.maybeOf(context)
+        ?..hideCurrentSnackBar()
+        ..showSnackBar(SnackBar(content: Text(ok ? '已开启后台不受限运行' : '请在系统设置中允许后台不受限运行')));
     }
   }
 
   Future<void> _openConnectionNotificationSettings() async {
     final ok = await NativeBridge.openConnectionNotificationSettings();
     if (!ok && mounted) {
-      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-        const SnackBar(content: Text('「后台运行」状态通知出现后可管理')),
-      );
+      ScaffoldMessenger.maybeOf(context)
+        ?..hideCurrentSnackBar()
+        ..showSnackBar(const SnackBar(content: Text('「后台运行」状态通知出现后可管理')));
     }
   }
 
@@ -1254,7 +1249,9 @@ class _FeedAutonomySettingsPageState
 
   void _toast(String message) {
     if (!mounted) return;
-    ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(content: Text(message)));
+    ScaffoldMessenger.maybeOf(context)
+      ?..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(message)));
   }
 
   Future<void> _load() async {
@@ -1286,7 +1283,7 @@ class _FeedAutonomySettingsPageState
       if (mounted) {
         setState(() {
           _loading = false;
-          _error = '加载动态自主生成设置失败：$e';
+          _error = formatUserError(e, prefix: '加载动态自主生成设置失败');
         });
       }
     }
@@ -1312,7 +1309,7 @@ class _FeedAutonomySettingsPageState
     } catch (e) {
       if (!mounted) return;
       setState(() => _data = previous);
-      _toast('保存失败：$e');
+      _toast(formatUserError(e, prefix: '保存失败'));
     } finally {
       if (mounted) setState(() => _saving = false);
     }
@@ -1353,7 +1350,7 @@ class _FeedAutonomySettingsPageState
       ref.invalidate(feedAutonomyProvider);
       _toast('已清空动态口味偏好');
     } catch (e) {
-      _toast('清空失败：$e');
+      _toast(formatUserError(e, prefix: '清空失败'));
     } finally {
       if (mounted) setState(() => _clearing = false);
     }
@@ -1668,7 +1665,7 @@ class _WakeupSettingsPageState extends ConsumerState<WakeupSettingsPage> {
       if (mounted) {
         setState(() {
           _loading = false;
-          _error = '加载随机唤醒设置失败：$e';
+          _error = formatUserError(e, prefix: '加载随机唤醒设置失败');
         });
       }
     }
@@ -1696,17 +1693,19 @@ class _WakeupSettingsPageState extends ConsumerState<WakeupSettingsPage> {
 
   void _updateConfig(WakeupConfig Function(WakeupConfig) update) {
     final config = _config;
-    if (config == null) return;
+    if (config == null || _data?.configured != true) return;
     setState(() => _config = update(config));
   }
 
   void _toast(String message) {
     if (!mounted) return;
-    ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(content: Text(message)));
+    ScaffoldMessenger.maybeOf(context)
+      ?..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(message)));
   }
 
   Future<void> _save() async {
-    if (_saving || _config == null) return;
+    if (_saving || _config == null || _data?.configured != true) return;
     final api = ref.read(apiProvider);
     if (api == null) {
       _toast('尚未配置服务器连接');
@@ -1723,7 +1722,7 @@ class _WakeupSettingsPageState extends ConsumerState<WakeupSettingsPage> {
       ref.invalidate(wakeupSettingsProvider);
       _toast('随机唤醒设置已保存');
     } catch (e) {
-      _toast('保存失败：$e');
+      _toast(formatUserError(e, prefix: '保存失败'));
     } finally {
       if (mounted) setState(() => _saving = false);
     }
@@ -1747,7 +1746,7 @@ class _WakeupSettingsPageState extends ConsumerState<WakeupSettingsPage> {
       final prefix = dryRun ? '试跑预检' : '试唤醒';
       _toast(reason.isEmpty ? '$prefix：$label' : '$prefix：$label · $reason');
     } catch (e) {
-      _toast('执行失败：$e');
+      _toast(formatUserError(e, prefix: '执行失败'));
     } finally {
       if (mounted) setState(() => _triggering = false);
     }
@@ -1784,10 +1783,11 @@ class _WakeupSettingsPageState extends ConsumerState<WakeupSettingsPage> {
   Widget build(BuildContext context) {
     final p = context.talaria;
     final bottomInset = MediaQuery.viewPaddingOf(context).bottom;
-    final dirty = _hasUnsavedChanges;
+    final dirty = _data?.configured == true && _hasUnsavedChanges;
 
     return SettingsScaffold(
       title: '随机唤醒',
+      dirty: dirty,
       body: _buildBody(context, dirty ? 16 : bottomInset),
       bottomBar: dirty
           ? Container(
@@ -1870,7 +1870,8 @@ class _WakeupSettingsPageState extends ConsumerState<WakeupSettingsPage> {
     return ListView(
       padding: padding,
       children: [
-        _SettingsSection(
+        IgnorePointer(ignoring: !data.configured, child: Opacity(
+          opacity: data.configured ? 1 : .6, child: _SettingsSection(
           children: [
             Row(
               children: [
@@ -1898,7 +1899,7 @@ class _WakeupSettingsPageState extends ConsumerState<WakeupSettingsPage> {
                 ),
                 Switch(
                   value: config.enabled,
-                  onChanged: (value) => _updateConfig((c) => c.copyWith(enabled: value)),
+                  onChanged: !data.configured ? null : (value) => _updateConfig((c) => c.copyWith(enabled: value)),
                 ),
               ],
             ),
@@ -1953,9 +1954,9 @@ class _WakeupSettingsPageState extends ConsumerState<WakeupSettingsPage> {
                   _updateConfig((c) => c.copyWith(maxMessagesPerDay: value)),
             ),
           ],
-        ),
+        ))),
         const SizedBox(height: 14),
-        _buildAdvancedCard(context, config),
+        if (data.configured) _buildAdvancedCard(context, config),
         const SizedBox(height: 18),
         _SettingsSection(
           title: '今日状态',
@@ -1994,10 +1995,11 @@ class _WakeupSettingsPageState extends ConsumerState<WakeupSettingsPage> {
           expanded: _debugExpanded,
           onToggle: () => setState(() => _debugExpanded = !_debugExpanded),
           children: [
-            Row(
+            Wrap(
+              spacing: 10,
+              runSpacing: 8,
               children: [
-                Expanded(
-                  child: OutlinedButton.icon(
+                OutlinedButton.icon(
                     onPressed: _triggering ? null : () => _trigger(dryRun: true, force: false),
                     icon: _triggering
                         ? const SizedBox(
@@ -2008,10 +2010,7 @@ class _WakeupSettingsPageState extends ConsumerState<WakeupSettingsPage> {
                         : const Icon(Icons.fact_check_outlined, size: 17),
                     label: const Text('试跑预检'),
                   ),
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: FilledButton.tonalIcon(
+                FilledButton.tonalIcon(
                     style: FilledButton.styleFrom(
                       backgroundColor: p.surfaceSoft,
                       foregroundColor: p.textPrimary,
@@ -2022,7 +2021,6 @@ class _WakeupSettingsPageState extends ConsumerState<WakeupSettingsPage> {
                     icon: const Icon(Icons.bolt_rounded, size: 17),
                     label: const Text('强制试唤醒一次'),
                   ),
-                ),
               ],
             ),
             Divider(height: 24, color: p.hairline),
@@ -2580,8 +2578,8 @@ class AboutSettingsPage extends ConsumerWidget {
                   borderRadius: BorderRadius.circular(14),
                 ),
                 child: Text(
-                  'REST/SSE：${url.isEmpty ? '—' : url}/api/v1\n'
-                  'MCP：${url.isEmpty ? '—' : url}/mcp',
+                  'REST/SSE：${config.isConfigured ? '$url/api/v1' : '未配置'}\n'
+                  'MCP：${config.isConfigured ? '$url/mcp' : '未配置'}',
                   style: textTheme.labelSmall?.copyWith(
                     color: p.textMuted,
                     fontFamily: 'monospace',

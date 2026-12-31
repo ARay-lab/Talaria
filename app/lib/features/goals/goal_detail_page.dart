@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../core/error_format.dart';
 import '../../core/brand.dart';
 import '../../core/models.dart';
 import '../../core/providers.dart';
@@ -71,16 +72,51 @@ class GoalDetailPage extends ConsumerStatefulWidget {
 }
 
 class _GoalDetailPageState extends ConsumerState<GoalDetailPage> {
+  bool _initial = true;
+  bool _loading = false;
+  bool _more = false;
+  String? _error;
+  String? _errorDetail;
+  bool _retryMore = false;
+
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
-      unawaited(
-        ref.read(goalsControllerProvider.notifier).loadDetail(widget.goalId),
-      );
+      if (mounted) _load();
     });
   }
+
+  Future<void> _load({bool more = false}) async {
+    if (_loading || _more) return;
+    setState(() {
+      _loading = !more;
+      _more = more;
+      _error = null;
+    });
+    try {
+      if (more) {
+        await _controller.loadMoreLogs(widget.goalId);
+      } else {
+        await _controller.loadDetail(widget.goalId, reportFailure: true);
+      }
+    } catch (e) {
+      if (mounted) {
+        _errorDetail = e.toString();
+        _error = formatUserError(e, prefix: more ? '加载更早记录失败' : '加载目标失败');
+        _retryMore = more;
+      }
+    } finally {
+      if (mounted) setState(() => _initial = _loading = _more = false);
+    }
+  }
+
+  Widget _failure() => TalariaFloatingBanner(
+    message: _error!,
+    detail: _errorDetail,
+    onRetry: () => _load(more: _retryMore),
+    onClose: _retryMore ? () => setState(() => _error = null) : null,
+  );
 
   GoalsController get _controller =>
       ref.read(goalsControllerProvider.notifier);
@@ -112,7 +148,7 @@ class _GoalDetailPageState extends ConsumerState<GoalDetailPage> {
       });
       _showMessage(goal.allowProactive ? '已开启静音跟进' : '已关闭静音跟进');
     } catch (e) {
-      _showMessage('更新失败：$e');
+      _showMessage(formatUserError(e, prefix: '更新失败'));
     }
   }
 
@@ -122,7 +158,7 @@ class _GoalDetailPageState extends ConsumerState<GoalDetailPage> {
       await _controller.updateGoal(goal.id, {'status': next});
       _showMessage(next == 'archived' ? '已归档目标' : '已恢复进行中');
     } catch (e) {
-      _showMessage('更新失败：$e');
+      _showMessage(formatUserError(e, prefix: '更新失败'));
     }
   }
 
@@ -134,7 +170,7 @@ class _GoalDetailPageState extends ConsumerState<GoalDetailPage> {
       if (!mounted) return;
       if (Navigator.of(context).canPop()) Navigator.of(context).pop();
     } catch (e) {
-      _showMessage('删除失败：$e');
+      _showMessage(formatUserError(e, prefix: '删除失败'));
     }
   }
 
@@ -166,7 +202,9 @@ class _GoalDetailPageState extends ConsumerState<GoalDetailPage> {
               ),
               Expanded(
                 child: Center(
-                  child: state.loading
+                  child: _error != null
+                      ? _failure()
+                      : _initial || _loading
                       ? const TalariaWingMark(size: 36, animated: true)
                       : Text(
                           '目标不存在或已删除',
@@ -251,7 +289,8 @@ class _GoalDetailPageState extends ConsumerState<GoalDetailPage> {
             ),
           ),
           Expanded(
-            child: ListView(
+            child: RefreshIndicator(onRefresh: _load, child: ListView(
+              physics: const AlwaysScrollableScrollPhysics(),
               key: const ValueKey('goal-detail-list'),
               padding: const EdgeInsets.fromLTRB(20, 6, 20, 28),
               children: [
@@ -373,7 +412,10 @@ class _GoalDetailPageState extends ConsumerState<GoalDetailPage> {
                   ],
                 ),
                 const SizedBox(height: 12),
-                if (logs.isEmpty)
+                if (_error != null && !_retryMore) _failure(),
+                if ((_initial || _loading) && logs.isEmpty)
+                  const Center(child: CircularProgressIndicator())
+                else if (logs.isEmpty && _error == null)
                   Padding(
                     padding: const EdgeInsets.symmetric(vertical: 20),
                     child: Text(
@@ -405,20 +447,19 @@ class _GoalDetailPageState extends ConsumerState<GoalDetailPage> {
                         isLastInGroup: i == group.$2.length - 1,
                       ),
                   ],
+                if (_error != null && _retryMore) _failure(),
                 if (detail?.hasMore == true) ...[
                   const SizedBox(height: 12),
                   Center(
                     child: TextButton(
                       key: const ValueKey('goal-load-more'),
-                      onPressed: () => unawaited(
-                        _controller.loadMoreLogs(widget.goalId),
-                      ),
-                      child: const Text('加载更早记录'),
+                      onPressed: _loading || _more ? null : () => _load(more: true),
+                      child: Text(_more ? '正在加载…' : '加载更早记录'),
                     ),
                   ),
                 ],
               ],
-            ),
+            )),
           ),
         ],
       ),
@@ -435,32 +476,22 @@ class _GoalMoreMenu extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = context.talaria;
+    final menu = GlobalKey<PopupMenuButtonState<String>>();
     return SizedBox(
       width: 48,
       height: 48,
       child: PopupMenuButton<String>(
-        key: const ValueKey('goal-more-menu'),
+        key: menu,
         tooltip: '目标操作',
         padding: EdgeInsets.zero,
         onSelected: onSelected,
-        child: Center(
-          child: Container(
-            width: 42,
-            height: 42,
-            decoration: BoxDecoration(
-              color: p.elevated,
-              shape: BoxShape.circle,
-              border: Border.all(color: p.hairline),
-              boxShadow: p.cardShadow,
-            ),
-            child: Icon(
-              Icons.more_horiz_rounded,
-              color: p.textPrimary,
-              size: 20,
-            ),
-          ),
+        child: FloatingCircleButton(
+          key: const ValueKey('goal-more-menu'),
+          icon: const Icon(Icons.more_horiz_rounded),
+          onPressed: () => menu.currentState?.showButtonMenu(),
         ),
         itemBuilder: (_) => [
+          if (!goal.isArchived)
           PopupMenuItem(
             value: 'proactive',
             child: Row(
@@ -621,7 +652,7 @@ class _FramelessTimelineLogRow extends StatelessWidget {
                       if (log.subgoalTitle != null &&
                           log.subgoalTitle!.isNotEmpty) ...[
                         const SizedBox(width: 6),
-                        Flexible(
+                        Expanded(
                           child: Text(
                             '· ${log.subgoalTitle}',
                             maxLines: 1,
@@ -653,7 +684,7 @@ class _FramelessTimelineLogRow extends StatelessWidget {
                           ),
                         ),
                       ],
-                      const Spacer(),
+                      if (log.subgoalTitle?.isNotEmpty != true) const Spacer(),
                       Text(
                         _logTimeLabel(log.createdAt),
                         style: textTheme.labelSmall?.copyWith(

@@ -5,7 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
-import '../../core/api_client.dart';
+import '../../core/error_format.dart';
 import '../../core/brand.dart';
 import '../../core/config.dart';
 import '../../core/models.dart';
@@ -274,6 +274,7 @@ class MessageBubble extends ConsumerWidget {
                     : const EdgeInsets.fromLTRB(16, 13, 16, 13),
                 decoration: BoxDecoration(
                   color: isError ? p.dangerSoft : p.aiBubble,
+                  border: isError ? Border.all(color: p.danger.withValues(alpha: .22)) : null,
                   borderRadius: radius,
                 ),
                 foregroundDecoration: BoxDecoration(
@@ -1180,31 +1181,40 @@ class _AttachmentImage extends ConsumerWidget {
               ),
             ),
           ),
-          error: (error, _) => failed(error is TalariaApiException ? error.message : '图片加载失败'),
-          data: (bytes) => ConstrainedBox(
-            constraints: BoxConstraints(maxWidth: side),
-            child: AspectRatio(
-              aspectRatio: 1,
+          error: (error, _) => failed(formatUserError(error)),
+          data: (bytes) {
+            final single = maxSize == null;
+            final corners = BorderRadius.circular(radius);
+            return ConstrainedBox(
+              constraints: single
+                  ? BoxConstraints(maxWidth: side, maxHeight: side * 1.6)
+                  : BoxConstraints.tightFor(width: side, height: side),
               child: InkWell(
-                borderRadius: BorderRadius.circular(radius),
+                borderRadius: corners,
                 onTap: () => _openPreview(context, bytes),
-                child: Container(
+                child: DecoratedBox(
+                  position: DecorationPosition.foreground,
                   decoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(radius),
+                    borderRadius: corners,
                     border: Border.all(color: p.hairline),
                   ),
-                  clipBehavior: Clip.antiAlias,
-                  child: Image.memory(
-                    bytes,
-                    cacheWidth: 560,
-                    fit: BoxFit.cover,
-                    semanticLabel: attachment.filename,
-                    errorBuilder: (_, _, _) => failed('无法解码图片'),
+                  child: ClipRRect(
+                    borderRadius: corners,
+                    child: Image.memory(
+                      bytes,
+                      cacheWidth: 560,
+                      fit: single ? BoxFit.contain : BoxFit.cover,
+                      semanticLabel: attachment.filename,
+                      frameBuilder: (_, child, frame, _) => frame == null
+                          ? ColoredBox(color: p.surfaceSoft, child: const AspectRatio(aspectRatio: 1))
+                          : child,
+                      errorBuilder: (_, _, _) => failed('无法解码图片'),
+                    ),
                   ),
                 ),
               ),
-            ),
-          ),
+            );
+          },
         );
   }
 }
@@ -1227,6 +1237,7 @@ class _FileAttachmentTile extends ConsumerWidget {
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
       decoration: BoxDecoration(
         color: onUserBubble ? p.elevated.withValues(alpha: 0.45) : p.elevated,
+        border: Border.all(color: p.hairline),
         borderRadius: BorderRadius.circular(14),
       ),
       child: Row(
@@ -1271,7 +1282,7 @@ class _FileAttachmentTile extends ConsumerWidget {
                   messenger.showSnackBar(const SnackBar(content: Text('附件已保存')));
                 }
               } catch (e) {
-                messenger?.showSnackBar(SnackBar(content: Text('下载失败：$e')));
+                messenger?.showSnackBar(SnackBar(content: Text(formatUserError(e, prefix: '下载失败'))));
               }
             },
           ),

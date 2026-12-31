@@ -629,6 +629,19 @@ class ServerHealthStatus {
   }
 }
 
+String? serverConnectionAnomalyDetail(
+  ServerConnectionStatus status,
+  ServerHealthStatus health, {
+  bool configured = true,
+}) {
+  if (!configured) return null;
+  return switch (status) {
+    ServerConnectionStatus.online => null,
+    ServerConnectionStatus.degraded => hermesHealthLabel(health),
+    ServerConnectionStatus.offline => 'Talaria Server 未连接',
+  };
+}
+
 enum ServerConnectionStatus { online, degraded, offline }
 
 String hermesHealthLabel(ServerHealthStatus health) {
@@ -637,18 +650,12 @@ String hermesHealthLabel(ServerHealthStatus health) {
   if (status.isEmpty || status == 'unknown' || status == 'unreachable') {
     return 'Hermes 未连接';
   }
-  return 'Hermes 异常（${health.hermesStatus}）';
+  return 'Hermes 异常';
 }
 
-String serverConnectionLabel(
-  ServerConnectionStatus status,
-  ServerHealthStatus health,
-) {
-  return switch (status) {
-    ServerConnectionStatus.online => '在线',
-    ServerConnectionStatus.degraded => hermesHealthLabel(health),
-    ServerConnectionStatus.offline => '离线',
-  };
+String serverConnectionTitle(ServerConnectionStatus status, {bool configured = true}) {
+  if (!configured) return '未配置';
+  return status == ServerConnectionStatus.online ? '正常' : '异常';
 }
 
 class WakeupConfig {

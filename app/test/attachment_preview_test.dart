@@ -48,6 +48,65 @@ Future<Uint8List> _makePng(int width, int height) async {
 }
 
 void main() {
+  for (final (width, height) in [(120, 720), (720, 120)]) {
+    testWidgets('single image clip hugs decoded pixels at $width x $height', (tester) async {
+      final bytes = await tester.runAsync(() => _makePng(width, height));
+      final api = _ImageBytesApi(bytes!);
+      addTearDown(api.close);
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [apiProvider.overrideWithValue(api)],
+          child: const MaterialApp(
+            home: Scaffold(
+              body: AttachmentList(
+                attachments: [AttachmentInfo(id: 'photo', filename: 'photo.png', kind: 'image')],
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final image = find.byType(Image);
+      final provider = tester.widget<Image>(image).image;
+      final context = tester.element(image);
+      await tester.runAsync(() => precacheImage(provider, context));
+      await tester.pumpAndSettle();
+      final clip = find.ancestor(of: image, matching: find.byType(ClipRRect)).first;
+      final bounds = tester.getRect(clip);
+      expect(bounds, tester.getRect(find.descendant(of: image, matching: find.byType(RawImage))));
+      expect(bounds.width / bounds.height, closeTo(width / height, .03));
+      expect(bounds.width, lessThanOrEqualTo(216));
+      expect(bounds.height, lessThanOrEqualTo(216 * 1.6));
+    });
+  }
+
+  testWidgets('multiple chat images keep square cover tiles', (tester) async {
+    final bytes = await tester.runAsync(() => _makePng(400, 100));
+    final api = _ImageBytesApi(bytes!);
+    addTearDown(api.close);
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [apiProvider.overrideWithValue(api)],
+        child: const MaterialApp(
+          home: Scaffold(
+            body: AttachmentList(
+              attachments: [
+                AttachmentInfo(id: 'one', filename: 'one.png', kind: 'image'),
+                AttachmentInfo(id: 'two', filename: 'two.png', kind: 'image'),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byType(Image), findsNWidgets(2));
+    for (final image in tester.widgetList<Image>(find.byType(Image))) {
+      expect(image.fit, BoxFit.cover);
+      expect(tester.getSize(find.byWidget(image)), const Size.square(136));
+    }
+  });
+
   testWidgets('legacy images use their ID and failed previews retry only on tap', (tester) async {
     final api = _PreviewApi();
     addTearDown(api.close);
@@ -82,7 +141,7 @@ void main() {
       await tester.pump(const Duration(seconds: 1));
     }
     expect(api.calls, ['abc123']);
-    await tester.tap(find.textContaining('附件鉴权失败'));
+    await tester.tap(find.textContaining('访问令牌无效'));
     await tester.pumpAndSettle();
     expect(api.calls, ['abc123', 'abc123']);
   });
