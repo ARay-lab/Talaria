@@ -7,7 +7,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB.svg)](./server/pyproject.toml)
 [![Flutter](https://img.shields.io/badge/Flutter-Android%20First-02569B.svg)](./app/pubspec.yaml)
-[![Status](https://img.shields.io/badge/Status-Phase%201%20Complete-2EA043.svg)](#路线图)
+[![Status](https://img.shields.io/badge/Status-v1.1%20Active-2EA043.svg)](#路线图)
 
 ---
 
@@ -22,26 +22,30 @@
 
 ## 核心特性
 
-### 已完成（Phase 1）
-- **单一主对话流与侧边栏导航**：去底部多 Tab，打开直接进入主对话；支持通过 `/new` 与 `/compact` 在同一时间线中插入视觉分割线，保留完整历史与 Hindsight 长期记忆。
-- **高质量富内容与执行透明感**：完整 Markdown、代码块高亮与一键复制、可手势横向滚动与全屏查看的宽表格、图片/文件收发，以及可折叠的 Agent 工具执行过程胶囊。
-- **OpenUI 原生流式交互卡片 v1**：借鉴 `thesysdev/openui` 的紧凑行式 DSL 理念，在 Flutter 端原生渲染确认按钮、单选/多选、指标卡、提示卡、链接卡与轻量表单，点击直接回传 Hermes。
-- **指令与回合恢复**　默认支持本地 /new、/status 和 /help。其他指令和上下文压缩需要配置指令桥。新版服务端支持断线恢复、排队和定向停止。
+### 已完成（当前主线 v1.1）
+- **单一主对话流与侧边栏导航**：去底部多 Tab，打开直接进入主对话；支持通过 `/new` 与 `/compact` 在同一时间线中插入视觉分割线，保留完整历史与 Hindsight 长期记忆；支持自定义助手名称与头像。
+- **高质量富内容与执行透明感**：完整 Markdown、代码块高亮与一键复制、可手势横向滚动与全屏查看的宽表格、图片/文件收发、`MEDIA:` 内联媒体自动提取，以及可折叠的 Agent 工具执行过程胶囊。
+- **常规对话内联 OpenUI 卡片 + Composer Action Dock**：借鉴 [`thesysdev/openui`](https://github.com/thesysdev/openui) 的紧凑行式 DSL 理念，不仅支持主动推送与 Feed 卡片，也支持在常规聊天回复中直接输出 ```` ```openui ```` 内联卡片（展示组件留气泡内、交互组件聚合到输入框上方统一提交）。
+- **Hermes 高危工具实时审批**：自动探测 Hermes `/v1/capabilities`，支持时升级至 `/v1/runs` + `/approval`，把高危工具审批请求实时推送到移动端通知与输入框上方 Action Dock（支持单次允许 / 本会话允许 / 拒绝，优先级高于普通交互卡片）。
+- **消息队列控制、断线恢复与指令**：默认支持本地 `/new`、`/status` 与 `/help`（其他指令与上下文压缩可配指令桥）；支持多轮排队管理（调整队列顺序、立即插队发送、定向停止）与服务端断线恢复。
 - **零第三方服务的 Android 主动提醒**：由原生 Kotlin `ForegroundService` 维持 OkHttp WSS 长连接（心跳、指数退避重连、本地 SQLite 游标补拉、分级原生通知渠道），后台不拉起 Flutter 引擎，轻量稳定。
+- **随机唤醒（自主查看窗口）**：服务端内置带静默时段、冷却期、每日配额、概率放行与活跃聊天避让的随机唤醒调度器，复用主 Hermes 实例发起隔离会话，按需主动问候或温和跟进长期目标。
+- **静默 Feed 动态流与自主生成闭环**：绝对静默不弹推送通知；支持短帖展示、来源原文跳转、单图/多图画廊预览与服务端自动封面抓取；内置「喜欢 / 不感兴趣」按主题反馈统计、零维护口味档案、对话内异步触发刷新，以及受未读水位/冷却/每日预算保护的定时自主生成。
+- **长期目标库（Goals）与进展时间线**：支持顶层目标与两层小步子（`active` / `archived` 双状态，无逾期焦虑）、时间线进展日志（`note` / `milestone` / `adjustment` / `review`）、一键引用到主对话，以及向主对话、动态与随机唤醒自动注入轻量目标上下文（提醒调度与 Hermes cron 解耦）。
 - **Android 系统级分享接收**：在浏览器、相册、文件管理器或任意 App 中点击「分享 → Talaria」，通过轻量底部面板一键 **发给助手** 或 **存入空间**。
-- **Feed 动态聚合页**：静默呈现定时简报、个性化短文与非紧急汇总，支持列表摘要与详情全文阅读、「喜欢 / 不感兴趣」口味反馈回流，以及一键**引用到主对话**。
-- **内置 MCP Server 与 Hermes Skill**：通过 Streamable HTTP MCP 暴露 `talaria_send_message`、`talaria_publish_feed` 与 `talaria_list_feed_feedback`，让紧急告警与提醒直达主对话、简报静默进入动态，并持续根据偏好反馈校准内容口味。
+- **内置 MCP Server（11 个工具）与 Hermes Skill**：通过 Streamable HTTP MCP 暴露主动消息、唤醒消息、静默 Feed 发布、偏好与反馈读写、异步动态刷新，以及完整 Goals 读写与日志工具。
 
 ### 后续规划
-- **Phase 2**：动态（Feed）静默化与口味反馈回流、AI 可执行点子提案池（点击即执行、可见进度、自动过期代谢）、长期目标锚点与进展日志（仅进行中/已完成双状态、支持子目标、提醒与 Hermes cron 解耦）、Jetpack Glance Android 桌面小部件、局域网/Tailscale/外网多地址自动切换。
-- **Phase 3**：Spaces 双引擎专属小应用（OpenUI 声明式空间 + 沙盒 Web Mini-App 与 `window.talaria` 原生桥接，如 HomeLab 监控面板）、OpenUI v2 组件，以及桌面端与 iOS 适配。
+- **无痛 Hermes 集成与宿主机演进**：Talaria 服务端统一注入通道 Skill、减少/消除 Hermes 侧手工配置维护、探索基于 ACP 的零配置接入。
+- **Phase 2 剩余项**：AI 可执行点子提案池（Ideas）、Jetpack Glance Android 桌面小部件、局域网 / Tailscale / 外网多地址自动切换、资源库（[#19](https://github.com/ARay-lab/Talaria/issues/19)）与 Hermes 常用配置可视化（[#85](https://github.com/ARay-lab/Talaria/issues/85)）。
+- **Phase 3 与远期方向**：Spaces 双引擎专属小应用（OpenUI 声明式空间 + 沙盒 Web Mini-App 与 `window.talaria` 桥接）、OpenUI v2 组件、电脑 Web 客户端（[#86](https://github.com/ARay-lab/Talaria/issues/86)）、基于 ACP 的多 Agent 适配（[#87](https://github.com/ARay-lab/Talaria/issues/87)），以及桌面端与 iOS 适配。
 
 ## 系统架构
 
 ```mermaid
 flowchart TB
     subgraph Client["Talaria 客户端 (Flutter + Android 原生 Kotlin)"]
-        UI["Flutter UI\n对话 · 动态 · OpenUI 原生渲染器 · 设置"]
+        UI["Flutter UI\n对话 · 动态 · 目标 · OpenUI & 审批 Dock · 设置"]
         Share["Android 系统分享入口\n(ACTION_SEND / SEND_MULTIPLE)"]
         BG["Kotlin 原生后台层\nForegroundService · OkHttp WSS · 原生通知"]
         LocalDB["本地 SQLite 缓存 (Drift)"]
@@ -51,11 +55,11 @@ flowchart TB
     end
 
     subgraph HomeLab["自托管服务端 (HomeLab / VPS)"]
-        Server["Talaria Server (FastAPI + SQLite WAL)\nREST · SSE · WebSocket Hub · 事件日志 · 附件托管"]
-        MCP["Talaria MCP Server\n(/mcp Streamable HTTP)"]
-        Hermes["Hermes Agent\napi_server · Gateway · Cron · Skills · Hindsight"]
-        Server -- "HTTP / SSE (对话与可选指令桥)" --> Hermes
-        Hermes -- "MCP 工具调用 (主动消息与动态发布)" --> MCP
+        Server["Talaria Server (FastAPI + SQLite WAL)\nREST · SSE · WebSocket Hub · 唤醒/动态调度 · 事件日志 · 附件托管"]
+        MCP["Talaria MCP Server\n(/mcp Streamable HTTP · 11 工具)"]
+        Hermes["Hermes Agent\napi_server (/v1/responses & /v1/runs) · Gateway · Cron · Skills · Hindsight"]
+        Server -- "HTTP / SSE (对话 · 审批 · 唤醒 · 动态生成)" --> Hermes
+        Hermes -- "MCP 工具调用 (主动消息 · 动态 · 目标)" --> MCP
         MCP <--> Server
     end
 
@@ -73,7 +77,7 @@ Talaria/
 │   ├── DESIGN.md              # 项目总体架构与产品设计文档
 │   └── superpowers/plans/     # 分阶段实施计划
 ├── server/                    # Talaria Server (Python / FastAPI / SQLite WAL / MCP)
-├── hermes-skill/              # 安装到 Hermes 的 Talaria Skill 与 MCP 配置示例
+├── hermes-skill/              # Skill 迁移说明与可选 MCP 配置示例
 └── app/                       # Flutter 客户端 + Android Kotlin 后台/通知/分享层
 ```
 
@@ -178,9 +182,11 @@ sudo \
 
 更多接口说明、systemd 部署及可选指令桥接配置，见 [`server/README.md`](./server/README.md)。
 
-### 3. 在 Hermes 中接入 MCP 与 Skill
+### 3. 按需接入 Hermes MCP 工具
 
-1. 将 `hermes-skill/` 复制到 Hermes skills 目录（例如 `~/.hermes/skills/talaria/`）。
+Talaria Server 每轮通过 HTTP `instructions` 自动注入渠道规范，无需手动安装 Skill。仅当需要外部 cron 主动推送或直接调用 Talaria 工具时，按以下步骤配置一次 MCP：
+
+1. 若已有 Talaria MCP 配置，请移除旧的 `tools.include` 白名单。
 2. 将 [`hermes-skill/config.example.yaml`](./hermes-skill/config.example.yaml) 合并到 `~/.hermes/config.yaml`：
 
 ```yaml
@@ -233,8 +239,9 @@ cd app/android
 ## 路线图
 
 - [x] **Phase 1**：单一时间线主对话、富文本/横滑表格/代码/附件、工具状态胶囊、OpenUI v1 原生卡片、本地指令与可选指令桥、Kotlin 前台 WSS 保活与原生通知、Android 系统分享、Feed 动态页 v1、Talaria MCP Server 与 Hermes Skill。
-- [ ] **Phase 2**：动态静默化与偏好回流、AI 可执行点子提案池（点击即执行与自动过期）、长期目标锚点与进展日志（解耦提醒调度）、Jetpack Glance Android 桌面小部件、多地址（局域网 / Tailscale / 外网）自动探测切换。
-- [ ] **Phase 3**：Spaces 双引擎专属小应用（OpenUI 空间 + 沙盒 Web Mini-App 与 `window.talaria` 桥接）、OpenUI v2 组件、桌面端与 iOS 适配。
+- [x] **Phase 2（已完成核心）**：静默 Feed 闭环 + 口味档案 + 自主生成 + 配图画廊与自动封面抓取、长期目标库（`active`/`archived`、两层子目标与时间线日志）、随机唤醒调度、常规聊天内联 OpenUI + Composer Action Dock、Hermes 高危工具实时审批、消息队列排序/立即插队发送、`MEDIA:` 内联附件提取。
+- [ ] **Phase 2（剩余项）**：无痛 Hermes 集成（服务端 Skill 注入 / ACP 适配）、AI 可执行点子提案池（Ideas）、Jetpack Glance Android 桌面小部件、多地址（局域网 / Tailscale / 外网）自动探测切换、资源库（#19）。
+- [ ] **Phase 3 与远期**：Spaces 双引擎专属小应用（OpenUI 空间 + 沙盒 Web Mini-App 与 `window.talaria` 桥接）、OpenUI v2 组件、电脑 Web 客户端（#86）、基于 ACP 的多 Agent 适配（#87）、桌面端与 iOS 适配。
 
 ## 致谢
 

@@ -1,9 +1,9 @@
 # Talaria — 独立 Hermes Agent 个人助手客户端设计文档
 
 > **项目代号**：Talaria（赫尔墨斯的飞鞋）  
-> **文档状态**：v1.1 修订（已重梳动态 / 点子 / 目标 / 空间的产品边界）  
-> **目标平台**：Android 优先（原生流畅 + 桌面小部件），架构天然支持未来扩展至 Windows / macOS / Linux / iOS  
-> **部署环境**：自托管 HomeLab（优先适配宿主机直接安装的 Hermes Agent，同时兼容 Docker 通用部署）
+> **文档状态**：v1.2 同步（对齐主线 v1.1 已落地实现：内联 OpenUI、高危工具审批、随机唤醒、动态自主生成与长期目标库）  
+> **目标平台**：Android 优先（原生流畅 + 桌面小部件），架构天然支持未来扩展至 Web / 桌面端 / iOS  
+> **部署环境**：自托管 HomeLab（主推宿主机 `systemd` 直装以与 Hermes 同机无缝集成，同时兼容 Docker 通用部署）
 
 ---
 
@@ -79,9 +79,9 @@ flowchart TB
 ## 3. 与 Hermes Agent 的深度集成设计
 
 ### 3.1 对话与流式执行状态（人 → Hermes）
-- 通过宿主机本地开启的 Hermes `api_server`（默认 `127.0.0.1:8642`）对接。
-- 使用有状态响应接口（如 `POST /v1/responses`）建立持久会话映射，开启 SSE 流式输出。
-- 完整解析并转发 Hermes 的工具执行进度事件（如 `hermes.tool.progress`），在客户端渲染为可折叠的执行状态胶囊（正在检索 Hindsight 记忆、调用工具名称、参数摘要、耗时与结果状态）。
+- 通过宿主机本地开启的 Hermes `api_server`（默认 `127.0.0.1:8642`）对接；自动探测 `GET /v1/capabilities`，支持交互式 runs 时优先走 `POST /v1/runs` + `GET /v1/runs/{id}/events` + `POST /v1/runs/{id}/approval` 承接高危工具实时审批，否则平滑降级至 `POST /v1/responses` SSE。
+- 完整解析并转发 Hermes 的工具执行进度事件（`response.output_item.added/done`、`hermes.tool.progress`）与高危审批事件（`approval.request` / `approval.resolved`），在客户端渲染为可折叠的执行状态胶囊与输入框上方的实时审批 Dock。
+- 常规对话中支持直接输出内联 ```` ```openui ```` 卡片以及 `MEDIA:` 附件标记，由 `Talaria Server` 自动解析、提取与托管。
 
 ### 3.2 全量 Hermes Slash 指令支持（`/new`、`/compact`、`/model`、`/status` 等）
 Talaria **不硬编码阉割指令集**，而是采用 **“动态指令发现 + 全量透传执行”** 机制：
@@ -98,13 +98,14 @@ Talaria **不硬编码阉割指令集**，而是采用 **“动态指令发现 +
 
 | MCP 工具名 | 作用 | 触发效果 |
 | :--- | :--- | :--- |
-| `talaria_send_message` | 主动发送一条消息到主对话流（负责所有需要即时触达的强提醒、紧急告警、到点约定提醒与长任务完成汇报） | 写入主对话 + 按需普通/强系统通知，支持附带 OpenUI 交互卡片 |
-| `talaria_publish_feed` | 发布一条异步产出动态卡片到 Feed（定时简报、结合兴趣/聊天/目标撰写的短文、非紧急巡检汇总） | 写入 Feed 列表 + 未读计数，**默认静默不弹通知** |
-| `talaria_list_feed_feedback` | 读取用户近期对动态的「喜欢 / 不感兴趣」反馈 | 帮助 Hermes 持续校准动态选题、写作口味与简报粒度 |
-| `talaria_list_goals` / `talaria_upsert_goal` / `talaria_append_goal_log` | 读取或维护长期目标与子目标，追加时间线进展日志 | 同步更新 Goals 页面与桌面目标小部件，同时作为动态与点子的显性上下文（**不内置提醒调度**） |
-| `talaria_list_ideas` / `talaria_propose_idea` / `talaria_update_idea` | 读取待选/已划掉提案、结合记忆与目标提出可执行点子，或回写执行结果 | 写入 Ideas 提案池（带可执行意图与过期时间）；用户点击后触发 Hermes 执行并展示进度 |
-| `talaria_manage_space` | 创建、更新或发布一个 Space（OpenUI 声明或 Web Mini-App 包） | 侧边栏动态新增/更新专属空间，承接监控面板、打卡器、收件箱等具体工具需求 |
-| `talaria_space_kv_get` / `talaria_space_kv_set` | 读写指定 Space 的持久化结构化数据 | 驱动 HomeLab 监控面板、打卡器、收件箱等空间实时更新 |
+| `talaria_send_message` | 主动发送一条消息到主对话流（负责所有需要即时触达的强提醒、紧急告警、到点约定提醒与长任务完成汇报） | 写入主对话 + 按需普通/强系统通知，支持附带 OpenUI 交互卡片与 `MEDIA:` 媒体 |
+| `talaria_send_wakeup_message` | 随机唤醒（自主查看窗口）专用消息工具（携带 `wakeup_id` 校验） | 在静默时段/配额/活跃聊天保护下写入单条主动问候消息 |
+| `talaria_publish_feed` | 发布一条异步产出短帖卡片到 Feed（定时简报、个性化短文、非紧急巡检汇总，支持 `topic`、`source_urls`、`attachment_ids`/`media`） | 写入 Feed 列表 + 自动封面抓取 + 未读计数，**始终绝对静默不弹通知** |
+| `talaria_list_feed_feedback` / `talaria_get_feed_preferences` / `talaria_update_feed_preferences` | 读取按主题汇总的「喜欢 / 不感兴趣」反馈，并增量维护零维护动态口味档案（`boost_topics` / `muted_topics` / `style_notes`） | 持续校准动态自主生成与定时简报的内容口味 |
+| `talaria_trigger_feed_refresh` | 用户在主对话中显式要求生成新动态时异步触发后台生成（1–5 条） | 立即返回不阻塞对话，后台静默落库并受每日硬上限保护 |
+| `talaria_list_goals` / `talaria_get_goal` / `talaria_upsert_goal` / `talaria_append_goal_log` | 读取或维护长期目标与两层小步子（`active` / `archived`），追加时间线进展日志 | 同步更新 Goals 页面，并向主对话、动态与随机唤醒提供轻量目标上下文（**不内置提醒调度**） |
+| `talaria_list_ideas` / `talaria_propose_idea` / `talaria_update_idea`（规划中） | 读取待选/已划掉提案、结合记忆与目标提出可执行点子，或回写执行结果 | 写入 Ideas 提案池（带可执行意图与过期时间）；用户点击后触发 Hermes 执行并展示进度 |
+| `talaria_manage_space` / `talaria_space_kv_get` / `talaria_space_kv_set`（规划中） | 创建、更新或发布一个 Space（OpenUI 声明或 Web Mini-App 包）并读写隔离 KV | 侧边栏动态新增/更新专属空间，承接监控面板、打卡器、收件箱等具体工具需求 |
 
 > **可选增强**：如希望保留现有 Hermes `cron` 任务而不修改其提示词，可在 `~/.hermes/plugins/` 中放置一个极薄的 `talaria` Gateway Platform Adapter，将静默类简报转交 `Talaria Server` 的 Feed 接口，将需要即时触达的提醒/告警转交 `talaria_send_message`。
 
@@ -176,7 +177,7 @@ Talaria **不硬编码阉割指令集**，而是采用 **“动态指令发现 +
   - **点下去就真的开始做**：每张点子卡片绑定明确的执行意图（`action_prompt`）。用户点「去做吧」后，直接提交给 Hermes 后台执行，并在卡片上实时呈现执行进度（运行中 / 已完成），完成后可一键直达对话交付结果或新创建的 Space。
   - **自动代谢、零积压负担**：不喜欢的卡片支持**长按划掉（Dismiss）**并记录负反馈供 Hermes 学习；卡片自带过期时间（`expires_at`，如默认 7 天），过期未采纳自动清理，不变成压迫感十足的任务清单。用户也可以随时在主对话里说“给我想几个点子”即时触发生成。
 - **Goals（目标 · 长期锚点与陪伴日志）**：
-  - **极简反焦虑状态**：目标承载想长期推进的事（如「控制体重」「长期写作」），**仅保留「进行中（active）」和「已完成（completed）」两种状态**。想休息或暂缓时无需删除，也不设“暂停/失败/逾期”状态，只需暂停对应的外部提醒或在目标里记一笔“这周先歇歇”。
+  - **极简反焦虑状态**：目标承载想长期推进的事（如「控制体重」「长期写作」），**仅保留「进行中（`active`）」和「已归档（`archived`）」两种状态**（接口兼容旧版 `completed` 输入并映射为 `archived`）。想休息或暂缓时无需删除，也不设“暂停/失败/逾期”状态，只需归档或暂停对应的外部提醒。
   - **进展日志 + 子目标拆分（弱化硬性进度条）**：核心是按时间线沉淀的**进展日志（Goal Logs）**（比如哪天晚餐吃了什么、有没有散步、阶段复盘）以及**大目标拆成小目标（子目标）**；数值进度条设为可选项，仅适合量化目标时使用。
   - **创建与联动**：点 `+` 切回主 Chat 进行对话式共建，聊清方向后由 Hermes 调用 MCP 落库。目标不仅给人看，更作为 **Hermes 的显性长期上下文**——自动影响动态选题与点子提案。
   - **彻底解耦自动调度**：**目标本身不会自动干活、不内置定时调度器**。定时提醒与周期复盘完全由用户与 Hermes 另行约定的 `cron` 任务或外部待办提醒工具负责，避免目标字段与真实调度状态脱节。
@@ -233,8 +234,11 @@ Talaria **不硬编码阉割指令集**，而是采用 **“动态指令发现 +
 - `context_segments`：上下文段落记录（对应 `/new` 与 `/compact` 产生的 Hermes session 映射与视觉分割线）
 - `attachments`：图片与文件元信息及本地存储路径（含缩略图）
 - `feed_items`：静默异步动态流（`id`, `title`, `summary`, `content_md`, `openui_dsl`, `media_json`, `source_tag`, `priority`, `is_read`, `feedback` [`like`/`dislike`/null], `is_archived`, `created_at`, `updated_at`）
-- `goals`：长期目标主表（`id`, `parent_id` [支持大目标拆子目标], `category`, `title`, `description`, `status` [`active`/`completed`], `progress` [可空，仅量化型目标使用], `created_at`, `updated_at`；**不内置调度字段**）
-- `goal_logs`：目标时间线进展日志（`id`, `goal_id`, `content_md`, `author` [`user`/`agent`], `created_at`）
+- `goals`：长期目标主表（`id`, `parent_id` [支持大目标拆子目标], `category`, `title`, `description`, `status` [`active`/`archived`], `progress` [可空，仅量化型目标使用], `allow_proactive`, `created_at`, `updated_at`；**不内置调度字段**）
+- `goal_logs`：目标时间线进展日志（`id`, `goal_id`, `content_md`, `author` [`user`/`agent`], `entry_type` [`note`/`milestone`/`adjustment`/`review`], `created_at`）
+- `turns` & `turn_approvals`：服务端持久化的回合队列、排队顺序（`queue_order`）、上游运行标识（`response_id`）及高危工具审批记录
+- `wakeup_state` / `wakeup_logs` / `wakeup_manual_receipts`：随机唤醒状态、历史日志与手动触发幂等凭证
+- `feed_autonomous_runs` & `app_settings`：动态自主生成执行记录、零维护口味档案、随机唤醒配置与段级上下文注入标记
 - `ideas`：AI 单向可执行提案池（`id`, `title`, `pitch`, `reason`, `action_prompt`, `status` [`proposed`/`running`/`done`/`dismissed`/`expired`], `turn_id` [关联执行中的后台回合], `result_ref` [产出消息或 Space 引用], `expires_at`, `created_at`, `updated_at`）
 - `spaces` & `space_kv`：空间元数据（`type` [openui/webapp/external], `bundle_path`, `icon`, `pinned`, `order`）及各空间隔离的 KV/JSON 数据存储
 - `events`：全局有序事件日志（`event_id`, `type`, `payload_json`, `created_at`），支撑 WSS 推送与断线游标补拉
@@ -287,35 +291,23 @@ Talaria/
 
 ---
 
-## 8. 分阶段实施路线图
+## 8. 分阶段实施路线图与当前进展
 
-### Phase 1：核心闭环（全面替代微信，每天爽用）
-- **服务端**：搭建 `Talaria Server`（FastAPI + SQLite + WSS 事件流），打通宿主机 Hermes `api_server`、全量 Slash 指令透传，以及首批 MCP 工具（`talaria_send_message`、`talaria_publish_feed`）。
-- **Android 客户端**：
-  - 侧边栏导航 + 打开即进的单一连续主 Chat（支持深/浅色模式、自定义助手头像与名字）。
-  - 富文本体验：Markdown、横滑/全屏表格、高亮代码块、图片/文件收发、可折叠工具状态胶囊、`/` 指令自动补全、上下文压缩/新段落分割线。
-  - **OpenUI 原生渲染器 v1**：支持首批高频交互卡片（确认按钮、单选/多选、指标卡、链接卡、列表卡）。
-  - **Kotlin 后台保活服务 + 原生通知提醒 + 断线补拉**（零第三方推送）。
-  - **Android 系统分享接收（Share Sheet）**：一键把链接、文字、图片、文件发给 Hermes。
-  - **Feed 动态页 v1**：展示定时任务与主动信息流，支持一键引用到主对话。
+### Phase 1（已完成）：核心闭环
+- 服务端 FastAPI + SQLite WAL + WSS 事件流、Hermes `api_server` 对接、MCP Server、基础 Slash 指令与可选指令桥；
+- Android Flutter 客户端（单时间线主对话、富文本/横滑表格/代码块/附件、工具状态胶囊、OpenUI v1 原生卡片、Kotlin 前台 WSS 保活与原生通知、Android 系统分享、Feed v1）。
 
-### Phase 2：个人助手进化（静默动态闭环、可执行点子、长期目标与桌面生态）
-- **Feed 动态流收敛**：彻底静默不弹通知、移除系统分享混入、补齐「喜欢 / 不感兴趣」口味反馈回流给 Hermes/Hindsight，以及列表摘要 + 详情阅读体验。
-- **Ideas 可执行提案池**：纯 AI 提案（结合记忆、对话与活跃目标）、点下直接触发 Hermes 后台执行并展示进度、长按划掉负反馈与到期自动过期代谢。
-- **Goals 长期锚点与陪伴日志**：仅「进行中 / 已完成」双状态、时间线进展日志、子目标拆分与对话式共建，提醒调度完全解耦交由 Hermes `cron` 或外部工具，同时向动态与点子提供显性长期上下文。
-- **Android 桌面小部件（Jetpack Glance）**：快捷开口、最新动态/任务状态、长期目标三款小部件。
-- **多地址自动切换**：局域网直连、Tailscale、外网穿透智能切换优化。
+### Phase 2（核心功能已上线，部分体验持续演进）
+- **已上线**：
+  - **静默 Feed 闭环与自主生成**：绝对静默、短帖化与原文链接、配图画廊与自动封面抓取、按主题「喜欢 / 不感兴趣」反馈、零维护口味档案、对话内异步触发刷新与定时自主生成；
+  - **长期目标库（Goals）**：`active` / `archived` 双状态、两层子目标、时间线进展日志与对话/动态/唤醒联动上下文；
+  - **随机唤醒（自主查看窗口）**：服务端定时预检、静默时段/冷却/配额/活跃聊天保护；
+  - **常规对话内联 OpenUI + Composer Action Dock + Hermes 高危工具审批**：普通回复内联卡片、输入框上方统一交互与审批面板、消息队列排序与立即插队发送、`MEDIA:` 内联媒体提取。
+- **进行中 / 待完成**：
+  - **无痛 Hermes 集成**：服务端统一注入 Channel Skill、减少/消除 Hermes 侧手工配置与漂移、面向宿主机 `systemd` 部署推进基于 ACP 的零配置接入；
+  - **Ideas 可执行提案池**、**Android 桌面小部件（Jetpack Glance）**、**多地址自动切换**、**统一资源库（#19）**。
 
-### Phase 3：无限扩展与跨端（Spaces 迷你应用 + 桌面/iOS）
-- **Spaces 双引擎**：上线 OpenUI 声明式空间 + 沙盒 Web Mini-App 空间（`window.talaria` 桥接 + Hermes 自动创建/迭代空间 Skill），以 HomeLab 监控面板作为首个标杆空间验证。
-- **OpenUI 渲染器 v2**：扩展图表、轻量表单、多标签页等高阶组件。
-- **跨端适配**：桌面端（Windows / macOS / Linux）常驻侧边栏布局适配与打包，后续按需推进 iOS 端。
-
----
-
-## 9. 进入 Phase 1 开发前的技术核验清单
-
-在正式动手写第一行代码前，建议先在当前 HomeLab 宿主机上花 5 分钟确认以下三项环境细节，以便后端适配层一次写准：
-1. **Hermes 版本与 `api_server` 端点核验**：确认当前宿主机安装的 Hermes 版本是否已启用 `API_SERVER_ENABLED=true`，以及 `/v1/responses`、工具进度 SSE 事件与 `/api/commands` 的实际返回格式（决定是否需要同步编写极薄的 Gateway 指令桥接插件）。
-2. **MCP 接入方式核验**：确认当前 Hermes 配置（`~/.hermes/config.yaml`）支持的 MCP 传输模式（Streamable HTTP / SSE / stdio），使 `Talaria MCP Server` 直接采用原生最稳的方式挂载。
-3. **Android 机型与本地开发环境**：确认日常主力 Android 机型/系统版本（方便针对性优化前台服务保活文案与通知渠道），以及开发机的 Flutter / Android SDK 环境是否就绪。
+### Phase 3 与远期规划
+- **Spaces 双引擎**：OpenUI 声明式空间 + 沙盒 Web Mini-App 空间（`window.talaria` 桥接），以 HomeLab 监控面板作为首个标杆空间验证。
+- **OpenUI 渲染器 v2**：扩展图表、多标签页等高阶组件。
+- **电脑 Web 端与多 Agent 适配**：提供面向电脑浏览器的 Talaria Web 客户端（#86），并在服务端运行时抽象基础上支持基于 ACP 等协议接入 Hermes 之外的其他 Agent（#87），后续按需推进桌面端与 iOS 端。

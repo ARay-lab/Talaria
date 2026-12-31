@@ -9,6 +9,7 @@ import os
 import uuid
 from contextlib import asynccontextmanager, suppress
 from contextvars import ContextVar
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
@@ -35,6 +36,7 @@ from .media_extract import (
     process_media_text,
 )
 from .openui import TALARIA_CHANNEL_HINT, TALARIA_CHANNEL_HINT_SIGNATURE
+from .runtime import AgentRuntime, RuntimeCapabilities
 from .schemas import normalize_feed_media, normalize_topic, normalize_source_urls
 from .turns import ChatService, Conflict
 from .wakeup import WakeupService
@@ -64,7 +66,7 @@ class Services:
         settings: Settings,
         repo: Repository,
         bus: EventBus,
-        hermes: Any,
+        hermes: AgentRuntime,
         commands: Any,
     ) -> None:
         self.settings = settings
@@ -83,6 +85,53 @@ class Services:
         self._health_state: dict[str, Any] = {"status": "unknown", "reachable": False}
         self._health_initialized = False
         self._health_task: asyncio.Task | None = None
+        self._diagnostics_lock = asyncio.Lock()
+        self._diagnostics_until = 0.0
+        self._diagnostics_runtime: AgentRuntime | None = None
+        self._diagnostics: dict[str, Any] = {}
+        self._mcp = {"seen": False, "last_seen_at": None, "request_count": 0, "last_method": None}
+
+    def observe_mcp(self, method: str) -> None:
+        self._mcp.update(
+            seen=True, last_seen_at=utc_now(), request_count=self._mcp["request_count"] + 1,
+            last_method=method if method in {"GET", "POST", "DELETE"} else "OTHER",
+        )
+
+    async def hermes_diagnostics(self) -> dict[str, Any]:
+        async with self._diagnostics_lock:
+            clock = asyncio.get_running_loop().time
+            runtime = self.hermes
+            if runtime is not self._diagnostics_runtime or clock() >= self._diagnostics_until:
+                async def probe(name: str):
+                    try:
+                        async with asyncio.timeout(2):
+                            return await getattr(runtime, name)()
+                    except Exception:
+                        # Never include upstream error bodies or headers in diagnostics.
+                        return None
+
+                caps, models, skills = await asyncio.gather(
+                    probe("capabilities"), probe("list_models"), probe("list_skills")
+                )
+                model = self.settings.hermes_model
+                valid = model in models if isinstance(models, list) else None
+                warnings = []
+                if valid is False:
+                    warnings.append("配置模型未出现在 Hermes 模型列表中，请核对模型名称。")
+                if isinstance(skills, list) and any(
+                    isinstance(name, str) and name.casefold() == "talaria" for name in skills
+                ):
+                    warnings.append("Hermes 本地 talaria Skill 可能与服务端注入规则冲突，建议检查旧配置。")
+                self._diagnostics = {
+                    "transport": "http",
+                    "capabilities": asdict(caps) if isinstance(caps, RuntimeCapabilities) else {},
+                    "configured_model": model,
+                    "model_valid": valid,
+                    "warnings": warnings,
+                }
+                self._diagnostics_runtime = runtime
+                self._diagnostics_until = clock() + 60
+            return {**self._diagnostics, "mcp": dict(self._mcp)}
 
     async def close(self) -> None:
         await self.stop_health_monitor()
@@ -209,7 +258,7 @@ class Services:
             async with self.repo.db.transaction() as conn:
                 new_segment = await self.repo.create_segment()
                 await conn.execute(
-                    "INSERT INTO segment_keys VALUES (?,?)",
+                    "INSERT INTO segment_keys(segment_id, session_key) VALUES (?,?)",
                     (
                         new_segment["id"],
                         self.settings.hermes_session_key + "-" + new_segment["external_id"],
@@ -849,6 +898,7 @@ class Services:
                 "health": health,
                 "model": self.settings.hermes_model,
                 "command_count": len(await self.list_commands()),
+                "diagnostics": await self.hermes_diagnostics(),
             },
         }
 
@@ -1575,7 +1625,7 @@ class Services:
         await self.repo.set_app_setting(f"goal_index_injected::{int(segment_id)}", signature)
 
     async def channel_hint_for_segment(self, segment_id: int) -> tuple[str, str] | None:
-        """Return the minimal Talaria channel capability hint once per segment."""
+        """Legacy compatibility for turns persisted before native instructions."""
         key = f"channel_hint_injected::{int(segment_id)}"
         previous = await self.repo.get_app_setting(key)
         if previous == TALARIA_CHANNEL_HINT_SIGNATURE:

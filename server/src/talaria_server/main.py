@@ -33,7 +33,8 @@ logger = logging.getLogger("talaria.main")
 class McpBearerMiddleware:
     """Pure ASGI auth guard for the MCP Streamable HTTP endpoint."""
 
-    def __init__(self, app, token: str):
+    def __init__(self, app, token: str, services_ref: dict[str, Services]):
+        self.services_ref = services_ref
         self.app = app
         self.token = token
 
@@ -50,6 +51,7 @@ class McpBearerMiddleware:
                 )
                 await response(scope, receive, send)
                 return
+            self.services_ref["services"].observe_mcp(scope.get("method", ""))
         await self.app(scope, receive, send)
 
 
@@ -128,9 +130,22 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             await services.close()
             await db.close()
             raise mcp_errors[0]
+
+        async def log_diagnostics() -> None:
+            result = await services.hermes_diagnostics()
+            logger.info(
+                "Hermes transport=%s capabilities=%s model_valid=%s mcp_seen=%s warnings=%s",
+                result["transport"], result["capabilities"], result["model_valid"],
+                result["mcp"]["seen"], result["warnings"],
+            )
+
+        diagnostics_task = asyncio.create_task(log_diagnostics())
         try:
             yield
         finally:
+            diagnostics_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await diagnostics_task
             mcp_stop.set()
             with suppress(Exception):
                 await mcp_task
@@ -141,7 +156,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.settings = settings
     # Bind authentication to the matched route, including behind a URL prefix.
     for route in mcp_asgi.routes:
-        route.app = McpBearerMiddleware(route.app, settings.talaria_token)
+        route.app = McpBearerMiddleware(route.app, settings.talaria_token, services_ref)
         app.router.routes.append(route)
 
     for router in (

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 from datetime import datetime
 from pathlib import Path
@@ -137,8 +138,9 @@ async def test_proactive_message_image_attachment_and_notification_body(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("via_json", [False, True])
 async def test_wakeup_message_path_receives_extracted_attachments(
-    app, settings, tmp_path
+    app, settings, tmp_path, via_json
 ):
     services = app.state.services
     allowed = _prepare_root(settings, tmp_path)
@@ -148,7 +150,9 @@ async def test_wakeup_message_path_receives_extracted_attachments(
     await _configure(services)
     captured = []
 
-    async def turn(prompt, *, conversation, session_key):
+    async def turn(prompt, *, conversation, session_key, instructions=None):
+        if via_json:
+            return json.dumps({"action": "send", "text": f"MEDIA:{image}"})
         captured.append(await services.publish_proactive_message(
             f"MEDIA:{image}", wakeup_id=conversation
         ))
@@ -156,7 +160,11 @@ async def test_wakeup_message_path_receives_extracted_attachments(
     fake.wakeup_turn = turn
     log = await services.wakeup.check_and_wake()
     assert log["outcome"] == "woken_sent"
-    message, event = captured[0]
+    if via_json:
+        message = await services.repo.get_message(log["sent_message_id"])
+        event, = await services.repo.list_events(0)
+    else:
+        message, event = captured[0]
     assert message["id"] == log["sent_message_id"]
     assert message["content_md"] == ""
     attachment = message["attachments"][0]

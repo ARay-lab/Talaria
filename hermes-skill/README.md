@@ -1,14 +1,9 @@
-# Talaria Hermes Skill
+# Talaria and Hermes
 
-Install this skill into your Hermes Agent so it knows when and how to call the
-Talaria MCP tools.
-
-## Install
-
-Copy this directory into your Hermes skills directory (for example
-`~/.hermes/skills/talaria/`) or install it through your normal Hermes skill
-workflow. The skill is named `talaria` and pairs with the MCP server named
-`talaria` in `~/.hermes/config.yaml`.
+Talaria Server sends versioned channel rules through top-level HTTP
+`instructions` on every chat, wakeup and Feed generation request. Skip manual
+`SKILL.md` installation. Review any old local `talaria` skill for conflicts.
+Chat, inline OpenUI, JSON wakeups and automatic Feed generation work without MCP.
 
 ## 1. Enable Hermes api_server
 
@@ -27,7 +22,11 @@ Start/restart the gateway (`hermes gateway`) and verify:
 curl http://127.0.0.1:8642/health
 ```
 
-## 2. Register the Talaria MCP server
+## 2. Optional MCP tools
+
+Register MCP once for external cron delivery or HTTP sessions that need direct
+Talaria tool calls (including older installations). Instructions alone grant no tools.
+Remove any old `tools.include` allowlist so newly registered tools are available.
 
 See `config.example.yaml` and merge into `~/.hermes/config.yaml`:
 
@@ -40,26 +39,15 @@ mcp_servers:
     timeout: 120
 ```
 
-Hermes exposes these tools to the agent as:
-
-- `mcp__talaria__talaria_send_message`
-- `mcp__talaria__talaria_send_wakeup_message`
-- `mcp__talaria__talaria_publish_feed`
-- `mcp__talaria__talaria_list_feed_feedback`
-
-Autonomous check-ins reuse this same main Hermes instance and `/mcp` endpoint
-with zero extra setup — just ensure Hermes has loaded the `talaria` MCP server
-(including `talaria_send_wakeup_message`).
-
-Reload MCP after config changes with `/reload mcp` in Hermes (or restart the gateway).
-If you previously copied `tools.include` from an older `config.example.yaml`, make
-sure `talaria_send_wakeup_message` and `talaria_list_feed_feedback` are listed in
-`tools.include` and run `/reload mcp`.
+Reload with `/reload mcp` or restart the gateway. Check
+`GET /api/v1/profile` under `server.diagnostics` for model validation, capabilities,
+legacy skill warnings and authenticated MCP activity. Activity is process-local
+and does not confirm that a specific tool was discovered.
 
 ## 3. Optional command bridge / manifest
 
 Current Hermes `api_server` does not expose an HTTP command registry endpoint.
-Talaria still forwards every slash command unchanged. To provide richer command
+To provide richer command
 metadata and native command execution:
 
 - Set `TALARIA_COMMANDS_FILE` on Talaria Server to a JSON manifest exported from
@@ -69,10 +57,8 @@ metadata and native command execution:
   - `POST /api/commands/exec` with `{"command": "/status", "message_id": "..."}` →
     `{"reply": "markdown result", "message": {"content_md": "..."}}`
 
-Without a bridge, `/new` rotates the Talaria context segment locally (new
-Hermes conversation id), `/compact` forwards `/compact` to Hermes and inserts the
-compressed divider, and every other `/xxx` is sent verbatim through
-`/v1/responses`.
+Without a bridge, Talaria handles `/new`, `/status` and `/help` locally.
+Other commands require the bridge.
 
 ## 4. Optional cron delivery bridge
 
@@ -85,7 +71,7 @@ adapter that POSTs cron results to:
   with header `Authorization: Bearer <TALARIA_TOKEN>` and JSON body
   `{"title": "...", "summary": "...", "content_md": "...", "source_tag": "cron", "priority": "important"}`.
 
-## Verification
+## Verification with MCP enabled
 
 1. Start Talaria Server with `TALARIA_TOKEN` and `HERMES_API_KEY`.
 2. In Hermes, ask the agent to use `talaria_publish_feed` to publish a test briefing.

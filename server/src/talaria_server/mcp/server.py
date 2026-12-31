@@ -21,34 +21,14 @@ from .tools import (
 def create_mcp_server(services_ref: dict[str, Services]) -> MCPServer:
     mcp = MCPServer(
         name="talaria",
-        instructions=(
-            "Talaria tools let Hermes reach the user in the main chat timeline or "
-            "publish silent asynchronous Feed items. Use talaria_send_message for all "
-            "urgent alerts, monitor threshold breaches, due reminders, and completed "
-            "long-task reports that need immediate attention. Use talaria_publish_feed "
-            "for silent scheduled briefings, personalized essays/digests, and "
-            "non-urgent inspection summaries. Feed items are always silent and never "
-            "trigger push notifications. Use talaria_list_feed_feedback, "
-            "talaria_get_feed_preferences and talaria_update_feed_preferences to read "
-            "and incrementally adjust the user's dynamic taste profile, and use "
-            "talaria_trigger_feed_refresh when the user explicitly asks in chat to "
-            "generate a few Feed items asynchronously. "
-            "Use talaria_list_goals / talaria_get_goal / talaria_upsert_goal / "
-            "talaria_append_goal_log to maintain the user's long-term goal context "
-            "library (only active and archived statuses) and timeline logs; archive "
-            "progress from normal chat proactively when relevant."
-        ),
+        instructions="Talaria chat delivery, silent Feed publishing and goal management.",
     )
 
     @mcp.tool(
         name="talaria_send_message",
         description=(
-            "Send a proactive assistant message into Talaria's single continuous chat "
-            "timeline. Use for urgent alerts, monitor threshold breaches, scheduled "
-            "reminders, and completed background task reports. Optionally attach an "
-            "OpenUI Lang DSL card and choose a notification level (silent, normal, "
-            "important, urgent). Never use for autonomous check-ins. "
-            "Use talaria_send_wakeup_message for those."
+            "Send proactive chat with optional OpenUI and silent/normal/important/urgent "
+            "notification. For check-ins use talaria_send_wakeup_message."
         ),
     )
     async def talaria_send_message(
@@ -90,19 +70,8 @@ def create_mcp_server(services_ref: dict[str, Services]) -> MCPServer:
     @mcp.tool(
         name="talaria_publish_feed",
         description=(
-            "Publish a quiet asynchronous short post to Talaria's Feed timeline "
-            "(2-4 concise natural sentences that stand on their own; scheduled "
-            "briefings, personalized short updates, and non-urgent summaries). "
-            "Optionally set topic (a consistent category such as 'health' or 'ai') "
-            "so per-topic like/dislike feedback can be tracked. Provide real "
-            "clickable source URLs in source_urls (http/https) for external news; "
-            "attach uploaded images by passing attachment_ids, or external/site "
-            "media items via media (only http(s) URLs or /api/v1/attachments/... "
-            "paths are allowed). When media is empty the server automatically tries "
-            "to extract and localize a cover image from source_urls. Defaults to "
-            "notify_level='silent' (unread badge only, no push alert); always use "
-            "talaria_send_message instead for urgent alerts, threshold breaches, or "
-            "time-sensitive reminders."
+            "Publish a silent Feed post with optional topic, http/https source_urls, "
+            "attachment_ids or media. For alerts use talaria_send_message."
         ),
     )
     async def talaria_publish_feed(

@@ -9,15 +9,3 @@ mcp_servers:
     tools:
       resources: false
       prompts: false
-      include:
-        - talaria_send_message
-        - talaria_send_wakeup_message
-        - talaria_publish_feed
-        - talaria_list_feed_feedback
-        - talaria_get_feed_preferences
-        - talaria_update_feed_preferences
-        - talaria_trigger_feed_refresh
-        - talaria_list_goals
-        - talaria_get_goal
-        - talaria_upsert_goal
-        - talaria_append_goal_log

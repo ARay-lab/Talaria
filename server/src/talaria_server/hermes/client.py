@@ -10,6 +10,7 @@ from typing import Any, AsyncIterator
 import httpx
 
 from talaria_server.config import Settings
+from talaria_server.runtime import RuntimeCapabilities
 
 from .parser import HermesEvent, HermesParserState, iter_hermes_events, normalize_approval_request
 
@@ -210,6 +211,7 @@ class HermesClient:
         if settings.hermes_api_key:
             headers["Authorization"] = f"Bearer {settings.hermes_api_key}"
         self._owns_client = client is None
+        self._capabilities_cache: dict[str, Any] | None = None
         self._supports_runs_cache: bool | None = None
         self._client = client or httpx.AsyncClient(
             base_url=settings.hermes_base_url.rstrip("/"),
@@ -379,31 +381,54 @@ class HermesClient:
             converted_messages.append({"role": msg.get("role", "user"), "content": parts})
         return converted_messages
 
-    async def supports_interactive_runs(self) -> bool:
-        """Probe Hermes /v1/capabilities for interactive /v1/runs + approval support."""
-        if self._supports_runs_cache is not None:
-            return self._supports_runs_cache
+    async def get_capabilities(self) -> dict[str, Any] | None:
+        if self._capabilities_cache is None:
+            try:
+                response = await self._client.get("/v1/capabilities", timeout=4.0)
+                if response.status_code in {404, 405, 501}:
+                    self._supports_runs_cache = False
+                    return None
+                response.raise_for_status()
+                data = response.json()
+            except (httpx.HTTPError, ValueError):
+                return None
+            if isinstance(data, dict):
+                self._capabilities_cache = data
+        return self._capabilities_cache
+
+    async def list_skills(self) -> list[str] | None:
         try:
-            response = await self._client.get("/v1/capabilities", timeout=4.0)
-        except (httpx.HTTPError, ValueError):
-            return False
-        if response.status_code in {404, 405, 501}:
-            self._supports_runs_cache = False
-            return False
-        if response.status_code != 200:
-            return False
-        try:
+            response = await self._client.get("/v1/skills", timeout=4.0)
+            response.raise_for_status()
             data = response.json()
-        except ValueError:
-            return False
-        features = data.get("features") if isinstance(data, dict) else None
-        supported = bool(
-            isinstance(features, dict)
-            and features.get("run_approval_response")
-            and features.get("run_events_sse")
+        except (httpx.HTTPError, ValueError):
+            return None
+        items = data.get("data", data.get("skills")) if isinstance(data, dict) else data
+        if not isinstance(items, list):
+            return None
+        names = [item.get("name", item.get("id")) if isinstance(item, dict) else item
+                 for item in items]
+        return [name for name in names if isinstance(name, str)]
+
+    async def supports_interactive_runs(self) -> bool:
+        if self._supports_runs_cache is None:
+            data = await self.get_capabilities()
+            if data is None:
+                return False
+            features = data.get("features")
+            self._supports_runs_cache = bool(
+                isinstance(features, dict)
+                and features.get("run_approval_response")
+                and features.get("run_events_sse")
+            )
+        return self._supports_runs_cache
+
+    async def capabilities(self) -> RuntimeCapabilities:
+        return RuntimeCapabilities(
+            reliable_recovery=True, native_system_instructions=True,
+            interactive_approvals=await self.supports_interactive_runs(),
+            isolated_oneshot=True,
         )
-        self._supports_runs_cache = supported
-        return supported
 
     async def _pending_run_prompts(
         self, run_id: str, state: HermesParserState
@@ -435,6 +460,7 @@ class HermesClient:
         goal_index: str | None = None,
         channel_hint: str | None = None,
         session_key: str | None = None,
+        instructions: str | None = None,
     ) -> AsyncIterator[HermesEvent]:
         run_input = await asyncio.to_thread(
             self._build_runs_input,
@@ -451,6 +477,8 @@ class HermesClient:
             # /runs loads the transcript declared by X-Hermes-Session-Key.
             # An explicit session_id would bypass existing /responses sessions.
         }
+        if instructions:
+            payload["instructions"] = instructions
         headers = {
             "X-Hermes-Session-Key": session_key or self.settings.hermes_session_key,
             "Idempotency-Key": f"talaria-{segment_external_id}-{message_id}",
@@ -477,6 +505,7 @@ class HermesClient:
             async for event in self.stream_turn(
                 text, segment_external_id=segment_external_id, message_id=message_id,
                 quote=quote, attachments=attachments, proactive_context=proactive_context,
+                instructions=instructions,
                 goal_index=goal_index, channel_hint=channel_hint, session_key=session_key,
             ):
                 yield event
@@ -548,6 +577,7 @@ class HermesClient:
         channel_hint: str | None = None,
         session_key: str | None = None,
         interactive_approvals: bool = False,
+        instructions: str | None = None,
     ) -> AsyncIterator[HermesEvent]:
         if interactive_approvals and await self.supports_interactive_runs():
             async for event in self._stream_interactive_run(
@@ -560,6 +590,7 @@ class HermesClient:
                 goal_index=goal_index,
                 channel_hint=channel_hint,
                 session_key=session_key,
+                instructions=instructions,
             ):
                 yield event
             return
@@ -579,6 +610,8 @@ class HermesClient:
             "store": True,
             "conversation": f"talaria-{segment_external_id}",
         }
+        if instructions:
+            payload["instructions"] = instructions
         headers = {
             "Accept": "text/event-stream",
             "X-Hermes-Session-Key": session_key or self.settings.hermes_session_key,
@@ -672,6 +705,7 @@ class HermesClient:
         *,
         conversation: str,
         session_key: str,
+        instructions: str | None = None,
     ) -> str:
         """Run a one-off lightweight Hermes session for autonomous wakeups.
 
@@ -685,6 +719,8 @@ class HermesClient:
             "store": False,
             "conversation": conversation,
         }
+        if instructions:
+            payload["instructions"] = instructions
         headers = {
             "Accept": "text/event-stream",
             "X-Hermes-Session-Key": session_key,
@@ -713,6 +749,7 @@ class HermesClient:
         *,
         conversation: str,
         session_key: str,
+        instructions: str | None = None,
     ) -> str:
         """Run an isolated silent session that returns candidate Feed JSON."""
         payload = {
@@ -722,6 +759,8 @@ class HermesClient:
             "store": False,
             "conversation": conversation,
         }
+        if instructions:
+            payload["instructions"] = instructions
         headers = {
             "Accept": "text/event-stream",
             "X-Hermes-Session-Key": session_key,

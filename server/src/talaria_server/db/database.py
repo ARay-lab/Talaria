@@ -119,6 +119,14 @@ class Database:
             )
 
     async def _migrate(self, conn: aiosqlite.Connection) -> None:
+        keys = await self._table_columns(conn, "segment_keys")
+        if "runtime_backend" not in keys:
+            await conn.execute(
+                "ALTER TABLE segment_keys ADD COLUMN runtime_backend TEXT NOT NULL DEFAULT 'http'"
+            )
+        if "upstream_session_id" not in keys:
+            await conn.execute("ALTER TABLE segment_keys ADD COLUMN upstream_session_id TEXT")
+
         msg_cols = await self._table_columns(conn, "messages")
         if "context_consumed_at" not in msg_cols:
             await conn.execute("ALTER TABLE messages ADD COLUMN context_consumed_at TEXT")

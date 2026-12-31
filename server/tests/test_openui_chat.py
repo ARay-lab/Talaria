@@ -3,6 +3,7 @@ from __future__ import annotations
 import aiosqlite
 import pytest
 
+from talaria_server.channel_skill import chat_instructions
 from talaria_server.db import Database
 from talaria_server.hermes.client import HermesClient
 from talaria_server.hermes.parser import HermesEvent
@@ -116,7 +117,7 @@ def test_extract_inline_openui_ignores_nested_outer_fence_and_strips_empty():
 
 
 @pytest.mark.asyncio
-async def test_channel_hint_injected_once_per_segment_and_retries_on_failure(
+async def test_instructions_on_every_turn_including_retry_and_new_segment(
     app, client, auth_headers
 ):
     services = app.state.services
@@ -141,26 +142,21 @@ async def test_channel_hint_injected_once_per_segment_and_retries_on_failure(
         assert resp.status_code == 202
         await _wait_turn(services, resp.json()["turn_id"])
 
-    # First turn fails -> hint was passed, not marked injected yet.
     await submit("第一条（会失败）")
-    assert calls[0]["channel_hint"] == TALARIA_CHANNEL_HINT
-    assert "```openui" in calls[0]["channel_hint"]
 
-    # Retry succeeds -> hint injected and now marked for this segment.
     await submit("第一条重试")
-    assert calls[1]["channel_hint"] == TALARIA_CHANNEL_HINT
 
-    # Second turn in same segment -> no repeat injection.
     await submit("第二条")
-    assert calls[2]["channel_hint"] is None
 
-    # New segment via /new -> fresh injection on its first turn.
     cmd = await client.post("/api/v1/commands/exec", headers=auth_headers, json={"command": "/new"})
     assert cmd.status_code == 200
     await submit("新段落第一条")
-    assert calls[3]["channel_hint"] == TALARIA_CHANNEL_HINT
     await submit("新段落第二条")
-    assert calls[4]["channel_hint"] is None
+    assert len(calls) == 5
+    for call in calls:
+        assert call["instructions"] == chat_instructions()
+        assert not call.get("channel_hint")
+        assert TALARIA_CHANNEL_HINT not in call["text"]
 
 
 @pytest.mark.asyncio

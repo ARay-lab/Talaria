@@ -7,7 +7,7 @@ English | [简体中文](./README.zh-CN.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB.svg)](./server/pyproject.toml)
 [![Flutter](https://img.shields.io/badge/Flutter-Android%20First-02569B.svg)](./app/pubspec.yaml)
-[![Status](https://img.shields.io/badge/Status-Phase%201%20Complete-2EA043.svg)](#roadmap)
+[![Status](https://img.shields.io/badge/Status-v1.1%20Active-2EA043.svg)](#roadmap)
 
 ---
 
@@ -19,26 +19,30 @@ Instead of squeezing a personal AI assistant into a generic chat messenger or ju
 
 ## Key Features
 
-### Available Now (Phase 1)
-- **Chat-First, Single Continuous Timeline**: Launches directly into your main conversation with a clean navigation drawer (no cluttered bottom tab bar). Supports `/new` and `/compact` as subtle visual dividers in the same continuous timeline while keeping full history and Hindsight long-term memory intact.
-- **Rich Rendering & Agent Transparency**: Markdown, syntax-highlighted code blocks with copy, horizontally scrollable wide tables with full-screen view, attachments/images, and collapsible tool-execution progress capsules.
-- **Native Streaming Interactive Cards (OpenUI v1)**: Inspired by [`thesysdev/openui`](https://github.com/thesysdev/openui), renders compact OpenUI Lang blocks natively in Flutter (action buttons, single/multi-choice lists, metrics, callouts, link cards, quick forms) with interactive callbacks back to Hermes.
-- **Commands and resumable turns** — Use /new, /status and /help locally. Configure a command bridge for other commands including compression. The updated server supports reconnecting, queuing and stopping a specific turn.
+### Available Now (v1.1)
+- **Chat-First, Single Continuous Timeline**: Launches directly into your main conversation with a clean navigation drawer (no cluttered bottom tab bar). Supports `/new` and `/compact` as subtle visual dividers while keeping full history and Hindsight long-term memory intact, plus customizable assistant name and avatar.
+- **Rich Rendering & Agent Transparency**: Markdown, syntax-highlighted code blocks with copy, horizontally scrollable wide tables with full-screen view, attachments/images, inline `MEDIA:` attachment extraction, and collapsible tool-execution progress capsules.
+- **Inline OpenUI Cards in Chat + Composer Action Dock**: Inspired by [`thesysdev/openui`](https://github.com/thesysdev/openui), renders compact OpenUI Lang blocks natively in Flutter both in proactive/Feed cards and inline ```` ```openui ```` blocks during regular chat (display widgets stay in the bubble; interactive controls dock cleanly above the composer for single-batch submission).
+- **Real-Time Hermes Dangerous-Tool Approvals**: Auto-probes Hermes `/v1/capabilities` and upgrades to `/v1/runs` + `/approval`, relaying dangerous-tool approval prompts to Android notifications and the Composer Action Dock (`Allow once`, `Allow session`, `Deny`) with priority over interactive cards.
+- **Queue Controls, Resumable Turns & Commands**: Supports local `/new`, `/status`, and `/help` out of the box (with optional command bridge for other commands), plus server-owned turn recovery, multi-turn queue reordering, `send-now` promotion, and targeted cancellation.
 - **Self-Hosted Proactive Notifications (Zero Third-Party Push)**: A lightweight Kotlin `ForegroundService` maintains an OkHttp WebSocket connection with heartbeats, exponential backoff, SQLite event cursor replay, and categorized native Android notification channels—no FCM or external push relay required.
+- **Autonomous Check-ins (Wakeups)**: Built-in randomized wakeup scheduler with quiet hours, cooldowns, daily caps, probability gating, and active-chat grace—reusing the main Hermes instance in isolated sessions to gently check in or follow up on proactive goals.
+- **Silent Feed Surface & Autonomous Generation**: Always silent (never emits push notifications). Short-post cards with clickable original sources, image galleries, automatic cover-image extraction/localization, per-topic `like`/`dislike` feedback stats, zero-maintenance taste profile, chat-triggered async refreshes, and guarded background generation.
+- **Long-Term Goals & Progress Timeline**: Two-level goals (`active` / `archived`, with subgoals and zero overdue anxiety), chronological progress logs (`note`, `milestone`, `adjustment`, `review`), one-tap quote to chat, and automatic lightweight goal context injection into chat, Feed, and wakeups (decoupled from Hermes cron reminders).
 - **Android System Share Sheet**: Share links, text, screenshots, or files from any Android app directly to Talaria (`Chat` or `Space`) via a lightweight bottom sheet.
-- **Feed Surface**: Quiet asynchronous stream for briefings, personalized digests, and non-urgent summaries—with summary cards, full detail reading view, `like`/`dislike` feedback loop, and one-tap **Quote to Chat**.
-- **Built-in MCP Server & Hermes Skill**: Exposes `talaria_send_message`, `talaria_publish_feed`, and `talaria_list_feed_feedback` over Streamable HTTP MCP so Hermes can route urgent alerts to Chat, publish silent Feed cards, and learn from user taste feedback.
+- **Built-in MCP Server (11 Tools) & Hermes Skill**: Exposes proactive chat/wakeup messaging, silent Feed publishing, feedback & taste profile management, async Feed refresh, and full Goals CRUD/logging over Streamable HTTP MCP.
 
 ### On the Roadmap
-- **Phase 2**: Silent Feed with preference feedback loop back to Hermes, AI-proposed executable Ideas pool (tap to run with live progress, dismiss feedback, auto-expiration), lightweight long-term Goals with progress logs & sub-goals (decoupled from Hermes cron reminders), Jetpack Glance Android home-screen widgets, and automatic LAN/Tailscale/remote endpoint switching.
-- **Phase 3**: Spaces mini-app engine (declarative OpenUI spaces + sandboxed Web Mini-App spaces with `window.talaria` native bridge, e.g., HomeLab dashboards), OpenUI v2 components, and Desktop/iOS builds.
+- **Painless Hermes Integration**: Server-side channel skill injection, eliminating manual Hermes config drift, and evaluating native ACP-based zero-config integration.
+- **Remaining Phase 2 Items**: AI-proposed executable Ideas pool, Jetpack Glance Android home-screen widgets, automatic LAN/Tailscale/remote endpoint switching, unified media/resource library ([#19](https://github.com/ARay-lab/Talaria/issues/19)), and simple Hermes settings UI ([#85](https://github.com/ARay-lab/Talaria/issues/85)).
+- **Phase 3 & Beyond**: Spaces mini-app engine (declarative OpenUI spaces + sandboxed Web Mini-App spaces with `window.talaria` native bridge), OpenUI v2 components, desktop Web client ([#86](https://github.com/ARay-lab/Talaria/issues/86)), ACP-based multi-agent support ([#87](https://github.com/ARay-lab/Talaria/issues/87)), and Desktop/iOS builds.
 
 ## Architecture
 
 ```mermaid
 flowchart TB
     subgraph Client["Talaria Client (Flutter + Native Android Kotlin)"]
-        UI["Flutter UI\nChat · Feed · OpenUI Native Renderer · Settings"]
+        UI["Flutter UI\nChat · Feed · Goals · OpenUI & Approval Dock · Settings"]
         Share["Android Share Sheet\n(ACTION_SEND / SEND_MULTIPLE)"]
         BG["Kotlin Background Layer\nForegroundService · OkHttp WSS · Native Notifications"]
         LocalDB["Local SQLite Cache (Drift)"]
@@ -48,11 +52,11 @@ flowchart TB
     end
 
     subgraph HomeLab["Self-Hosted Server (HomeLab / VPS)"]
-        Server["Talaria Server (FastAPI + SQLite WAL)\nREST · SSE · WebSocket Hub · Event Log · Attachments"]
-        MCP["Talaria MCP Server\n(/mcp Streamable HTTP)"]
-        Hermes["Hermes Agent\napi_server · Gateway · Cron · Skills · Hindsight"]
-        Server -- "HTTP / SSE (Chat & Slash Commands)" --> Hermes
-        Hermes -- "MCP Tool Calls (Proactive Chat & Feed)" --> MCP
+        Server["Talaria Server (FastAPI + SQLite WAL)\nREST · SSE · WebSocket Hub · Wakeup/Feed Schedulers · Event Log · Attachments"]
+        MCP["Talaria MCP Server\n(/mcp Streamable HTTP · 11 Tools)"]
+        Hermes["Hermes Agent\napi_server (/v1/responses & /v1/runs) · Gateway · Cron · Skills · Hindsight"]
+        Server -- "HTTP / SSE (Chat · Approvals · Wakeups · Feed Gen)" --> Hermes
+        Hermes -- "MCP Tool Calls (Proactive Chat · Feed · Goals)" --> MCP
         MCP <--> Server
     end
 
@@ -176,9 +180,11 @@ Before removing the renamed rollback container or original `talaria-data` volume
 
 See [`server/README.md`](./server/README.md) for API details, systemd setup, and optional slash-command bridge configuration.
 
-### 3. Connect Hermes via MCP & Skill
+### 3. Optional Hermes MCP tools
 
-1. Copy `hermes-skill/` into your Hermes skills directory (e.g., `~/.hermes/skills/talaria/`).
+Talaria Server injects the channel skill through HTTP `instructions` each turn, so no manual skill installation is needed. For external cron delivery or direct MCP tool calls, register Talaria once:
+
+1. Remove any legacy `tools.include` allowlist for Talaria.
 2. Register the Talaria MCP server in `~/.hermes/config.yaml` (see [`hermes-skill/config.example.yaml`](./hermes-skill/config.example.yaml)):
 
 ```yaml
@@ -231,8 +237,9 @@ cd app/android
 ## Roadmap
 
 - [x] **Phase 1**: Single-timeline Chat, Markdown/table/code/attachment rendering, tool capsules, OpenUI v1 native cards, local commands and optional command bridge, Kotlin foreground WSS & native notifications, Android Share Sheet, Feed v1, Talaria MCP server & Hermes skill.
-- [ ] **Phase 2**: Silent Feed with feedback loop, executable AI Ideas pool (tap-to-run & auto-expire), long-term Goals with progress logs & sub-goals (decoupled reminders), Jetpack Glance Android home-screen widgets, multi-endpoint LAN/Tailscale/remote auto-switching.
-- [ ] **Phase 3**: Spaces dual-engine mini-apps (OpenUI Spaces + sandboxed Web Mini-App Spaces with `window.talaria` bridge), OpenUI v2 components, Desktop & iOS support.
+- [x] **Phase 2 (Core Shipped)**: Silent Feed with per-topic feedback, taste profile, autonomous generation, media galleries & cover localization; long-term Goals (`active`/`archived`, two-level subgoals, timeline logs); randomized autonomous wakeups; inline OpenUI in regular chat + Composer Action Dock; Hermes dangerous-tool approvals; turn queue reorder & `send-now`; inline `MEDIA:` extraction.
+- [ ] **Phase 2 (Remaining)**: Painless Hermes integration (server-side skill injection & ACP backend), executable AI Ideas pool, Jetpack Glance Android home-screen widgets, multi-endpoint LAN/Tailscale/remote auto-switching, unified resource library (#19).
+- [ ] **Phase 3 & Future**: Spaces dual-engine mini-apps (OpenUI Spaces + sandboxed Web Mini-App Spaces with `window.talaria` bridge), OpenUI v2 components, desktop Web client (#86), ACP-based multi-agent support (#87), Desktop & iOS builds.
 
 ## Acknowledgements
 

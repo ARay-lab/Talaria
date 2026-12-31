@@ -9,16 +9,23 @@ instructions, and [`docs/DESIGN.md`](../docs/DESIGN.md) for the architecture.
 ## Layout
 
 - `lib/core/`: config, REST/SSE API client, authenticated WSS client, Drift
-  cache, Riverpod chat/feed controllers, native bridge.
-- `lib/openui/`: streaming OpenUI Lang parser and native Flutter renderer v1.
+  cache, Riverpod chat/feed/goals/profile controllers, brand & UI primitives,
+  native bridge.
+- `lib/openui/`: streaming OpenUI Lang parser, inline chat splitter
+  (`splitter.dart`), and native Flutter renderer v1 (`renderer.dart`).
 - `lib/features/chat/`: single continuous chat timeline, composer with slash
-  completion, attachments, Markdown/code/table renderers, tool capsules,
-  context dividers.
-- `lib/features/feed/`: Feed cards with priority/read/star filters and quote to
-  chat.
-- `lib/features/settings/`: server URL/token, connection test, assistant name,
-  theme, notification permission, background service and battery-optimization
-  controls.
+  completion, `ComposerActionDock` (unified OpenUI interactive prompts, Hermes
+  dangerous-tool approval cards, and queued-turn controls), attachments,
+  Markdown/code/table renderers, tool capsules, context dividers.
+- `lib/features/feed/`: silent short-post Feed cards with topic badges, image
+  galleries, clickable original sources, `like`/`dislike` feedback, archive
+  filtering, and quote to chat.
+- `lib/features/goals/`: long-term goal library (`active`/`archived`), two-level
+  subgoals, chronological timeline progress logs, and quote to chat.
+- `lib/features/settings/`: grouped settings hub and subpages for server
+  URL/token, connection test, assistant name/avatar, theme, autonomous wakeup,
+  autonomous Feed generation, notification permission, background service and
+  battery-optimization controls.
 - `lib/features/share/`: bottom sheet for shared links/text/files.
 - `android/app/src/main/kotlin/com/talaria/talaria/`: `MainActivity` MethodChannel
   bridge (`talaria.native`), `BackgroundConnectionService` (OkHttp WSS + heartbeat

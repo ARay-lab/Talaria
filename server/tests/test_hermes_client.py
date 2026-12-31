@@ -430,3 +430,51 @@ async def test_hermes_host_side_opens_xlsx_and_overlong_text_via_host_attachment
     assert opened_by_hermes["xlsx"] == xlsx_bytes
     assert opened_by_hermes["long_txt"] == long_text_bytes
     await client.close()
+
+
+async def test_instructions_in_runs_fallback_and_oneshots(settings):
+    posts = []
+    probes = []
+    features = {"run_approval_response": True, "run_events_sse": True}
+
+    def handler(request):
+        path = request.url.path
+        if path == "/v1/capabilities":
+            probes.append(path)
+            return httpx.Response(200, json={"features": features})
+        if path == "/v1/skills":
+            return httpx.Response(200, json={"data": [{"name": "talaria"}]})
+        posts.append((path, json.loads(request.content)))
+        if path == "/v1/runs":
+            return httpx.Response(404)
+        return httpx.Response(200, content=_stream_body())
+
+    client = HermesClient(settings, transport=httpx.MockTransport(handler))
+    try:
+        assert await client.get_capabilities() == {"features": features}
+        assert (await client.capabilities()).interactive_approvals
+        assert await client.list_skills() == ["talaria"]
+        events = [event async for event in client.stream_turn(
+            "hello", segment_external_id="a", message_id=1,
+            interactive_approvals=True, instructions="chat",
+        )]
+        assert events[-1].kind == "completed"
+        for method, value in [(client.wakeup_turn, "wake"), (client.feed_generation_turn, "feed")]:
+            await method("hello", session_key="s", conversation="c", instructions=value)
+        assert len(probes) == 1
+        assert [path for path, _ in posts] == ["/v1/runs"] + ["/v1/responses"] * 3
+        assert [body["instructions"] for _, body in posts] == ["chat", "chat", "wake", "feed"]
+        assert all(body["input"] == "hello" for _, body in posts)
+        assert all(body["store"] is False for _, body in posts[2:])
+    finally:
+        await client.close()
+
+
+@pytest.mark.parametrize("status", [404, 500, 200])
+async def test_skills_unavailable(settings, status):
+    transport = httpx.MockTransport(lambda request: httpx.Response(status, text="bad"))
+    client = HermesClient(settings, transport=transport)
+    try:
+        assert await client.list_skills() is None
+    finally:
+        await client.close()

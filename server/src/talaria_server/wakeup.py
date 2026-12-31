@@ -1,16 +1,20 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import random
 import re
 import uuid
 from contextlib import suppress
 from datetime import datetime, timedelta, timezone
-from typing import Any, Callable
+from typing import Any, Callable, TypedDict
 from zoneinfo import ZoneInfo
 
+from .channel_skill import wakeup_instructions
 from .db.repository import WakeupQuota
+from .runtime import AgentRuntime
+from .schemas import VALID_NOTIFY_LEVELS
 
 logger = logging.getLogger("talaria.wakeup")
 
@@ -168,6 +172,47 @@ def in_quiet_hours(local: datetime, quiet_start: str, quiet_end: str) -> bool:
     return current >= start or current < end
 
 
+class WakeupMessage(TypedDict):
+    text: str
+    notify_level: str
+    openui_dsl: str | None
+
+
+class WakeupAlreadySent(ValueError):
+    """Another delivery channel won the race for this wakeup."""
+
+
+def _unique_fields(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("唤醒 JSON 包含重复字段")
+    return fields
+
+
+def parse_wakeup_reply(raw: str) -> WakeupMessage | None:
+    if not isinstance(raw, str):
+        raise ValueError("唤醒回复缺少 JSON")
+    fence = re.fullmatch(r"\s*```(?:json)?\s*(.*?)\s*```\s*", raw, re.I | re.S)
+    try:
+        data = json.loads(fence.group(1) if fence else raw, object_pairs_hook=_unique_fields)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"唤醒 JSON 格式错误（位置 {exc.pos}）") from exc
+    if not isinstance(data, dict) or data.get("action") not in ("send", "silent"):
+        raise ValueError("唤醒 action 必须为 send 或 silent")
+    if data["action"] == "silent":
+        return None
+    text = data.get("text")
+    level = data.get("notify_level", "normal")
+    dsl = data.get("openui_dsl")
+    if not isinstance(text, str) or not text.strip():
+        raise ValueError("唤醒 text 必须为非空字符串")
+    if not isinstance(level, str) or level not in VALID_NOTIFY_LEVELS:
+        raise ValueError("唤醒 notify_level 无效")
+    if dsl is not None and not isinstance(dsl, str):
+        raise ValueError("唤醒 openui_dsl 必须为字符串或 null")
+    return {"text": text, "notify_level": level, "openui_dsl": dsl}
+
+
 def build_wakeup_prompt(
     local: datetime,
     custom_prompt: str = "",
@@ -179,15 +224,14 @@ def build_wakeup_prompt(
     header = f"[自主查看窗口 · {local.strftime('%Y-%m-%d %H:%M')} {weekday}]"
     prompt = (
         f"{header}\n\n"
-        "这是一次静默的自主查看机会，你在这里的普通回复不会展示给用户。\n"
-        "如果你觉得现在有值得主动和用户说一声的事，直接调用 talaria_send_wakeup_message 发出即可；"
-        "如果暂时没什么特别想说的，不调用工具直接结束就好，不必勉强。\n\n"
-        "聊什么和怎么说由你按平时的风格自行判断，自然即可，不需要提及这次触发本身。"
+        '自然判断是否值得主动联系，只返回 JSON。发送时回复\n'
+        '{"action":"send","text":"消息正文","notify_level":"normal","openui_dsl":null}\n'
+        '不打扰时回复 {"action":"silent"}。不要提及触发本身。'
     )
     if wakeup_id:
         prompt += (
-            f"\n\n本次调用 talaria_send_wakeup_message 必须传入 wakeup_id={wakeup_id}，"
-            "请只发一条，不要在消息正文中包含该标识，工具缺失或拒绝时保持静默，不得改用普通消息工具。"
+            f"\n\n若使用旧工具 talaria_send_wakeup_message，必须传入 wakeup_id={wakeup_id}。"
+            "只发一条，不要在正文中包含该标识。"
         )
     goal_extra = goals_context.strip() if isinstance(goals_context, str) else ""
     if goal_extra:
@@ -215,7 +259,7 @@ class WakeupService:
         *,
         clock: Callable[[], datetime] | None = None,
         rng: Callable[[], float] | None = None,
-        hermes: Any | None = None,
+        hermes: AgentRuntime | None = None,
     ) -> None:
         self.services = services
         self.repo = services.repo
@@ -237,13 +281,13 @@ class WakeupService:
         self._reschedule_event = asyncio.Event()
 
     @property
-    def hermes(self) -> Any:
+    def hermes(self) -> AgentRuntime:
         if self._hermes is not None:
             return self._hermes
         return self.services.hermes
 
     @hermes.setter
-    def hermes(self, value: Any) -> None:
+    def hermes(self, value: AgentRuntime) -> None:
         self._hermes = value
 
     def _now(self) -> datetime:
@@ -386,7 +430,7 @@ class WakeupService:
         # or manually forced. Enforced inside the serialized/send-locked
         # transaction so concurrent MCP callbacks cannot bypass it.
         if self._sent_ids:
-            raise ValueError("本次唤醒最多发送一条消息")
+            raise WakeupAlreadySent("本次唤醒最多发送一条消息")
         limit = config["max_messages_per_day"]
         state = await self._effective_state(day)
         if self._forced:
@@ -592,11 +636,21 @@ class WakeupService:
                 # Leave room for the response before the mobile 150s deadline.
                 timeout = min(timeout, 120.0)
             async with asyncio.timeout(timeout):
-                await self.hermes.wakeup_turn(
+                reply = await self.hermes.wakeup_turn(
                     prompt,
                     conversation=conversation,
                     session_key=session_key,
+                    instructions=wakeup_instructions(),
                 )
+                # Drain any MCP insert. add_message rechecks under the same lock
+                # after media extraction, so a racing callback cannot double-send.
+                async with self._send_lock:
+                    pending = None if self._sent_ids else parse_wakeup_reply(reply)
+                if pending:
+                    with suppress(WakeupAlreadySent):
+                        await self.services.publish_proactive_message(
+                            wakeup_id=conversation, **pending
+                        )
         except TimeoutError:
             error = "Hermes 唤醒超时"
         except Exception as exc:  # noqa: BLE001 - a failed wake must not break the loop

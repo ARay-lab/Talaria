@@ -18,6 +18,7 @@ import httpx
 
 from .db import utc_now
 from .goal_context import parse_iso
+from .channel_skill import chat_instructions
 from .hermes.client import HermesApprovalConflict
 from .hermes.parser import response_text
 from .media_extract import notification_body
@@ -706,11 +707,6 @@ class ChatService:
             pending = await self.services.goal_index_for_segment(segment["id"])
             if pending is not None:
                 goal_index, turn.goal_index_signature = pending
-        channel_hint = None
-        if hasattr(self.services, "channel_hint_for_segment"):
-            pending_hint = await self.services.channel_hint_for_segment(segment["id"])
-            if pending_hint is not None:
-                channel_hint, turn.channel_hint_signature = pending_hint
         if self.services.feed_autonomy.generating:
             turn.feed_request_key = f"chat-feed-{uuid.uuid4().hex}"
             input_text += (
@@ -726,7 +722,7 @@ class ChatService:
             attachments=attachments,
             proactive_context=sent_proactive,
             goal_index=goal_index,
-            channel_hint=channel_hint,
+            instructions=chat_instructions(),
             interactive_approvals=True,
         ):
             if event.response_id and event.response_id != turn.response_id:
@@ -736,7 +732,6 @@ class ChatService:
                         "UPDATE turns SET response_id=?, injected_context_json=? WHERE turn_id=?",
                         (turn.response_id, json.dumps({
                             "goal_index": turn.goal_index_signature,
-                            "channel_hint": turn.channel_hint_signature,
                             "proactive_ids": turn.proactive_ids,
                         }), turn.id),
                     )
