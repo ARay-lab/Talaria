@@ -382,6 +382,31 @@ def http_target(url):
     return parsed, addresses[0][4][0]
 
 
+def profile_values(config):
+    from dotenv import dotenv_values
+
+    path = config.get_env_path()
+    if path.is_symlink() or path.resolve() != config.get_config_path().resolve().parent / ".env":
+        raise ValueError
+    return dotenv_values(path, interpolate=False) if path.exists() else {}
+
+
+def probe_config(cfg, config):
+    # Only existing Authorization bindings can reach this point. Never expand process env.
+    headers = dict(cfg.get("headers", {}))
+    for key, value in headers.items():
+        if "$" not in value:
+            continue
+        match = re.fullmatch(r"Bearer \$\{(MCP_[A-Za-z0-9_]+)\}", value)
+        if not match or key.lower() != "authorization":
+            raise ValueError
+        token = profile_values(config).get(match[1])
+        if not token or not re.fullmatch(r"[!-~]{1,4096}", token) or "$" in token:
+            raise ValueError
+        headers[key] = "Bearer " + token
+    return dict(cfg, headers=headers) if headers else cfg
+
+
 def http_candidate(original, req):
     cfg = dict(original)
     if cfg.get("command") or cfg.get("auth") or cfg.get("transport") == "sse":
@@ -398,6 +423,8 @@ def http_candidate(original, req):
         cfg.pop("headers", None)
     if "headers" in req:
         headers = req["headers"].copy()
+        if any("$" in value for value in headers.values()):
+            raise ValueError
         if any(not re.fullmatch(r"X-[A-Za-z0-9-]{1,60}", k, re.I) or
                k.lower().startswith(("x-forwarded", "x-original", "x-rewrite", "x-http-method"))
                for k in headers):
@@ -409,13 +436,15 @@ def http_candidate(original, req):
                 headers[key] = value
         cfg["headers"] = headers
     if "bearer" in req:
+        if "$" in req["bearer"]:
+            raise ValueError
         cfg["headers"] = {k: v for k, v in cfg.get("headers", {}).items() if k.lower() != "authorization"}
         if req["bearer"]:
             cfg["headers"]["Authorization"] = "Bearer " + req["bearer"]
     if cfg.get("headers"):
         if not url.startswith("https://") or any(
                 not re.fullmatch(r"(?:authorization|x-[a-z0-9-]+)", key, re.I) for key in cfg["headers"]
-        ) or any(not re.fullmatch(r"[ -~]{1,4100}", v) or "$" in v
+        ) or any(not re.fullmatch(r"[ -~]{1,4100}", v)
                                                 for v in cfg["headers"].values()):
             raise ValueError
         cfg["strict_redirect_headers"] = True
@@ -499,7 +528,7 @@ def connectors(req):
             del entries[name]
         elif op == "toggle":
             if req["enabled"] and "url" in cfg:
-                if not probe_http(http_candidate(cfg, {})):
+                if not probe_http(probe_config(http_candidate(cfg, {}), config)):
                     raise ValueError
             entries[name] = dict(cfg, enabled=req["enabled"])
         elif op == "test" and cfg.get("command") and "url" not in cfg:
@@ -510,10 +539,10 @@ def connectors(req):
             candidate = http_candidate(cfg, req)
             if op == "test":
                 try:
-                    return dict(ok=probe_http(candidate))
+                    return dict(ok=probe_http(probe_config(candidate, config)))
                 except Exception:
                     return dict(ok=False)
-            if not probe_http(candidate):
+            if not probe_http(probe_config(candidate, config)):
                 raise ValueError
             entries[name] = candidate
         else:

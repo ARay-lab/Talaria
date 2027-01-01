@@ -107,3 +107,18 @@ def test_config_transactions(monkeypatch):
         call("toggle", **old, enabled=True)
     call("delete", **key("demo"))
     assert raw == dict(mcp_servers={"local": local}, other="keep")
+
+
+def test_native_reference_is_bound_to_existing_profile(monkeypatch):
+    original = dict(url="https://example.org/mcp", headers={"Authorization": "Bearer ${MCP_GITHUB_API_KEY}"})
+    monkeypatch.setattr(module, "profile_values", lambda config: {"MCP_GITHUB_API_KEY": "local"})
+    candidate = module.http_candidate(original, {"timeout": 5})
+    assert module.probe_config(candidate, None)["headers"]["Authorization"] == "Bearer local"
+    assert candidate["headers"] == original["headers"]
+    assert "headers" not in module.http_candidate(original, {"url": "https://example.net/mcp"})
+    with pytest.raises(ValueError):
+        module.http_candidate(original, {"bearer": "${MCP_OTHER}"})
+    monkeypatch.setenv("MCP_GITHUB_API_KEY", "ambient")
+    monkeypatch.setattr(module, "profile_values", lambda config: {})
+    with pytest.raises(ValueError):
+        module.probe_config(candidate, None)
