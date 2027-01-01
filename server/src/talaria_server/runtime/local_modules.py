@@ -502,15 +502,32 @@ def store_bearer(config, candidate, token):
     candidate["headers"]["Authorization"] = "Bearer ${" + key + "}"
 
 
-def connector_view(name, cfg, plugin):
+def display_address(url):
     from urllib.parse import urlsplit
-    local = bool(cfg.get("command"))
+
     try:
-        host = urlsplit(cfg.get("url", "")).hostname
-    except ValueError:
-        host = None
+        parts = urlsplit(url)
+        if parts.scheme not in ("http", "https") or not parts.hostname or not re.fullmatch(
+                r"[a-z0-9.:-]+", parts.hostname):
+            return None
+        host = f"[{parts.hostname}]" if ":" in parts.hostname else parts.hostname
+        if parts.port:
+            host += f":{parts.port}"
+        path = []
+        mask = False
+        for segment in parts.path.split("/"):
+            safe = re.fullmatch(r"[a-zA-Z0-9._-]{0,24}", segment)
+            path.append(segment if safe and not mask else "…")
+            mask = bool(re.search(r"token|secret|auth|key|signature|password", segment, re.I))
+        return f"{parts.scheme}://{host}" + "/".join(path) + ("?…" if parts.query else "")
+    except (TypeError, ValueError):
+        return None
+
+
+def connector_view(name, cfg, plugin):
+    local = bool(cfg.get("command"))
     return dict(id=version(["external", name]), version=version([name, cfg, plugin]),
-                name=name, kind="external", readonly=bool(plugin), host=host if not local else None,
+                name=name, kind="external", readonly=bool(plugin), address=display_address(cfg.get("url", "")) if not local else None,
                 authenticated=bool(cfg.get("headers") or cfg.get("auth")), timeout=cfg.get("timeout"),
                 enabled=cfg.get("enabled", True), transport="stdio" if local else "HTTP")
 

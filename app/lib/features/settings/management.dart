@@ -803,7 +803,7 @@ class _ConnectorState extends State<_ConnectorPage> {
           Text(
             [
               row['transport'] ?? 'Talaria 系统连接器',
-              ?row['host'],
+              ?row['address'] ?? row['host'],
               row['enabled'] ? '已启用' : '已停用',
             ].join(' · '),
           ),

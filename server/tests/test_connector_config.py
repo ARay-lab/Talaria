@@ -134,3 +134,9 @@ def test_native_reference_is_bound_to_existing_profile(monkeypatch):
     monkeypatch.setattr(module, "profile_values", lambda config: {})
     with pytest.raises(ValueError):
         module.probe_config(candidate, None)
+
+
+def test_safe_endpoint_display():
+    assert module.display_address("https://example.org:8443/api/v1/mcp") == "https://example.org:8443/api/v1/mcp"
+    url = "https://user:pass@example.org/token/private?key=secret#hidden"
+    assert module.display_address(url) == "https://example.org/token/…?…"
