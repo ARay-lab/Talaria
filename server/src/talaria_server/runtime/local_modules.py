@@ -18,7 +18,7 @@ def dispatch(req):
     raise ValueError
 
 
-def archives(job_id, seen=(), failures=None):
+def archives(job_id, seen=(), failures=None, page=None):
     from cron.jobs import _job_output_dir
     from cron.scheduler_prompt import _archive_answer, _PROMPT_FRAME_RE
 
@@ -37,6 +37,14 @@ def archives(job_id, seen=(), failures=None):
     for path in paths:
         if not re.fullmatch(r"\d{4}-\d\d-\d\d_\d\d-\d\d-\d\d\.md", path.name) or path.stem in seen:
             continue
+        if page is not None:
+            position = [job_id, path.stem]
+            if position <= page["after"]:
+                continue
+            if not page["remaining"]:
+                return
+            page["remaining"] -= 1
+            page["last"] = position
         try:
             if path.is_symlink() or not path.is_file() or path.stat().st_size > 2_000_000:
                 continue
@@ -57,12 +65,17 @@ def archives(job_id, seen=(), failures=None):
 def collect_archives(req):
     items, failures = [], []
     known = req.get("seen", {})
-    for key in req["ids"]:
+    page = dict(after=req.get("cursor") or [], remaining=64)
+    for key in sorted(req["ids"]):
+        if page["after"] and key < page["after"][0]:
+            continue
         try:
-            for run in archives(key, set(known.get(key, ())), failures):
+            for run in archives(key, set(known.get(key, ())), failures, page):
                 items.append(dict(job=key, **run))
                 if len(items) >= 32:
-                    return dict(items=items, failures=len(failures))
+                    return dict(items=items, failures=len(failures), cursor=page["last"])
+            if not page["remaining"]:
+                return dict(items=items, failures=len(failures), cursor=page["last"])
         except Exception:
             # A provider-specific resolution or parser failure must stay job-local.
             failures.append(1)

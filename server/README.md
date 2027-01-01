@@ -183,7 +183,21 @@ filename collisions can prevent recovery. The archive reader skips files
 over 2 MB and limits each answer to 64,000 characters. The destination is
 the main chat segment active at import time. No running Talaria client is
 needed. Saving the Hermes job and its Talaria subscription spans two stores.
-If creation times out, check the task and delivery target before retrying.
+Create requests require a stable `request_id`. The app retains it for an
+identical retry until acknowledgment. A durable intent precedes creation.
+The helper stamps a random marker and the original job ID into the job
+at creation. Recovery only adopts exact matches and never creates a job
+on its own. If Hermes never saved the task, retry with the same request ID.
+Reusing an ID with changed fields returns a conflict.
+
+Each scan enumerates filenames, skips committed runs and examines up to
+64 remaining candidates, delivering up to 32 responses. The cursor wraps
+to include late files and transient read failures. Warnings omit paths and
+contents and are rate limited per category to once every five minutes.
+Truncated messages identify the original Hermes archive. Wrapper verification
+ignores comments and formatting while preserving executable tokens, observed
+process arguments, interpreter, loaded dependency directory and profile checks.
+Unknown bootstrap code disables local management until reviewed.
 
 ### Turn lifecycle
 

@@ -363,6 +363,7 @@ void main() {
         await tester.tap(find.text('确认'));
         await tester.pumpAndSettle();
         expect(api.change?['action'], 'create');
+        expect(api.change?['request_id'], isNotEmpty);
       } else {
         await tester.tap(find.text('Demo'));
         await tester.pumpAndSettle();

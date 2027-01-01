@@ -162,7 +162,9 @@ async def collect(s):
             "SELECT job,run FROM assistant_runs WHERE instance=?", (key,)
         ):
             seen.setdefault(job, []).append(run_id)
-        data = await invoke(s, key, dict(module="jobs", action="collect", ids=ids, seen=seen))
+        cursors = vars(s).setdefault("_archive_cursors", {})
+        data = await invoke(s, key, dict(module="jobs", action="collect", ids=ids,
+                                         seen=seen, cursor=cursors.get(key)))
         if data.get("failures"):
             warn(s, "archive unavailable")
     for run in sorted(data["items"], key=lambda row: row["id"]):
@@ -178,6 +180,7 @@ async def collect(s):
             event = await s.repo.append_event("chat.proactive", {"message_id": message["id"], "message": message},
                                               notify={"level": "normal", "title": "定时任务", "body": run["text"][:100]})
         await s.bus.publish(event)
+    cursors[key] = data.get("cursor")
 
 
 async def poll(s):

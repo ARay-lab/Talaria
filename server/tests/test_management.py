@@ -118,6 +118,12 @@ def test_archive_isolation_late_arrival_and_truncation(tmp_path, monkeypatch):
         assert collect_archives(req)["items"][0]["text"] == "late"
     bad.write_text("**Job ID:** bad\nFRAMErecovered")
     assert collect_archives(req)["items"][0]["text"] == "recovered"
+    for i in range(64):
+        (bad.parent / f"2025-01-01_00-{i // 60:02}-{i % 60:02}.md").write_bytes(b"\xff")
+    first = collect_archives(req)
+    assert first["failures"] == 64 and not first["items"]
+    second = collect_archives(dict(req, cursor=first["cursor"]))
+    assert [r["text"] for r in second["items"]] == ["recovered", "late"]
 
 
 def test_warning_throttle(app, caplog, monkeypatch):
