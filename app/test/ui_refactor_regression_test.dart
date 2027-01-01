@@ -95,7 +95,6 @@ void main() {
                         activity: header.activity,
                         command: header.command,
                         profile: null,
-                        unreadCount: 0,
                         archivedGoalCount: 0,
                         hasCompact: false,
                         showDrawerButton: true,

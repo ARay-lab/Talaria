@@ -270,12 +270,6 @@ class _HomeShellState extends ConsumerState<HomeShell>
         ),
       ),
     );
-    final unread = ref.watch(
-      feedControllerProvider.select((state) => state.unreadCount),
-    );
-    final activeGoalCount = ref.watch(
-      goalsControllerProvider.select((state) => state.activeCount),
-    );
     final archivedGoalCount = ref.watch(
       goalsControllerProvider.select((state) => state.archivedCount),
     );
@@ -392,7 +386,6 @@ class _HomeShellState extends ConsumerState<HomeShell>
             activity: chatHeader.activity,
             command: chatHeader.command,
             profile: profile,
-            unreadCount: unread,
             archivedGoalCount: archivedGoalCount,
             hasCompact: hasCompact,
             showDrawerButton: !isWide,
@@ -442,8 +435,6 @@ class _HomeShellState extends ConsumerState<HomeShell>
             : AppDrawer(
                 selectedIndex: _index,
                 config: config,
-                unreadFeedCount: unread,
-                activeGoalCount: activeGoalCount,
                 connectionStatus: connectionStatus,
                 health: health,
                 onSelectTab: _selectTab,
@@ -461,8 +452,6 @@ class _HomeShellState extends ConsumerState<HomeShell>
                       child: AppNavigationContent(
                         selectedIndex: _index,
                         config: config,
-                        unreadFeedCount: unread,
-                        activeGoalCount: activeGoalCount,
                         connectionStatus: connectionStatus,
                         health: health,
                         onSelectTab: _selectTab,

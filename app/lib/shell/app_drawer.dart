@@ -16,8 +16,6 @@ class AppNavigationContent extends StatelessWidget {
     super.key,
     required this.selectedIndex,
     required this.config,
-    required this.unreadFeedCount,
-    required this.activeGoalCount,
     required this.connectionStatus,
     required this.health,
     required this.onSelectTab,
@@ -28,8 +26,6 @@ class AppNavigationContent extends StatelessWidget {
 
   final int selectedIndex;
   final AppConfig config;
-  final int unreadFeedCount;
-  final int activeGoalCount;
   final ServerConnectionStatus connectionStatus;
   final ServerHealthStatus health;
   final ValueChanged<int> onSelectTab;
@@ -90,7 +86,6 @@ class AppNavigationContent extends StatelessWidget {
                   icon: Icons.dynamic_feed_rounded,
                   inactiveIcon: Icons.dynamic_feed_outlined,
                   label: '动态',
-                  badge: unreadFeedCount,
                   selected: selectedIndex == 1,
                   onTap: () => onSelectTab(1),
                 ),
@@ -98,7 +93,6 @@ class AppNavigationContent extends StatelessWidget {
                   icon: Icons.flag_rounded,
                   inactiveIcon: Icons.flag_outlined,
                   label: '目标',
-                  badge: activeGoalCount,
                   selected: selectedIndex == 2,
                   onTap: () => onSelectTab(2),
                 ),
@@ -181,8 +175,6 @@ class AppDrawer extends StatelessWidget {
     super.key,
     required this.selectedIndex,
     required this.config,
-    required this.unreadFeedCount,
-    required this.activeGoalCount,
     required this.connectionStatus,
     required this.health,
     required this.onSelectTab,
@@ -193,8 +185,6 @@ class AppDrawer extends StatelessWidget {
 
   final int selectedIndex;
   final AppConfig config;
-  final int unreadFeedCount;
-  final int activeGoalCount;
   final ServerConnectionStatus connectionStatus;
   final ServerHealthStatus health;
   final ValueChanged<int> onSelectTab;
@@ -217,8 +207,6 @@ class AppDrawer extends StatelessWidget {
       child: AppNavigationContent(
         selectedIndex: selectedIndex,
         config: config,
-        unreadFeedCount: unreadFeedCount,
-        activeGoalCount: activeGoalCount,
         connectionStatus: connectionStatus,
         health: health,
         onSelectTab: (idx) {
@@ -247,7 +235,6 @@ class _NavItem extends StatelessWidget {
     required this.icon,
     required this.inactiveIcon,
     required this.label,
-    this.badge = 0,
     this.selected = false,
     this.enabled = true,
     this.onTap,
@@ -256,7 +243,6 @@ class _NavItem extends StatelessWidget {
   final IconData icon;
   final IconData inactiveIcon;
   final String label;
-  final int badge;
   final bool selected;
   final bool enabled;
   final VoidCallback? onTap;
@@ -293,27 +279,6 @@ class _NavItem extends StatelessWidget {
                     ),
                   ),
                 ),
-                if (badge > 0)
-                  Container(
-                    constraints: const BoxConstraints(minWidth: 22),
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 7,
-                      vertical: 2,
-                    ),
-                    decoration: BoxDecoration(
-                      gradient: TalariaBrandColors.wingActionGradient,
-                      borderRadius: BorderRadius.circular(TalariaRadii.pill),
-                    ),
-                    child: Text(
-                      badge > 99 ? '99+' : '$badge',
-                      textAlign: TextAlign.center,
-                      style: textTheme.labelSmall?.copyWith(
-                        color: Colors.white,
-                        fontWeight: FontWeight.w700,
-                        fontFeatures: const [FontFeature.tabularFigures()],
-                      ),
-                    ),
-                  ),
               ],
             ),
           ),

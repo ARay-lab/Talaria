@@ -26,7 +26,6 @@ class ShellFloatingTopBar extends StatelessWidget {
     required this.activity,
     required this.command,
     required this.profile,
-    required this.unreadCount,
     required this.archivedGoalCount,
     required this.hasCompact,
     required this.showDrawerButton,
@@ -45,7 +44,6 @@ class ShellFloatingTopBar extends StatelessWidget {
   final String activity;
   final String command;
   final ProfileInfo? profile;
-  final int unreadCount;
   final int archivedGoalCount;
   final bool hasCompact;
   final bool showDrawerButton;
@@ -72,7 +70,6 @@ class ShellFloatingTopBar extends StatelessWidget {
             ? FloatingCircleButton(
                 tooltip: '打开导航',
                 size: _chatButtonSize,
-                showBadge: unreadCount > 0,
                 onPressed: onOpenDrawer,
                 icon: const MinimalMenuIcon(),
               )
