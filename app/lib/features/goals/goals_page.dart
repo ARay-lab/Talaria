@@ -6,9 +6,9 @@ import 'package:material_ui/material_ui.dart';
 import '../../core/error_format.dart';
 import '../../core/formatting/formatters.dart';
 import '../../core/models.dart';
+import '../../core/navigation/app_routes.dart';
 import '../../core/providers.dart';
 import '../../design_system/design_system.dart';
-import 'goal_detail_page.dart';
 
 String formatGoalRelativeTime(String? raw) =>
     formatRelativeTimestamp(raw, spaced: true);
@@ -78,14 +78,11 @@ class GoalsPage extends ConsumerStatefulWidget {
 class _GoalsPageState extends ConsumerState<GoalsPage> {
   Future<void> _openDetail(GoalItem item) async {
     ScaffoldMessenger.maybeOf(context)?.hideCurrentSnackBar();
-    await Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        builder: (_) => GoalDetailPage(
-          goalId: item.id,
-          initial: item,
-          onOpenChat: widget.onOpenChat,
-        ),
-      ),
+    await AppRoutes.openGoalDetail(
+      context,
+      goalId: item.id,
+      initial: item,
+      onOpenChat: widget.onOpenChat,
     );
   }
 
@@ -226,14 +223,11 @@ class _ArchivedGoalsPageState extends ConsumerState<ArchivedGoalsPage> {
   }
 
   Future<void> _openDetail(GoalItem item) async {
-    await Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        builder: (_) => GoalDetailPage(
-          goalId: item.id,
-          initial: item,
-          onOpenChat: widget.onOpenChat,
-        ),
-      ),
+    await AppRoutes.openGoalDetail(
+      context,
+      goalId: item.id,
+      initial: item,
+      onOpenChat: widget.onOpenChat,
     );
   }
 

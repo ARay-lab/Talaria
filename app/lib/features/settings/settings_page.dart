@@ -9,6 +9,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../core/api_client.dart';
 import '../../core/config.dart';
 import '../../core/models.dart';
+import '../../core/navigation/app_routes.dart';
 import '../../core/providers.dart';
 import '../../design_system/design_system.dart';
 import '../chat/markdown_view.dart';
@@ -33,7 +34,7 @@ class SettingsPage extends ConsumerWidget {
       };
 
   void _open(BuildContext context, Widget page) {
-    Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => page));
+    AppRoutes.push<void>(context, page);
   }
 
   @override
