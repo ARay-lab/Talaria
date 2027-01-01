@@ -130,3 +130,35 @@ def test_warning_throttle(app, caplog, monkeypatch):
     clock.monotonic = lambda: 302
     management.warn(s, "scan failed")
     assert caplog.text.count("Assistant Cron recovery") == 2
+
+
+async def test_create_interrupted_before_registration(app, client, auth_headers, monkeypatch):
+    from fastapi import HTTPException
+    from talaria_server.runtime.local_modules import matched_jobs
+    from types import SimpleNamespace
+
+    s = app.state.services
+    monkeypatch.setattr(management, "instance", lambda s: "profile")
+    rows = [dict(id="unrelated", name="same")]
+    store = SimpleNamespace(load_jobs=lambda: rows)
+
+    async def helper(s, key, payload):
+        if payload["action"] == "create":
+            stamp = dict(marker=payload["marker"], job="original")
+            rows.extend([dict(id="original", talaria_request=stamp), dict(id="copy", talaria_request=stamp)])
+            raise HTTPException(409, "lost reply")
+        if payload["action"] == "recover":
+            return dict(matches=matched_jobs(store, payload["markers"]))
+        return dict(items=[])
+
+    monkeypatch.setattr(management, "invoke", helper)
+    body = dict(instance="profile", action="create", name="same", prompt="task", schedule="0 9 * * *",
+                chat=True, request_id="retry")
+    url = "/api/v1/assistant/jobs"
+    assert (await client.put(url, headers=auth_headers, json=body)).status_code == 409
+    assert not await management.subscriptions(s, "profile")
+    await management.collect(s)
+    assert await management.subscriptions(s, "profile") == ["original"]
+    assert (await client.put(url, headers=auth_headers, json=body)).json()["id"] == "original"
+    assert len(rows) == 3
+    assert (await client.put(url, headers=auth_headers, json={**body, "name": "other"})).status_code == 409

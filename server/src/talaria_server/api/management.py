@@ -1,4 +1,5 @@
 import asyncio
+import secrets
 import logging
 import time
 import hashlib
@@ -22,6 +23,7 @@ class Action(BaseModel):
     prompt: str | None = Field(None, min_length=1, max_length=16000)
     schedule: str | None = Field(None, min_length=1, max_length=128)
     chat: bool = False
+    request_id: str | None = Field(None, min_length=1, max_length=128)
 
 
 def instance(s):
@@ -49,6 +51,46 @@ async def invoke(s, key, payload):
     return clean(result)
 
 
+async def finish_create(s, key, marker, job):
+    async with s.repo.db.transaction() as conn:
+        await conn.execute("UPDATE assistant_creates SET job=? WHERE instance=? AND marker=? AND job IS NULL",
+                           (job, key, marker))
+        await conn.execute("""INSERT OR IGNORE INTO assistant_jobs SELECT instance,job FROM assistant_creates
+                             WHERE instance=? AND marker=? AND job=? AND chat=1""", (key, marker, job))
+
+
+async def create_once(s, body, payload):
+    key = body.instance
+    if not body.request_id or not all((body.name, body.prompt, body.schedule)):
+        raise HTTPException(422, "缺少创建请求标识或任务内容")
+    if instance(s) != key:
+        raise HTTPException(409, "实例已变化，请刷新")
+    digest = hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
+    async with s.repo.db.transaction() as conn:
+        await conn.execute("INSERT OR IGNORE INTO assistant_creates VALUES (?,?,?,?,?,NULL)",
+                           (key, body.request_id, digest, secrets.token_hex(24), body.chat))
+        entry = await s.repo.db.fetchone(
+            "SELECT digest,marker,job FROM assistant_creates WHERE instance=? AND request=?",
+            (key, body.request_id))
+    if entry["digest"] != digest:
+        raise HTTPException(409, "请求标识已用于其他任务")
+    if entry["job"]:
+        return dict(id=entry["job"], replayed=True)
+    result = await invoke(s, key, dict(module="jobs", marker=entry["marker"], **payload))
+    await finish_create(s, key, entry["marker"], result["id"])
+    return result
+
+
+async def recover(s, key):
+    markers = [r[0] for r in await s.repo.db.fetchall(
+        "SELECT marker FROM assistant_creates WHERE instance=? AND job IS NULL", (key,))]
+    if markers:
+        data = await invoke(s, key, dict(module="jobs", action="recover", markers=markers))
+        for marker, job in data["matches"].items():
+            if marker in markers:
+                await finish_create(s, key, marker, job)
+
+
 @router.get("/jobs")
 async def list_jobs(request: Request):
     s = request.app.state.services
@@ -71,11 +113,10 @@ async def change_job(request: Request, body: Action):
         raise HTTPException(409, "管理操作进行中，请稍后重试")
     async with s.default_model_lock:
         payload = body.model_dump(exclude_none=True)
+        if body.action == "create":
+            return await create_once(s, body, payload)
         result = await invoke(s, body.instance, dict(module="jobs", **payload))
-        if body.action == "create" and body.chat:
-            async with s.repo.db.transaction() as conn:
-                await conn.execute("INSERT INTO assistant_jobs VALUES (?,?)", (body.instance, result["id"]))
-        elif body.action == "delete" and result.get("deleted"):
+        if body.action == "delete" and result.get("deleted"):
             async with s.repo.db.transaction() as conn:
                 await conn.execute("DELETE FROM assistant_jobs WHERE instance=? AND job=?", (body.instance, body.id))
         return result
@@ -88,6 +129,9 @@ async def subscriptions(s, key):
 
 async def prepare(s):
     async with s.repo.db.transaction() as conn:
+        await conn.execute("""CREATE TABLE IF NOT EXISTS assistant_creates(
+            instance TEXT, request TEXT, digest TEXT, marker TEXT UNIQUE, chat INTEGER, job TEXT,
+            PRIMARY KEY(instance,request))""")
         await conn.execute("CREATE TABLE IF NOT EXISTS assistant_jobs(instance TEXT, job TEXT, PRIMARY KEY(instance,job))")
         await conn.execute("CREATE TABLE IF NOT EXISTS assistant_runs(instance TEXT, job TEXT, run TEXT, PRIMARY KEY(instance,job,run))")
 
@@ -104,6 +148,11 @@ async def collect(s):
     key = instance(s)
     if not key or s.default_model_lock.locked():
         return
+    async with s.default_model_lock:
+        try:
+            await recover(s, key)
+        except HTTPException:
+            warn(s, "subscription recovery failed")
     ids = await subscriptions(s, key)
     if not ids:
         return

@@ -82,10 +82,47 @@ def job_view(row):
             "delivery": "本地" if row.get("deliver") == "local" else "其他投递目标"}
 
 
+def matched_jobs(store, markers):
+    matches = {}
+    for job in store.load_jobs():
+        stamp = job.get("talaria_request")
+        if not isinstance(stamp, dict) or stamp.get("job") != job.get("id"):
+            continue
+        marker = stamp.get("marker")
+        if isinstance(marker, str) and marker in markers:
+            matches[marker] = job["id"] if marker not in matches else None
+    return matches
+
+
+def create_marked(store, fields, marker):
+    import fcntl
+    import os
+    from hermes_constants import get_hermes_home
+
+    # A helper may outlive the server that started it. Serialize lookup + create
+    # across generations using the profile directory, without a new lock file.
+    fd = os.open(get_hermes_home(), os.O_DIRECTORY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        matches = matched_jobs(store, {marker})
+        if marker not in matches:
+            def stamp(job):
+                job["talaria_request"] = dict(marker=marker, job=job["id"])
+
+            store.create_job(**fields, deliver="local", approve=stamp)
+            matches = matched_jobs(store, {marker})
+        return job_view(store.get_job(matches[marker]))
+    finally:
+        os.close(fd)
+
+
 def jobs(req):
     from cron import jobs as store
     from hermes_cli.cron import _builtin_gateway_liveness
     op = req["action"]
+    if op == "recover":
+        found = matched_jobs(store, set(req["markers"]))
+        return dict(matches={m: j for m, j in found.items() if j})
     if op == "collect":
         return collect_archives(req)
     if op == "list":
@@ -99,8 +136,7 @@ def jobs(req):
     if op == "create":
         if len(fields) != 3:
             raise ValueError
-        row = store.create_job(**fields, deliver="local")
-        return job_view(store.get_job(row["id"]))
+        return create_marked(store, fields, req["marker"])
     key = req["id"]
     row = store.get_job(key)
     if not row or row["id"] != key:

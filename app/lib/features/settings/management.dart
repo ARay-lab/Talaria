@@ -75,6 +75,25 @@ class _ModuleState extends ConsumerState<_ModulePage> {
     }
     setState(() => busy = true);
     try {
+      final prefs = ref.read(sharedPreferencesProvider);
+      String? pending;
+      if (op == 'create') {
+        final canonical = {
+          for (final k in fields.keys.toList()..sort()) k: fields[k],
+        };
+        final identity = jsonEncode([
+          api.config.baseUrl,
+          data['instance'],
+          canonical,
+        ]);
+        pending = 'assistant.pending.${sha256.convert(utf8.encode(identity))}';
+        final random = Random.secure();
+        final id =
+            prefs.getString(pending) ??
+            base64UrlEncode(List.generate(24, (_) => random.nextInt(256)));
+        if (!await prefs.setString(pending, id)) throw StateError('storage');
+        fields = {...fields, 'request_id': id};
+      }
       final response = await api.assistant(
         path,
         change: {
@@ -84,6 +103,7 @@ class _ModuleState extends ConsumerState<_ModulePage> {
           ...fields,
         },
       );
+      if (pending != null) await prefs.remove(pending);
       if (!mounted) return null;
       if (!['runs', 'detail', 'test', 'preview'].contains(op)) {
         reload();
