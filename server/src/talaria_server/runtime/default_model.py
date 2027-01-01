@@ -2,6 +2,7 @@
 import asyncio
 import json
 import os
+import signal
 from pathlib import Path
 
 _LAUNCHER = '''# -*- coding: utf-8 -*-
@@ -101,14 +102,17 @@ async def local_call(runtime, change=None):
     try:
         proc = await asyncio.create_subprocess_exec(
             python, "-I", str(Path(__file__).with_name("model_helper.py")),
-            env=env, cwd=runtime.settings.acp_cwd, stdin=asyncio.subprocess.PIPE,
+            env=env, cwd=runtime.settings.acp_cwd, start_new_session=True, stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
         try:
             async with asyncio.timeout(12):
                 output, _ = await proc.communicate(json.dumps(change).encode())
         finally:
             if proc.returncode is None:
-                proc.kill()
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
                 await proc.wait()
         if proc.returncode == 0 and runtime.rpc is rpc and binding(runtime) == bound:
             value = json.loads(output)

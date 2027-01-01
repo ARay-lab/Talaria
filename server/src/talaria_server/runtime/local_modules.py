@@ -36,11 +36,14 @@ def archives(job_id):
 
 
 def job_view(row):
+    row = dict(row)
+    running = bool(row.pop("live_execution", None))
+    row.pop("latest_execution", None)
     keys = ("id", "name", "schedule_display", "timezone", "next_run_at", "enabled", "state",
             "last_status", "last_run_at", "manual_run_at")
     editable = row.get("deliver") == "local" and not any(row.get(k) for k in (
         "script", "monitor_script", "monitor_url", "no_agent", "workdir", "failure_deliver", "skills"))
-    return {**{k: row.get(k) for k in keys}, "version": version(row), "editable": editable,
+    return {**{k: row.get(k) for k in keys}, "version": version(row), "editable": editable, "running": running,
             "prompt": row.get("prompt") if editable else None,
             "delivery": "本地" if row.get("deliver") == "local" else "其他投递目标"}
 
@@ -55,6 +58,10 @@ def jobs(req):
         return dict(items=[job_view(j) for j in store.list_jobs(include_disabled=True, include_paused=True)],
                     scheduler=_builtin_gateway_liveness())
     fields = {k: req[k] for k in ("name", "prompt", "schedule") if req.get(k)}
+    if op == "preview":
+        existing = store.get_job(req["id"]) if req.get("id") else None
+        parsed = store.parse_schedule(req["schedule"], timezone=existing)
+        return dict(next_run_at=store.compute_next_run(parsed, timezone=existing))
     if op == "create":
         if len(fields) != 3:
             raise ValueError
@@ -74,7 +81,7 @@ def jobs(req):
                 raise
             runs = [dict(title=r["id"], preview=r["text"]) for r in archives(key)]
         return dict(items=[{k: r.get(k) for k in ("started_at", "title", "preview", "status")} for r in runs])
-    if version(row) != req["version"] or not job_view(row)["editable"]:
+    if job_view(row)["version"] != req["version"] or not job_view(row)["editable"]:
         raise ValueError
     if op == "update" and fields:
         store.update_job(key, fields)

@@ -13,7 +13,7 @@ from ..runtime.default_model import binding, local_call
 class Action(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     instance: str
-    action: Literal["create", "pause", "resume", "trigger", "delete", "cancel", "update", "runs"]
+    action: Literal["create", "pause", "resume", "trigger", "delete", "cancel", "update", "runs", "preview"]
     id: str | None = Field(None, max_length=256)
     version: str | None = Field(None, max_length=64)
     name: str | None = Field(None, min_length=1, max_length=100)
@@ -37,7 +37,14 @@ async def invoke(s, key, payload):
     result = await local_call(rt, payload)
     if not isinstance(result, dict) or instance(s) != key:
         raise HTTPException(409, "操作结果待确认，请刷新核对。请勿重复提交")
-    return json.loads(rt.clean(json.dumps(result, ensure_ascii=False)))
+    def clean(value):
+        if isinstance(value, dict):
+            return {k: clean(v) for k, v in value.items()}
+        if isinstance(value, list):
+            return [clean(v) for v in value]
+        return rt.clean(value) if isinstance(value, str) else value
+
+    return clean(result)
 
 
 @router.get("/jobs")
@@ -56,7 +63,7 @@ async def list_jobs(request: Request):
 @router.put("/jobs")
 async def change_job(request: Request, body: Action):
     s = request.app.state.services
-    if s.settings.assistant_read_only and body.action != "runs":
+    if s.settings.assistant_read_only and body.action not in ("runs", "preview"):
         raise HTTPException(403, "服务端已设为只读")
     if s.default_model_lock.locked():
         raise HTTPException(409, "管理操作进行中，请稍后重试")
@@ -66,6 +73,9 @@ async def change_job(request: Request, body: Action):
         if body.action == "create" and body.chat:
             async with s.repo.db.transaction() as conn:
                 await conn.execute("INSERT INTO assistant_jobs VALUES (?,?)", (body.instance, result["id"]))
+        elif body.action == "delete" and result.get("deleted"):
+            async with s.repo.db.transaction() as conn:
+                await conn.execute("DELETE FROM assistant_jobs WHERE instance=? AND job=?", (body.instance, body.id))
         return result
 
 

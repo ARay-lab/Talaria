@@ -162,6 +162,29 @@ profile, and compatible local Hermes management functions. Unknown wrappers,
 remote commands and ambiguous profiles cannot change defaults. No additional
 listener is required. Saving a default does not validate provider credentials.
 
+The same mobile credential also authorizes local Cron, skill and external
+MCP management. Read-only mode blocks mutations and connection tests.
+A connection test can start a configured service or contact its configured
+endpoint. Tool selection requires a successful probe of the same configuration.
+Built-in toolsets report the upstream configuration platform and stay read-only.
+
+The authenticated collections `/api/v1/assistant/jobs`, `/skills` and
+`/connectors` use GET for lists and PUT with a fixed action for operations.
+No shell, provider credentials or user-supplied file paths are accepted.
+A manual trigger acknowledges scheduling only. Check the run history for
+execution results. Editing is limited to local text jobs.
+
+For jobs created with Talaria delivery, Hermes saves the result locally.
+Talaria scans subscribed archives every 30 seconds while it can verify the
+profile. It accepts framed, non-silent responses and stores the run identity,
+assistant message and replayable event in one SQLite transaction. A restart
+can recover retained archives. Deletion, upstream pruning and same-second
+filename collisions can prevent recovery. The archive reader skips files
+over 2 MB and limits each answer to 64,000 characters. The destination is
+the main chat segment active at import time. No running Talaria client is
+needed. Saving the Hermes job and its Talaria subscription spans two stores.
+If creation times out, check the task and delivery target before retrying.
+
 ### Turn lifecycle
 
 Run one Uvicorn worker per SQLite database. The server owns a FIFO of accepted turns.

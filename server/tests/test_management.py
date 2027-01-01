@@ -48,3 +48,34 @@ async def test_connector_tool_selection(app, client, auth_headers, monkeypatch):
     assert (await client.put(url, json=body, headers=auth_headers)).status_code == 200
     assert (await client.put(url, json={**body, "command":"x"}, headers=auth_headers)).status_code == 422
     assert call.await_count == 2
+
+
+def test_job_metadata_does_not_invalidate_configuration():
+    from talaria_server.runtime.local_modules import job_view
+    job = dict(id="demo", name="task", deliver="local")
+    listed = job_view(dict(job, latest_execution={"id": "previous"}, live_execution={"id": "live"}))
+    assert listed["running"]
+    assert listed["version"] == job_view(job)["version"]
+    assert listed["version"] != job_view(dict(job, name="changed"))["version"]
+    assert not job_view(dict(job, script="example"))["editable"]
+
+
+async def test_restart_between_subscription_and_delivery(settings, monkeypatch):
+    from talaria_server.main import create_app
+
+    monkeypatch.setattr(management, "instance", lambda s: "profile")
+    result = dict(items=[dict(job="job", id="2027-01-01_10-00-00", text="offline result")])
+    monkeypatch.setattr(management, "invoke", AsyncMock(return_value=result))
+    for phase in ("subscribe", "recover", "replay"):
+        application = create_app(settings)
+        async with application.router.lifespan_context(application):
+            s = application.state.services
+            if phase == "subscribe":
+                async with s.repo.db.transaction() as conn:
+                    await conn.execute("INSERT INTO assistant_jobs VALUES ('profile','job')")
+                continue
+            await management.collect(s)
+            messages = await s.repo.db.fetchall("SELECT content_md FROM messages WHERE role='assistant'")
+            assert [r[0] for r in messages] == ["offline result"]
+            events = await s.repo.db.fetchall("SELECT payload_json FROM events WHERE type='chat.proactive'")
+            assert len(events) == 1 and "offline result" in events[0][0]

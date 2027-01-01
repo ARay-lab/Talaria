@@ -334,6 +334,43 @@ void main() {
     expect(find.byType(TextField), findsWidgets);
   });
 
+  for (final label in ['定时任务', '技能', '连接器']) {
+    testWidgets('assistant management opens $label', (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final prefs = await SharedPreferences.getInstance();
+      final api = _ModelApi();
+      await tester.pumpWidget(ProviderScope(overrides: [
+        sharedPreferencesProvider.overrideWithValue(prefs),
+        apiProvider.overrideWithValue(api),
+        serverConnectionStatusProvider.overrideWithValue(ServerConnectionStatus.degraded),
+      ], child: const TalariaApp()));
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.tap(find.text('Hermes').first);
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text(label));
+      await tester.tap(find.text(label));
+      await tester.pumpAndSettle();
+      if (label == '定时任务') {
+        await tester.tap(find.text('新建定时任务'));
+        await tester.pumpAndSettle();
+        for (final (index, value) in ['测试', '测试内容', '0 9 * * *'].indexed) {
+          await tester.enterText(find.byType(TextFormField).at(index), value);
+        }
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('保存'));
+        await tester.pumpAndSettle();
+        expect(find.text('确认执行时间'), findsOneWidget);
+        await tester.tap(find.text('确认'));
+        await tester.pumpAndSettle();
+        expect(api.change?['action'], 'create');
+      } else {
+        await tester.tap(find.text('Demo'));
+        await tester.pumpAndSettle();
+        expect(find.text(label == '技能' ? '启用技能' : '测试连接'), findsOneWidget);
+      }
+    });
+  }
+
   testWidgets('model selection confirms session scope and refreshes current value', (tester) async {
     SharedPreferences.setMockInitialValues({});
     final prefs = await SharedPreferences.getInstance();
@@ -429,6 +466,14 @@ class _ModelApi extends TalariaApi {
 
   @override
   Future<Map<String,dynamic>> assistant(String path, {Map<String,dynamic>? change}) async {
+    if (['jobs', 'skills', 'connectors'].contains(path)) {
+      if (change?['action'] == 'preview') return {'next_run_at': '2030-01-01T09:00:00+08:00'};
+      if (change?['action'] == 'detail') return {'content': '# Demo'};
+      if (change != null) this.change = change;
+      return {'instance':'demo', 'readonly':false, 'scheduler':true, 'items':[
+        if(path!='jobs') {'id':'id','name':'Demo','version':'v','kind':'external','enabled':true,'exclude':[]},
+      ]};
+    }
     if (legacy) throw TalariaApiException('missing', statusCode: 404);
     if(change != null) {
       expect(path, 'models/session');

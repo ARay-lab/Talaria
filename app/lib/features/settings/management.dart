@@ -85,7 +85,7 @@ class _ModuleState extends ConsumerState<_ModulePage> {
         },
       );
       if (!mounted) return null;
-      if (!['runs', 'detail', 'test'].contains(op)) {
+      if (!['runs', 'detail', 'test', 'preview'].contains(op)) {
         reload();
         notice(
           op == 'trigger'
@@ -114,7 +114,17 @@ class _ModuleState extends ConsumerState<_ModulePage> {
   Future<void> edit(Map data, [Map? row]) async {
     final fields = await Navigator.push<Map<String, dynamic>>(
       context,
-      MaterialPageRoute(builder: (_) => _JobForm(row)),
+      MaterialPageRoute(
+        builder: (_) => _JobForm(row, (schedule) async {
+          final result = await perform(
+            data,
+            row,
+            'preview',
+            fields: {'schedule': schedule},
+          );
+          return result?['next_run_at'] as String?;
+        }),
+      ),
     );
     if (mounted && fields != null) {
       await perform(
@@ -134,8 +144,9 @@ class _ModuleState extends ConsumerState<_ModulePage> {
       if (allowed) ...{
         'update': '编辑任务',
         if (enabled) 'pause': '暂停后续调度' else 'resume': '恢复调度',
-        if (row['manual_run_at'] == null) 'trigger': '立即运行',
-        if (row['state'] == 'running') 'cancel': '停止本次执行',
+        if (row['running'] != true && row['manual_run_at'] == null)
+          'trigger': '立即运行',
+        if (row['running'] == true) 'cancel': '停止本次执行',
         'delete': '删除任务',
       },
     };
@@ -394,7 +405,9 @@ class _ModuleState extends ConsumerState<_ModulePage> {
           iconColor: p.accent,
           iconBackground: p.accentSoft,
           title: row['name'] ?? row['id'],
-          value: row['manual_run_at'] != null
+          value: row['running'] == true
+              ? '运行中'
+              : row['manual_run_at'] != null
               ? '已提交'
               : row['enabled'] == true
               ? row['schedule_display']
@@ -490,7 +503,8 @@ class _ModuleState extends ConsumerState<_ModulePage> {
 }
 
 class _JobForm extends StatefulWidget {
-  const _JobForm(this.row);
+  const _JobForm(this.row, this.preview);
+  final Future<String?> Function(String) preview;
   final Map? row;
   @override
   State<_JobForm> createState() => _JobFormState();
@@ -501,6 +515,50 @@ class _JobFormState extends State<_JobForm> {
   final changes = <String, dynamic>{};
   String mode = 'Cron';
   int day = 1;
+  bool checking = false;
+  Future<void> submit() async {
+    if (!key.currentState!.validate()) return;
+    final payload = Map<String, dynamic>.of(changes);
+    final time = payload['schedule'];
+    if (time != null) {
+      if (mode == '每天' || mode == '每周') {
+        final parts = time.split(':');
+        payload['schedule'] =
+            '${int.parse(parts[1])} ${int.parse(parts[0])} * * ${mode == "每天" ? "*" : day % 7}';
+      }
+      setState(() => checking = true);
+      final next = await widget.preview(payload['schedule']);
+      if (!mounted) return;
+      setState(() => checking = false);
+      if (next == null) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('未能预览下次执行时间，请检查周期或连接')));
+        return;
+      }
+      final ok = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('确认执行时间'),
+          content: Text(
+            '下次执行 · $next\n调度时区 · ${widget.row?["timezone"] ?? "Hermes 本地"}',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('继续编辑'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('确认'),
+            ),
+          ],
+        ),
+      );
+      if (!mounted || ok != true) return;
+    }
+    Navigator.pop(context, payload);
+  }
+
   @override
   Widget build(BuildContext context) {
     final row = widget.row;
@@ -522,101 +580,95 @@ class _JobFormState extends State<_JobForm> {
               child: Padding(
                 padding: const EdgeInsets.all(16),
                 child: FilledButton(
-                  onPressed: () {
-                    if (!key.currentState!.validate()) return;
-                    final time = changes['schedule'];
-                    if (time != null && (mode == '每天' || mode == '每周')) {
-                      final parts = time.split(':');
-                      changes['schedule'] =
-                          '${int.parse(parts[1])} ${int.parse(parts[0])} * * ${mode == "每天" ? "*" : day % 7}';
-                    }
-                    Navigator.pop(context, changes);
-                  },
+                  onPressed: checking ? null : submit,
                   child: const Text('保存'),
                 ),
               ),
             ),
-      body: ListView(
-        padding: const EdgeInsets.all(16),
-        children: [
-          Form(
-            key: key,
-            child: Column(
-              children: [
-                for (final entry in labels.entries) ...[
-                  if (entry.key == 'schedule') ...[
-                    DropdownButton<String>(
-                      isExpanded: true,
-                      value: mode,
-                      items: [
-                        for (final m in ['一次', '每天', '每周', 'Cron'])
-                          DropdownMenuItem(value: m, child: Text(m)),
-                      ],
-                      onChanged: (v) => setState(() {
-                        mode = v!;
-                        changes['schedule'] = '';
-                      }),
-                    ),
-                    if (mode == '每周')
-                      DropdownButton<int>(
-                        value: day,
+      body: AbsorbPointer(
+        absorbing: checking,
+        child: ListView(
+          padding: const EdgeInsets.all(16),
+          children: [
+            Form(
+              key: key,
+              child: Column(
+                children: [
+                  for (final entry in labels.entries) ...[
+                    if (entry.key == 'schedule') ...[
+                      DropdownButton<String>(
+                        isExpanded: true,
+                        value: mode,
                         items: [
-                          for (var i = 1; i <= 7; i++)
-                            DropdownMenuItem(
-                              value: i,
-                              child: Text('周${"一二三四五六日"[i - 1]}'),
-                            ),
+                          for (final m in ['一次', '每天', '每周', 'Cron'])
+                            DropdownMenuItem(value: m, child: Text(m)),
                         ],
-                        onChanged: (v) => setState(() => day = v!),
+                        onChanged: (v) => setState(() {
+                          mode = v!;
+                          changes['schedule'] = '';
+                        }),
                       ),
-                  ],
-                  TextFormField(
-                    key: ValueKey(entry.key == 'schedule' ? mode : entry.key),
-                    maxLines: entry.key == 'prompt' ? 5 : 1,
-                    initialValue: entry.key == 'schedule'
-                        ? null
-                        : row?[entry.key],
-                    decoration: InputDecoration(
-                      labelText: entry.value,
-                      hintText: entry.key == 'schedule'
-                          ? (row?['schedule_display'])
-                          : null,
-                    ),
-                    onChanged: (v) => setState(() {
-                      if (v.trim() == (row?[entry.key] ?? '')) {
-                        changes.remove(entry.key);
-                      } else {
-                        changes[entry.key] = v.trim();
-                      }
-                    }),
-                    validator: (v) {
-                      if (entry.key == 'schedule' &&
-                          row != null &&
-                          !changes.containsKey('schedule')) {
+                      if (mode == '每周')
+                        DropdownButton<int>(
+                          value: day,
+                          items: [
+                            for (var i = 1; i <= 7; i++)
+                              DropdownMenuItem(
+                                value: i,
+                                child: Text('周${"一二三四五六日"[i - 1]}'),
+                              ),
+                          ],
+                          onChanged: (v) => setState(() => day = v!),
+                        ),
+                    ],
+                    TextFormField(
+                      key: ValueKey(entry.key == 'schedule' ? mode : entry.key),
+                      maxLines: entry.key == 'prompt' ? 5 : 1,
+                      initialValue: entry.key == 'schedule'
+                          ? null
+                          : row?[entry.key],
+                      decoration: InputDecoration(
+                        labelText: entry.value,
+                        hintText: entry.key == 'schedule'
+                            ? (row?['schedule_display'])
+                            : null,
+                      ),
+                      onChanged: (v) => setState(() {
+                        if (v.trim() == (row?[entry.key] ?? '')) {
+                          changes.remove(entry.key);
+                        } else {
+                          changes[entry.key] = v.trim();
+                        }
+                      }),
+                      validator: (v) {
+                        if (entry.key == 'schedule' &&
+                            row != null &&
+                            !changes.containsKey('schedule')) {
+                          return null;
+                        }
+                        if (v == null || v.trim().isEmpty) return '请填写';
+                        if (entry.key == 'schedule' &&
+                            (mode == '每天' || mode == '每周') &&
+                            !RegExp(r'^([01]\d|2[0-3]):[0-5]\d$')
+                                .hasMatch(v.trim())) {
+                          return '请输入有效时间';
+                        }
                         return null;
-                      }
-                      if (v == null || v.trim().isEmpty) return '请填写';
-                      if (entry.key == 'schedule' &&
-                          (mode == '每天' || mode == '每周') &&
-                          !RegExp(r'^([01]\d|2[0-3]):[0-5]\d$')
-                              .hasMatch(v.trim())) {
-                        return '请输入有效时间';
-                      }
-                      return null;
-                    },
-                  ),
+                      },
+                    ),
+                  ],
+                  if (row == null)
+                    SwitchListTile(
+                      title: const Text('投递至 Talaria 主对话'),
+                      subtitle: const Text('关闭时仅在 Hermes 本地保存'),
+                      value: changes['chat'] == true,
+                      onChanged: (v) => setState(() => changes['chat'] = v),
+                    ),
                 ],
-                if (row == null)
-                  SwitchListTile(
-                    title: const Text('投递至 Talaria 主对话'),
-                    subtitle: const Text('关闭时仅在 Hermes 本地保存'),
-                    value: changes['chat'] == true,
-                    onChanged: (v) => setState(() => changes['chat'] = v),
-                  ),
-              ],
+              ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
