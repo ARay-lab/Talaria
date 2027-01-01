@@ -378,6 +378,7 @@ class _HomeShellState extends ConsumerState<HomeShell> with WidgetsBindingObserv
                   ),
                 ),
                 const SizedBox(height: 14),
+                const AssistantDiagnostics(),
                 FilledButton.icon(
                   onPressed: () {
                     Navigator.of(ctx).pop();
@@ -640,7 +641,12 @@ class _HomeShellState extends ConsumerState<HomeShell> with WidgetsBindingObserv
                   _dismissKeyboard();
                   setState(() => _index = 0);
                 },
-                onTapAssistant: _openAssistantStatusSheet,
+                onTapAssistant: () {
+                  _dismissKeyboard();
+                  Navigator.of(context).push(MaterialPageRoute<void>(
+                    builder: (_) => SettingsPage.assistant(onStatus: _openAssistantStatusSheet),
+                  ));
+                },
                 onChatMenu: _onChatMenu,
                 onRefreshFeed: () => ref.read(feedControllerProvider.notifier).refresh(),
                 onOpenArchivedGoals: () {
@@ -1113,7 +1119,7 @@ class _AssistantHeroIdentity extends StatelessWidget {
 
     return Semantics(
       button: true,
-      label: '查看 $name 连接状态',
+      label: '管理助手 $name',
       child: Material(
         color: Colors.transparent,
         borderRadius: BorderRadius.circular(24),

@@ -214,6 +214,7 @@ class Session:
     session_id: str
     mcp_degraded: bool
     marker: str = field(default="", repr=False)
+    generation: str = field(default_factory=lambda: uuid.uuid4().hex)
 
 
 class HermesACPBackend:
@@ -230,6 +231,7 @@ class HermesACPBackend:
             "session/request_permission": self._permission,
         }
         self.streams: dict[str, tuple[asyncio.Queue[HermesEvent], str | None]] = {}
+        self.options = {}
         self.models: dict[str, str] = {}
         self.commands: dict[str, dict[str, str]] = {}
         self.commands_updated = asyncio.Event()
@@ -279,7 +281,7 @@ class HermesACPBackend:
     async def diagnostics(self):
         running = bool(self.rpc and self.rpc.running)
         path = self.argv[0] if self.argv else None
-        if path and any(t and t in path for t in (self.settings.talaria_token, self.settings.mcp_token)):
+        if path and any(t and t in path for t in (self.settings.talaria_token, self.settings.mcp_token, self.settings.runtime_token)):
             path = "[redacted]"
         lost = self.rpc is not None and not running
         return dict(available=bool(self.argv), executable=path, running=running,
@@ -357,7 +359,7 @@ class HermesACPBackend:
         self._probe = uuid.uuid4().hex
         self._seen = False
         server = dict(type="http", name="talaria", url=cfg.mcp_internal_url, headers=[
-            dict(name="Authorization", value=f"Bearer {cfg.mcp_token or cfg.talaria_token}"),
+            dict(name="Authorization", value=f"Bearer {cfg.runtime_token}"),
             dict(name="X-Talaria-Probe", value=self._probe),
         ])
         params = dict(cwd=str(Path(cwd or cfg.acp_cwd).resolve()),
@@ -372,7 +374,7 @@ class HermesACPBackend:
             result = await rpc.request("session/new", params)
             sid = result.get("sessionId") if isinstance(result, dict) else None
             if (not isinstance(sid, str) or not sid
-                    or any(t and t in sid for t in (cfg.talaria_token, cfg.mcp_token))):
+                    or any(t and t in sid for t in (cfg.talaria_token, cfg.mcp_token, cfg.runtime_token))):
                 raise ACPError("Invalid ACP session ID")
             if binding["segment_id"] is not None:
                 await self.repo.bind_acp_session(binding["segment_id"], sid)
@@ -385,6 +387,7 @@ class HermesACPBackend:
             model = (result.get("models") or {}).get("currentModelId")
             if model:
                 self.models[sid] = self.clean(model)
+            self.remember_options(sid, result)
         self.mcp_degraded = not self._seen
         self.reason = "未观测到本次 MCP 工具发现，请检查地址、鉴权后重新绑定" if not self._seen else None
         session = Session(sid, self.mcp_degraded, self._probe)
@@ -394,6 +397,7 @@ class HermesACPBackend:
     async def _detach(self, session_id):
         if self.rpc and self.rpc.running:
             await self.rpc.request("session/close", {"sessionId": session_id}, timeout=5)
+        self.options.pop(session_id, None)
         self.models.pop(session_id, None)
         self.commands.pop(session_id, None)
         self.commands_updated.clear()
@@ -414,6 +418,7 @@ class HermesACPBackend:
     async def _shutdown(self):
         self._initialized = False
         self.agent_capabilities = {}
+        self.options.clear()
         self.models.clear()
         self.commands.clear()
         self.commands_updated.clear()
@@ -429,20 +434,40 @@ class HermesACPBackend:
 
     def clean(self, value):
         text = str(value)
-        for secret in (self.settings.talaria_token, self.settings.mcp_token):
+        for secret in (self.settings.talaria_token, self.settings.mcp_token, self.settings.runtime_token):
             if secret:
                 text = text.replace(secret, "[redacted]")
         text = re.sub(r"(?i)\b(bearer|basic)\s+[^\s'\"]+", r"\1 [redacted]", text)
         return re.sub(r"(?i)((?:\b[\w-]*token|api[_-]?key|password|secret)[\"']?\s*[:=]\s*[\"']?)[^\s,\"']+",
                       r"\1[redacted]", text)
 
+    def remember_options(self, sid, result):
+        if not isinstance(result, dict) or not isinstance(result.get("configOptions"), list):
+            return {}
+        options = {}
+        for row in result["configOptions"]:
+            if not isinstance(row, dict) or row.get("id") not in ("model", "reasoning_effort"):
+                continue
+            current = row.get("currentValue")
+            if not isinstance(current, str) or self.clean(current) != current:
+                continue
+            choices = []
+            items = row.get("options")
+            for item in items if isinstance(items, list) else []:
+                value = item.get("value") if isinstance(item, dict) else None
+                if isinstance(value, str) and 0 < len(value) <= 512 and self.clean(value) == value:
+                    choices.append(value)
+            options[row["id"]] = dict(current=current, choices=choices)
+            if row["id"] == "model":
+                self.models[sid] = current
+        self.options[sid] = options
+        return options
+
     async def _update(self, params, replay):
         sid = params.get("sessionId")
         update = params.get("update") or {}
         if update.get("sessionUpdate") == "config_option_update" and not replay:
-            for opt in update.get("configOptions", []):
-                if opt.get("category") == "model" and opt.get("currentValue"):
-                    self.models[sid] = self.clean(opt["currentValue"])
+            self.remember_options(sid, update)
         elif update.get("sessionUpdate") == "available_commands_update":
             self.commands[sid] = {
                 c["name"].lstrip("/"): self.clean(c.get("description", ""))

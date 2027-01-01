@@ -146,6 +146,22 @@ Configuration knobs:
   accepts only `TALARIA_MCP_TOKEN` (including any static cron MCP callers), and
   `TALARIA_TOKEN` is never passed to `hermes-acp`.
 
+### Assistant management
+
+The existing mobile credential now authorizes session model and reasoning
+changes, and changes to the default model for future sessions of the same
+Hermes profile. Set `TALARIA_ASSISTANT_READ_ONLY=true` to deny both writes.
+ACP receives a separate, process-local MCP credential automatically when a
+distinct MCP token is not configured. Static callers retain the existing
+authentication rules.
+
+The app reads `/api/v1/assistant/capabilities` and `/api/v1/assistant/models`.
+Session changes use the active ACP connection. Default changes require a
+recognized Linux hermes-acp launcher (direct or verified Hermes 1.1.1 bootstrap), a verifiable interpreter and
+profile, and compatible local Hermes management functions. Unknown wrappers,
+remote commands and ambiguous profiles cannot change defaults. No additional
+listener is required. Saving a default does not validate provider credentials.
+
 ### Turn lifecycle
 
 Run one Uvicorn worker per SQLite database. The server owns a FIFO of accepted turns.

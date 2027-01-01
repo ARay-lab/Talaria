@@ -708,6 +708,15 @@ class TalariaApi {
     return data is Map ? data.cast<String, dynamic>() : <String, dynamic>{};
   }
 
+  Future<Map<String, dynamic>> assistant(String path, {Map<String, dynamic>? change}) async {
+    final uri = config.endpoint('/api/v1/assistant/$path');
+    final response = await (change == null
+        ? _client.get(uri, headers: _auth)
+        : _client.put(uri, headers: {..._auth, 'Content-Type': 'application/json'},
+            body: jsonEncode(change))).timeout(const Duration(seconds: 18));
+    return (await _decode(response) as Map).cast<String, dynamic>();
+  }
+
   Future<ProfileInfo> getProfile() async {
     final response = await _client
         .get(config.endpoint('/api/v1/profile'), headers: _auth)
