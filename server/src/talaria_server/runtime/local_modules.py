@@ -9,6 +9,8 @@ def version(row):
 
 
 def dispatch(req):
+    if req["module"] == "connectors":
+        return connectors(req)
     if req["module"] == "skills":
         return skills(req)
     if req["module"] == "jobs":
@@ -130,5 +132,52 @@ def skills(req):
             fresh = skills({"action": "list"})["items"]
             return next(r for r in fresh if r["id"] == key and r["enabled"] == req["enabled"])
     if req["action"] != "list":
+        raise ValueError
+    return dict(items=items)
+
+
+def connectors(req):
+    import asyncio
+    from hermes_cli.web_models import MCPEnabledToggle, MCPServerToolsUpdate
+    from hermes_cli.web_routers import mcp
+
+    op = req["action"]
+    items = []
+    rows = asyncio.run(mcp.list_mcp_servers())["servers"]
+    for row in rows:
+        name = row["name"]
+        key = version(["external", name])
+        filters = row.get("tools") or {}
+        item = dict(id=key, version=version(row), name=name, kind="external",
+                    enabled=row["enabled"], transport=row["transport"],
+                    include=filters.get("include"), exclude=filters.get("exclude") or [])
+        items.append(item)
+        if req.get("id") != key or req.get("version") != item["version"]:
+            continue
+        if op == "test":
+            result = asyncio.run(mcp.test_mcp_server(name, refresh=True))
+            names = [t.get("name") if isinstance(t, dict) else t for t in result.get("tools", [])]
+            return dict(ok=result["ok"], tools=[n for n in names if isinstance(n, str)])
+        if op == "toggle":
+            asyncio.run(mcp.set_mcp_server_enabled(name, MCPEnabledToggle(enabled=req["enabled"])))
+        elif op == "tools":
+            asyncio.run(mcp.set_mcp_server_tools(name, MCPServerToolsUpdate(include=req["include"], exclude=[])))
+        else:
+            raise ValueError
+        fresh = next(r for r in connectors({"action": "external"})["items"] if r["id"] == key)
+        if op == "toggle" and fresh["enabled"] != req["enabled"]:
+            raise ValueError
+        if op == "tools" and (set(fresh["include"] or []) != set(req["include"]) or fresh["exclude"]):
+            raise ValueError
+        return fresh
+    if op == "list":
+        try:
+            from hermes_cli.web_routers.tools import get_toolsets
+            for row in asyncio.run(get_toolsets()):
+                items.append(dict(kind="builtin", name=row["label"], enabled=row["enabled"],
+                                  platform=row["platform"], tools=row["tools"]))
+        except Exception:
+            return dict(items=items, builtinUnavailable=True)
+    elif op != "external":
         raise ValueError
     return dict(items=items)

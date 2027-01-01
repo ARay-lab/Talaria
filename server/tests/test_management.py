@@ -34,3 +34,17 @@ async def test_skill_list_and_readonly(app, client, auth_headers, monkeypatch):
     assert (await client.put(url, json=body, headers=auth_headers)).status_code == 403
     assert (await client.put(url, json={**body, "path": "x"}, headers=auth_headers)).status_code == 422
     call.assert_awaited_once()
+
+
+async def test_connector_tool_selection(app, client, auth_headers, monkeypatch):
+    monkeypatch.setattr(management, "instance", lambda s: "profile")
+    call = AsyncMock(side_effect=[{"ok": True, "tools": ["ping"]}, {"include": ["ping"]}])
+    monkeypatch.setattr(management, "invoke", call)
+    url = "/api/v1/assistant/connectors"
+    body = dict(instance="profile", id="id", version="v", action="tools", include=["ping"])
+    assert (await client.put(url, json=body, headers=auth_headers)).status_code == 409
+    assert (await client.put(url, json={**body, "action":"test"}, headers=auth_headers)).status_code == 200
+    assert (await client.put(url, json={**body, "include":["unknown"]}, headers=auth_headers)).status_code == 409
+    assert (await client.put(url, json=body, headers=auth_headers)).status_code == 200
+    assert (await client.put(url, json={**body, "command":"x"}, headers=auth_headers)).status_code == 422
+    assert call.await_count == 2

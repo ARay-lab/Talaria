@@ -173,6 +173,7 @@ class SettingsPage extends ConsumerWidget {
                       profile?.model,
                   onTap: () => _open(context, const _ModelsPage()),
                 ),
+                _moduleEntry(context, 'connectors', '连接器', Icons.hub_outlined),
                 _moduleEntry(
                   context,
                   'skills',

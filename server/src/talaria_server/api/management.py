@@ -145,3 +145,37 @@ async def list_skills(request: Request):
 @router.put("/skills")
 async def skill_action(body: ResourceAction, request: Request):
     return await resources(request.app.state.services, "skills", body)
+
+
+class ConnectorAction(ResourceAction):
+    action: Literal["toggle", "test", "tools"]
+    include: list[str] | None = Field(None, max_length=512)
+
+
+@router.get("/connectors")
+async def list_connectors(request: Request):
+    s = request.app.state.services
+    data = await resources(s, "connectors")
+    for row in data["items"]:
+        if row["kind"] == "external":
+            row["probe"] = s.connector_tests.get((data["instance"], row["id"], row["version"]))
+    segment = await s.repo.get_or_create_active_segment()
+    if s.acp_runtime.is_session_ready(segment["id"]):
+        data["items"].insert(0, dict(kind="system", name="Talaria", enabled=True, tools=[]))
+    return data
+
+
+@router.put("/connectors")
+async def connector_action(body: ConnectorAction, request: Request):
+    s = request.app.state.services
+    key = (body.instance, body.id, body.version)
+    if body.action == "tools":
+        probe = s.connector_tests.get(key)
+        if not probe or not probe["ok"] or not body.include or not set(body.include) <= set(probe["tools"]):
+            raise HTTPException(409, "请先测试连接并选择已发现的工具")
+    result = await resources(s, "connectors", body)
+    if body.action == "test":
+        s.connector_tests[key] = dict(ok=result["ok"], tools=result["tools"])
+    else:
+        s.connector_tests.pop(key, None)
+    return result

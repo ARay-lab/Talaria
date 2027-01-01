@@ -253,7 +253,124 @@ class _ModuleState extends ConsumerState<_ModulePage> {
     }
   }
 
+  Future<void> connector(Map data, Map row) async {
+    final external = row['kind'] == 'external';
+    final writable = external && !data['readonly'];
+    final enabled = row['enabled'] == true;
+    final probe = row['probe'];
+    final tools = List<String>.from(row['tools'] ?? probe?['tools'] ?? []);
+    final selected = Set<String>.from(row['include'] ?? tools)
+      ..removeAll(row['exclude'] ?? []);
+    final op = await showModalBottomSheet<String>(
+      context: context,
+      useSafeArea: true,
+      isScrollControlled: true,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, update) => FractionallySizedBox(
+          heightFactor: .75,
+          child: ListView(
+            padding: const EdgeInsets.all(16),
+            children: [
+              Text(row['name'], style: Theme.of(ctx).textTheme.titleLarge),
+              if (!external)
+                Text(
+                  row['kind'] == 'system'
+                      ? 'Talaria 注入的系统连接器，只读'
+                      : '配置平台 · ${row["platform"]}，当前 ACP 作用域未确认，只读',
+                ),
+              if (external) ...[
+                Text(
+                  '${row["transport"]} · ${probe == null
+                      ? "未测试"
+                      : probe["ok"]
+                      ? "测试通过"
+                      : "连接失败"}',
+                ),
+                SwitchListTile(
+                  title: const Text('启用服务'),
+                  value: enabled,
+                  onChanged: writable
+                      ? (_) => Navigator.pop(ctx, 'toggle')
+                      : null,
+                ),
+                if (writable)
+                  TextButton(
+                    onPressed: () => Navigator.pop(ctx, 'test'),
+                    child: const Text('测试连接'),
+                  ),
+                if (row['include'] != null)
+                  Text('已选择 · ${row["include"].join("、")}'),
+                if (row['exclude'].isNotEmpty)
+                  Text('已排除 · ${row["exclude"].join("、")}'),
+              ],
+              for (final name in tools)
+                if (writable)
+                  CheckboxListTile(
+                    title: Text(name),
+                    value: selected.contains(name),
+                    onChanged: (v) => update(() {
+                      if (v == true) {
+                        selected.add(name);
+                      } else {
+                        selected.remove(name);
+                      }
+                    }),
+                  )
+                else
+                  ListTile(title: Text(name)),
+              if (writable && tools.isNotEmpty)
+                FilledButton(
+                  onPressed: selected.isEmpty
+                      ? null
+                      : () => Navigator.pop(ctx, 'tools'),
+                  child: const Text('保存工具选择'),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (!mounted || op == null) return;
+    final result = await perform(
+      data,
+      row,
+      op,
+      fields: {
+        if (op == 'toggle') 'enabled': !enabled,
+        if (op == 'tools') 'include': selected.toList(),
+      },
+      confirm: switch (op) {
+        'test' => '测试可能启动已配置的本地服务或访问远程地址。继续吗？',
+        'tools' => '将以所选工具替换同一 Profile 的工具过滤规则，可能需要新建会话。',
+        _ => '${enabled ? "停用" : "启用"}此服务？影响同一 Profile，可能需要新建会话。',
+      },
+    );
+    if (mounted && op == 'test' && result != null) {
+      notice(result['ok'] ? '测试通过，重新打开可选择工具' : '连接失败，请检查服务配置');
+      reload();
+    }
+  }
+
   Widget item(Map data, Map row) {
+    if (path == 'connectors') {
+      final p = context.talaria;
+      return _SettingsMenuCard(
+        items: [
+          _SettingsMenuEntry(
+            icon: Icons.hub_outlined,
+            iconColor: p.accent,
+            iconBackground: p.accentSoft,
+            title: row['name'],
+            value: row['kind'] == 'system'
+                ? '系统 · 只读'
+                : row['enabled']
+                ? '已启用'
+                : '已停用',
+            onTap: () => connector(data, row),
+          ),
+        ],
+      );
+    }
     if (path == 'skills') {
       final p = context.talaria;
       return _SettingsMenuCard(
@@ -337,15 +454,28 @@ class _ModuleState extends ConsumerState<_ModulePage> {
                       onChanged: (v) =>
                           setState(() => filter = v.trim().toLowerCase()),
                     ),
-                  for (final row in data['items'])
-                    if (filter.isEmpty ||
-                        '${row["name"]} ${row["description"]}'
-                            .toLowerCase()
-                            .contains(filter))
-                      Padding(
-                        padding: const EdgeInsets.only(bottom: 10),
-                        child: item(data, row),
-                      ),
+                  if (path == 'connectors') ...[
+                    for (final builtin in [false, true]) ...[
+                      _SettingsGroupEyebrow(builtin ? '内置工具' : '外部服务'),
+                      if (builtin && data['builtinUnavailable'] == true)
+                        const Text('无法读取内置工具'),
+                      for (final row in data['items'])
+                        if ((row['kind'] == 'builtin') == builtin)
+                          Padding(
+                            padding: const EdgeInsets.only(bottom: 10),
+                            child: item(data, row),
+                          ),
+                    ],
+                  ] else
+                    for (final row in data['items'])
+                      if (filter.isEmpty ||
+                          '${row["name"]} ${row["description"]}'
+                              .toLowerCase()
+                              .contains(filter))
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 10),
+                          child: item(data, row),
+                        ),
                 ],
               ),
             ),

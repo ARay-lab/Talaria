@@ -72,6 +72,7 @@ class Services:
         self.acp_runtime = HermesACPBackend(settings, repo)
         self.default_model_lock = asyncio.Lock()
         self.default_model_cache = (None, 0, None)
+        self.connector_tests = {}
         self.chat = ChatService(self)
         self.wakeup = WakeupService(self)
         self.feed_autonomy = FeedAutonomyService(self)

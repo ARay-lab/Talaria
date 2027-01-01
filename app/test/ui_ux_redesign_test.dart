@@ -295,6 +295,8 @@ void main() {
     expect(find.text('重新检测'), findsOneWidget);
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
+    await tester.drag(find.text('模型与推理'), const Offset(0, -460));
+    await tester.pumpAndSettle();
     await tester.ensureVisible(find.text('助手状态'));
     await tester.tap(find.text('助手状态'));
     await tester.pumpAndSettle();
@@ -323,6 +325,8 @@ void main() {
     expect(find.textContaining('请升级 Talaria 服务端'), findsOneWidget);
     expect(api.change, isNull);
     await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    await tester.drag(find.text('模型与推理'), const Offset(0, -460));
     await tester.pumpAndSettle();
     await tester.ensureVisible(find.text('服务连接'));
     await tester.tap(find.text('服务连接'));
