@@ -487,6 +487,21 @@ def probe_http(cfg):
         conn.close()
 
 
+def store_bearer(config, candidate, token):
+    import secrets
+
+    if not re.fullmatch(r"[!-~]{1,4096}", token) or "$" in token:
+        raise ValueError
+    # Fresh keys keep shared and previous bindings intact even on partial failure.
+    key = "MCP_TALARIA_" + secrets.token_hex(16).upper() + "_API_KEY"
+    if key in profile_values(config):
+        raise ValueError
+    config.save_env_value(key, token)
+    if profile_values(config).get(key) != token:
+        raise ValueError
+    candidate["headers"]["Authorization"] = "Bearer ${" + key + "}"
+
+
 def connector_view(name, cfg, plugin):
     from urllib.parse import urlsplit
     local = bool(cfg.get("command"))
@@ -544,6 +559,8 @@ def connectors(req):
                     return dict(ok=False)
             if not probe_http(probe_config(candidate, config)):
                 raise ValueError
+            if req.get("bearer"):
+                store_bearer(config, candidate, req["bearer"])
             entries[name] = candidate
         else:
             raise ValueError

@@ -54,7 +54,9 @@ def test_config_transactions(monkeypatch):
         assert locked
         raw.update(updated)
 
-    config = SimpleNamespace(get_config_path=lambda: None, user_config_edit=edit, _write_user_config=write,
+    env = {}
+    monkeypatch.setattr(module, "profile_values", lambda config: env)
+    config = SimpleNamespace(save_env_value=env.__setitem__, get_config_path=lambda: None, user_config_edit=edit, _write_user_config=write,
                              require_readable_config_before_write=lambda path: raw)
     monkeypatch.setitem(sys.modules, "hermes_cli", SimpleNamespace(config=config))
     monkeypatch.setitem(sys.modules, "tui_gateway.mcp_rpc_helpers", SimpleNamespace(
@@ -95,6 +97,16 @@ def test_config_transactions(monkeypatch):
         with pytest.raises(ValueError):
             call("update", **key("demo"), timeout=99)
         assert "timeout" not in raw["mcp_servers"]["demo"]
+    demo = raw["mcp_servers"]["demo"]
+    assert "private-value" not in str(raw)
+    assert list(env.values()) == ["private-value"]
+    with monkeypatch.context() as failed:
+        failed.setattr(config, "save_env_value", lambda *args: None)
+        with pytest.raises(ValueError):
+            call("update", **key("demo"), bearer="rotated")
+    assert list(env.values()) == ["private-value"]
+    call("update", **key("demo"), bearer="rotated")
+    assert list(env.values()) == ["private-value", "rotated"]
     demo = raw["mcp_servers"]["demo"]
     demo["tools"] = local["tools"]
     old = key("demo")
