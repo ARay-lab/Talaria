@@ -370,6 +370,37 @@ void main() {
     });
   }
 
+  testWidgets('HTTP draft test stays in editor and save sends no job fields', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    final api = _ModelApi();
+    await tester.pumpWidget(ProviderScope(overrides: [
+      sharedPreferencesProvider.overrideWithValue(prefs),
+      apiProvider.overrideWithValue(api),
+      serverConnectionStatusProvider.overrideWithValue(ServerConnectionStatus.degraded),
+    ], child: const TalariaApp()));
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(find.text('Hermes').first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('连接器'));
+    await tester.pumpAndSettle();
+    expect(find.text('内置工具'), findsNothing);
+    await tester.tap(find.text('新增 HTTP 服务'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField).first, 'sample');
+    await tester.enterText(find.byType(TextField).at(1), 'https://example.org/mcp');
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('测试连接'));
+    await tester.tap(find.text('测试连接'));
+    await tester.pumpAndSettle();
+    expect(find.text('测试通过'), findsOneWidget);
+    expect(api.change?['action'], 'test');
+    await tester.tap(find.text('保存'));
+    await tester.pumpAndSettle();
+    expect(api.change, {'action':'create','name':'sample','url':'https://example.org/mcp','instance':'demo'});
+    expect(find.text('Demo'), findsOneWidget);
+  });
+
   testWidgets('model selection confirms session scope and refreshes current value', (tester) async {
     SharedPreferences.setMockInitialValues({});
     final prefs = await SharedPreferences.getInstance();
@@ -469,6 +500,7 @@ class _ModelApi extends TalariaApi {
       if (change?['action'] == 'preview') return {'next_run_at': '2030-01-01T09:00:00+08:00'};
       if (change?['action'] == 'detail') return {'content': '# Demo'};
       if (change != null) this.change = change;
+      if(change?['action']=='test') return {'ok':true};
       return {'instance':'demo', 'readonly':false, 'scheduler':true, 'items':[
         if(path!='jobs') {'id':'id','name':'Demo','version':'v','kind':'external','enabled':true,'exclude':[]},
       ]};

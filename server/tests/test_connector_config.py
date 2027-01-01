@@ -1,0 +1,95 @@
+import http.client
+import socket
+import sys
+from contextlib import contextmanager
+from copy import deepcopy
+from types import SimpleNamespace
+
+import pytest
+
+from talaria_server.runtime import local_modules as module
+
+
+async def test_validation_never_echoes_credentials(client, auth_headers):
+    response = await client.put("/api/v1/assistant/connectors", headers=auth_headers,
+                                json=dict(action="create", bearer="private-value", command="no"))
+    assert response.status_code == 422
+    assert "private-value" not in response.text
+
+
+@pytest.mark.parametrize("url", ["https://user:pass@service.test", "file:///etc", "http://127.0.0.1",
+                                 "https://service.test/?secret=a", "https://service.test#fragment"])
+def test_invalid_target(url):
+    with pytest.raises(ValueError):
+        module.http_target(url)
+
+
+def test_rejects_mixed_dns_and_redirect(monkeypatch):
+    answers = [(0, 0, 0, "", ("1.1.1.1", 443)), (0, 0, 0, "", ("10.0.0.8", 443))]
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *a, **kw: answers)
+    with pytest.raises(ValueError):
+        module.http_target("https://service.test")
+    answers.pop()
+    monkeypatch.setattr(http.client.HTTPSConnection, "request", lambda *a: None)
+    monkeypatch.setattr(http.client.HTTPSConnection, "getresponse", lambda self: SimpleNamespace(status=307))
+    with pytest.raises(ValueError):
+        module.probe_http({"url": "https://service.test"})
+
+
+def test_config_transactions(monkeypatch):
+    local = dict(command="local", args=["hidden"], tools={"include": ["ping"]})
+    raw = dict(mcp_servers={"local": local}, other="keep")
+    locked = False
+
+    @contextmanager
+    def edit(path):
+        nonlocal locked
+        locked = True
+        try:
+            yield deepcopy(raw)
+        finally:
+            locked = False
+
+    def write(path, updated):
+        assert locked
+        raw.update(updated)
+
+    config = SimpleNamespace(get_config_path=lambda: None, user_config_edit=edit, _write_user_config=write,
+                             require_readable_config_before_write=lambda path: raw)
+    monkeypatch.setitem(sys.modules, "hermes_cli", SimpleNamespace(config=config))
+    monkeypatch.setitem(sys.modules, "tui_gateway.mcp_rpc_helpers", SimpleNamespace(
+        server_configs_with_sources=lambda rows: ({**rows, "plugin": {}},
+                                                  {**dict.fromkeys(rows), "plugin": "owner"})))
+    probes = []
+    monkeypatch.setattr(module, "probe_http", lambda cfg: probes.append(deepcopy(cfg)) or True)
+
+    def call(action, **kw):
+        return module.connectors(dict(action=action, **kw))
+
+    def key(name):
+        rows = call("list")["items"]
+        assert "private-value" not in str(rows) and "hidden" not in str(rows)
+        item = next(r for r in rows if r["name"] == name)
+        return {k: item[k] for k in ("id", "version")}
+
+    for name in ("plugin", "local"):
+        with pytest.raises(ValueError):
+            call("update", **key(name), url="https://service.test")
+    with pytest.raises(ValueError):
+        call("delete", **key("plugin"))
+    draft = dict(name="demo", url="https://service.test/mcp", bearer="private-value", headers={"X-Key": "key"})
+    call("test", **draft)
+    assert "demo" not in raw["mcp_servers"]
+    call("create", **draft)
+    demo = raw["mcp_servers"]["demo"]
+    demo["tools"] = local["tools"]
+    old = key("demo")
+    call("test", **old, url="https://new.test")
+    assert "headers" not in probes[-1] and "headers" in demo
+    call("update", **old, url="https://new.test", timeout=10)
+    assert "headers" not in raw["mcp_servers"]["demo"]
+    assert raw["mcp_servers"]["demo"]["tools"] == local["tools"]
+    with pytest.raises(ValueError):
+        call("toggle", **old, enabled=True)
+    call("delete", **key("demo"))
+    assert raw == dict(mcp_servers={"local": local}, other="keep")

@@ -11,11 +11,21 @@ Future<Map<String, dynamic>> _load(Ref ref, String path) async {
   ref.onCancel(() => expiry = Timer(const Duration(seconds: 30), link.close));
   ref.onResume(() {
     expiry?.cancel();
-    ref.invalidateSelf();
+    scheduleMicrotask(() {
+      if (ref.mounted) ref.invalidateSelf();
+    });
   });
   ref.onDispose(() => expiry?.cancel());
   final result = await api.assistant(path);
   return {...result, '_owner': api};
+}
+
+Map<String, dynamic>? _currentData(
+  WidgetRef ref,
+  AsyncValue<Map<String, dynamic>> state,
+) {
+  final value = state.value;
+  return value?['_owner'] == ref.watch(apiProvider) ? value : null;
 }
 
 final _models = FutureProvider.autoDispose((ref) {
@@ -35,7 +45,7 @@ class AssistantDiagnostics extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final state = ref.watch(_capabilities);
-    final actions = state.value?['actions'];
+    final actions = _currentData(ref, state)?['actions'];
     return Column(
       children: [
         if (state.hasError)
@@ -133,6 +143,7 @@ class _ModelsState extends ConsumerState<_ModelsPage> {
       final latest = ref.read(_models);
       if (latest.isLoading ||
           latest.hasError ||
+          data['_owner'] != api ||
           !identical(latest.value, data) ||
           api != ref.read(apiProvider) ||
           ref.read(serverConnectionStatusProvider) ==
@@ -167,7 +178,7 @@ class _ModelsState extends ConsumerState<_ModelsPage> {
   Widget build(BuildContext context) {
     final p = context.talaria;
     final state = ref.watch(_models);
-    final data = state.value;
+    final data = _currentData(ref, state);
     final actions = data?['actions'];
     return SettingsScaffold(
       title: '模型与推理',

@@ -72,7 +72,9 @@ class SettingsPage extends ConsumerWidget {
           configured: config.isConfigured,
         );
 
-    final capabilities = management ? ref.watch(_capabilities) : null;
+    final capabilities = management
+        ? _currentData(ref, ref.watch(_capabilities))
+        : null;
     final statusLine = !management
         ? '$model · $status'
         : connectionStatus == ServerConnectionStatus.online && chat.streaming
@@ -186,7 +188,7 @@ class SettingsPage extends ConsumerWidget {
                   iconBackground: p.accentSoft,
                   title: '模型与推理',
                   value:
-                      capabilities?.value?['actions']?['model']?['current'] ??
+                      capabilities?['actions']?['model']?['current'] ??
                       profile?.model,
                   onTap: () => _open(context, const _ModelsPage()),
                 ),

@@ -8,7 +8,7 @@ _SettingsMenuEntry _moduleEntry(
   IconData icon,
 ) {
   final state = ref.watch(_moduleData(path));
-  final rows = state.value?['items'] as List?;
+  final rows = _moduleValue(ref, state)?['items'] as List?;
   final count = rows
       ?.where(
         (r) => path == 'connectors'
@@ -38,6 +38,15 @@ _SettingsMenuEntry _moduleEntry(
   );
 }
 
+Map<String, dynamic>? _moduleValue(
+  WidgetRef ref,
+  AsyncValue<Map<String, dynamic>> state,
+) {
+  final data = _currentData(ref, state);
+  final instance = _currentData(ref, ref.watch(_models))?['instance'];
+  return instance == null || data?['instance'] == instance ? data : null;
+}
+
 final _moduleData = FutureProvider.autoDispose
     .family<Map<String, dynamic>, String>((ref, path) async {
       final scope = ref.watch(
@@ -50,8 +59,9 @@ final _moduleData = FutureProvider.autoDispose
         if (!ref.mounted) throw StateError('disposed');
       }
       final result = await _load(ref, path);
-      if (scope.$2 != null && result['instance'] != scope.$2)
+      if (scope.$2 != null && result['instance'] != scope.$2) {
         throw StateError('instance changed');
+      }
       return result;
     });
 
@@ -105,6 +115,7 @@ class _ModuleState extends ConsumerState<_ModulePage> {
     final latest = ref.read(_moduleData(path));
     if (api == null ||
         latest.hasError ||
+        latest.value == null ||
         data['_owner'] != api ||
         latest.value?['instance'] != data['instance'] ||
         ref.read(serverConnectionStatusProvider) ==
@@ -120,7 +131,7 @@ class _ModuleState extends ConsumerState<_ModulePage> {
     try {
       final prefs = ref.read(sharedPreferencesProvider);
       String? pending;
-      if (op == 'create') {
+      if (op == 'create' && path == 'jobs') {
         final canonical = {
           for (final k in fields.keys.toList()..sort()) k: fields[k],
         };
@@ -161,7 +172,7 @@ class _ModuleState extends ConsumerState<_ModulePage> {
       }
       return response;
     } catch (e) {
-      if (mounted) {
+      if (mounted && api == ref.read(apiProvider)) {
         notice(
           e is TalariaApiException && e.body?['detail'] is String
               ? e.body!['detail']
@@ -328,22 +339,24 @@ class _ModuleState extends ConsumerState<_ModulePage> {
     }
   }
 
-  Future<void> connector(Map data, Map row) async {
+  Future<void> connector(Map data, [Map? row]) async {
     await Navigator.push(
       context,
       MaterialPageRoute<void>(
         builder: (_) => _ConnectorPage(
-          row: row,
+          row: row ?? {},
           readonly:
               data['readonly'] == true ||
-              row['readonly'] == true ||
-              row['kind'] == 'system',
+              row?['readonly'] == true ||
+              row?['kind'] == 'system',
           run: (op, fields) => perform(
             data,
             row,
             op,
             fields: fields,
-            confirm: op == 'test' && row['transport'] == 'stdio'
+            confirm: op == 'delete'
+                ? '确认删除此服务及其配置？此操作无法撤销。'
+                : op == 'test' && row?['transport'] == 'stdio'
                 ? '测试将启动已配置的本地服务，是否继续？'
                 : null,
           ),
@@ -424,7 +437,7 @@ class _ModuleState extends ConsumerState<_ModulePage> {
   @override
   Widget build(BuildContext context) {
     final state = ref.watch(_moduleData(path));
-    final data = state.value;
+    final data = _moduleValue(ref, state);
     return SettingsScaffold(
       title: widget.title,
       body: ListView(
@@ -469,6 +482,12 @@ class _ModuleState extends ConsumerState<_ModulePage> {
                         setState(() => filter = v.trim().toLowerCase()),
                   ),
                 if (path == 'connectors') ...[
+                  if (data['readonly'] == false)
+                    TextButton.icon(
+                      onPressed: () => connector(data),
+                      icon: const Icon(Icons.add),
+                      label: const Text('新增 HTTP 服务'),
+                    ),
                   for (final system in [false, true]) ...[
                     if ((data['items'] as List).any(
                       (r) => r['kind'] == (system ? 'system' : 'external'),
@@ -695,40 +714,147 @@ class _ConnectorPage extends StatefulWidget {
 }
 
 class _ConnectorState extends State<_ConnectorPage> {
-  bool working = false;
-  late String result = _probeText(widget.row);
-  Future<void> test() async {
-    setState(() => working = true);
-    final response = await widget.run('test', {});
+  Map get row => widget.row;
+  bool get create => row.isEmpty;
+  bool get http => create || row['transport'] == 'HTTP';
+  String? working;
+  String name = '', url = '', token = '', headers = '', timeout = '';
+  bool clear = false;
+  bool get dirty =>
+      clear || [name, url, token, headers, timeout].any((s) => s.isNotEmpty);
+  late String result = create ? '' : _probeText(row);
+  Future<void> submit(String op) async {
+    if (working != null) return;
+    final fields = <String, dynamic>{};
+    if (http && op != 'delete') {
+      if (create &&
+          (!RegExp(r'^[a-zA-Z0-9_-]{1,64}$').hasMatch(name) || url.isEmpty)) {
+        setState(() => result = '请填写英文、数字、短横线或下划线组成的名称及服务地址');
+        return;
+      }
+      if (create) fields['name'] = name;
+      if (url.isNotEmpty) fields['url'] = url.trim();
+      if (clear) fields['clear_auth'] = true;
+      if (token.isNotEmpty) fields['bearer'] = token.trim();
+      if (timeout.isNotEmpty) {
+        final seconds = int.tryParse(timeout);
+        if (seconds == null || seconds < 1 || seconds > 300) {
+          setState(() => result = '超时应为 1 至 300 秒');
+          return;
+        }
+        fields['timeout'] = seconds;
+      }
+      if (headers.isNotEmpty) {
+        try {
+          fields['headers'] = Map<String, String>.from(
+            jsonDecode(headers) as Map,
+          );
+        } catch (_) {
+          setState(() => result = '请求头需要 JSON 字符串键值对');
+          return;
+        }
+      }
+    }
+    setState(() => working = op);
+    final response = await widget.run(op, fields);
     if (!mounted) return;
+    if (response != null && op != 'test') {
+      Navigator.pop(context);
+      return;
+    }
     setState(() {
-      working = false;
+      working = null;
       result = response == null
-          ? '未完成测试，可重试'
+          ? '未完成，请检查配置或刷新后重试'
           : response['ok'] == true
           ? '测试通过'
           : '测试失败，请检查服务配置';
     });
   }
 
+  Widget field(
+    String label,
+    ValueChanged<String> change, {
+    bool secret = false,
+  }) => Padding(
+    padding: const EdgeInsets.only(bottom: 12),
+    child: TextField(
+      enabled: working == null,
+      obscureText: secret,
+      autocorrect: false,
+      enableSuggestions: false,
+      decoration: InputDecoration(labelText: label),
+      onChanged: (v) => setState(() {
+        change(v);
+        result = '';
+      }),
+    ),
+  );
   @override
   Widget build(BuildContext context) => SettingsScaffold(
-    title: widget.row['name'],
+    title: create ? '新增 HTTP 服务' : row['name'],
+    dirty: dirty,
     body: ListView(
       padding: const EdgeInsets.fromLTRB(16, 4, 16, 36),
       children: [
-        Text(widget.row['transport'] ?? 'Talaria 系统连接器'),
-        Text(widget.row['enabled'] ? '已启用' : '已停用'),
+        if (!create) ...[
+          Text(
+            [
+              row['transport'] ?? 'Talaria 系统连接器',
+              ?row['host'],
+              row['enabled'] ? '已启用' : '已停用',
+            ].join(' · '),
+          ),
+          if (row['authenticated'] == true) const Text('已配置认证或请求头，内容不会回显'),
+        ] else
+          const Text('新服务默认停用，保存后可在列表启用。'),
         if (widget.readonly)
           const Text('只读')
         else ...[
-          Text(result),
+          if (http) ...[
+            if (create) field('服务名称', (v) => name = v),
+            field(create ? '服务地址' : '新地址（留空保留）', (v) => url = v),
+            const Text('仅支持公网直连地址。更改地址将移除旧凭证。认证需 HTTPS。保存时会发送初始化请求。'),
+            if (!create)
+              CheckboxListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('清除原认证和请求头'),
+                value: clear,
+                onChanged: working == null
+                    ? (v) => setState(() => clear = v!)
+                    : null,
+              ),
+            field('Bearer 令牌（可选）', (v) => token = v, secret: true),
+            field('替换请求头（X- 开头，JSON）', (v) => headers = v, secret: true),
+            field('超时秒数（${row["timeout"] ?? "默认"}）', (v) => timeout = v),
+          ],
+          if (result.isNotEmpty) Text(result),
           OutlinedButton(
-            onPressed: working ? null : test,
-            child: Text(working ? '测试中…' : '测试连接'),
+            onPressed: working == null ? () => submit('test') : null,
+            child: Text(working == 'test' ? '测试中…' : '测试连接'),
           ),
+          if (!create)
+            TextButton(
+              onPressed: working == null ? () => submit('delete') : null,
+              child: Text(working == 'delete' ? '删除中…' : '删除服务'),
+            ),
         ],
       ],
     ),
+    bottomBar: dirty
+        ? SafeArea(
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: FilledButton(
+                onPressed: working == null
+                    ? () => submit(create ? 'create' : 'update')
+                    : null,
+                child: Text(
+                  working == 'create' || working == 'update' ? '保存中…' : '保存',
+                ),
+              ),
+            ),
+          )
+        : null,
   );
 }

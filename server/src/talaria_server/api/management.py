@@ -246,7 +246,15 @@ async def skill_action(body: ResourceAction, request: Request):
 
 
 class ConnectorAction(ResourceAction):
-    action: Literal["toggle", "test"]
+    id: str | None = Field(None, max_length=128)
+    version: str | None = Field(None, max_length=64)
+    action: Literal["toggle", "test", "create", "update", "delete"]
+    name: str | None = Field(None, pattern=r"^[a-zA-Z0-9_-]{1,64}$")
+    url: str | None = Field(None, max_length=2048)
+    bearer: str | None = Field(None, max_length=4096, repr=False)
+    headers: dict[str, str] | None = Field(None, max_length=12, repr=False)
+    timeout: int | None = Field(None, ge=1, le=300)
+    clear_auth: bool = False
 
 
 @router.get("/connectors")
@@ -263,12 +271,24 @@ async def list_connectors(request: Request):
 
 
 @router.put("/connectors")
-async def connector_action(body: ConnectorAction, request: Request):
+async def connector_action(request: Request):
+    # FastAPI's default validation response echoes rejected inputs, including credentials.
+    try:
+        body = ConnectorAction.model_validate_json(await request.body())
+        if body.action == "toggle" and body.enabled is None:
+            raise ValueError
+        new = body.action == "create" or (body.action == "test" and body.id is None)
+        if new and (not body.name or not body.url or body.id or body.version):
+            raise ValueError
+        if not new and (not body.id or not body.version or body.name is not None):
+            raise ValueError
+    except ValueError:
+        raise HTTPException(422, "连接器参数无效") from None
     s = request.app.state.services
     key = (body.instance, body.id, body.version)
     result = await resources(s, "connectors", body)
-    if body.action == "test":
+    if body.action == "test" and not body.model_fields_set.intersection({"url", "headers", "bearer", "clear_auth", "timeout"}):
         s.connector_tests[key] = dict(ok=result["ok"])
-    else:
+    elif body.action != "test":
         s.connector_tests.pop(key, None)
     return result
