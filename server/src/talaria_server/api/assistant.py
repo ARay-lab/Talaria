@@ -41,7 +41,7 @@ async def snapshot(s):
         elif s.settings.assistant_read_only:
             reason = "服务端已设为只读"
         elif local and not binding(rt):
-            reason = "无法确认本机 Hermes 实例或 Profile"
+            reason = rt.binding_reason
         elif not choices:
             reason = "当前会话未提供可选项"
         elif busy and not local:

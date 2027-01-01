@@ -139,3 +139,13 @@ async def test_writes_never_queue(runtime, app, client, auth_headers):
             response = await client.put(ROOT + "/models/" + scope, headers=auth_headers, json=change)
             assert response.status_code == 409
     runtime.rpc.request.assert_not_called()
+
+
+def test_bootstrap_signature_preserves_executable_changes(tmp_path):
+    from talaria_server.runtime.default_model import bootstrap_signature
+
+    code = f"root = {str(tmp_path)!r}\nif root:\n    use(root)\n"
+    expected = bootstrap_signature(code, tmp_path)
+    assert bootstrap_signature("# comment\n" + code.replace("    use", "  use"), tmp_path) == expected
+    assert bootstrap_signature(code.replace("use(root)", "other(root)"), tmp_path) != expected
+    assert bootstrap_signature(code, tmp_path / "another") != expected
