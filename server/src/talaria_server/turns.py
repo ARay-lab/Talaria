@@ -631,8 +631,8 @@ class ChatService:
                     if pending or status is None or not status.get("result_id"):
                         raise Conflict("尚未确认停止，请稍后再试")
             segment = await self.repo.get_or_create_active_segment()
-            # Discovery calls back into our MCP app. Never hold SQLite across it.
-            await self._check_runtime(segment)
+            # Defer ACP session attach/discovery to _consume() so submit() persists
+            # and returns 202 immediately without blocking the client send path.
             events = []
             async with self.repo.db.transaction() as conn:
                 action = None

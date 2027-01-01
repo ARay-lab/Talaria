@@ -40,6 +40,7 @@ class Settings:
     wakeup_scheduler_enabled: bool = True
     feed_autonomy_scheduler_enabled: bool = True
     feed_autonomy_timeout_seconds: float = 3600.0
+    acp_warmup_enabled: bool = True
     log_level: str = "INFO"
 
     hermes_acp_command: str | None = field(default=None, repr=False)
@@ -92,5 +93,6 @@ class Settings:
             feed_autonomy_timeout_seconds=float(
                 os.getenv("TALARIA_FEED_AUTONOMY_TIMEOUT_SECONDS", "3600")
             ),
+            acp_warmup_enabled=_bool_env("TALARIA_ACP_WARMUP_ENABLED", True),
             log_level=os.getenv("TALARIA_LOG_LEVEL", "INFO"),
         )

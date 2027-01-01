@@ -542,3 +542,57 @@ def test_edit_permission_preview_formats_diff_instead_of_raw_json():
     assert "-b = 2" in patch_card["command"]
     assert "+b = 3" in patch_card["command"]
     assert '"type": "diff"' not in patch_card["command"]
+
+
+async def test_submit_returns_immediately_while_acp_connects_and_supports_stop(
+    acp, client, auth_headers, monkeypatch
+):
+    services = acp.services
+    runtime = services.acp_runtime
+    real_ensure = runtime.ensure_session
+    connecting = asyncio.Event()
+    release = asyncio.Event()
+
+    async def slow_ensure(segment_id, **kwargs):
+        connecting.set()
+        await release.wait()
+        return await real_ensure(segment_id, **kwargs)
+
+    monkeypatch.setattr(runtime, "ensure_session", slow_ensure)
+
+    # 1. POST /api/v1/turns returns 202 immediately without waiting for slow ACP connect.
+    resp = await asyncio.wait_for(
+        client.post("/api/v1/turns", headers=auth_headers, json={"text": "slow connect"}),
+        timeout=1.0,
+    )
+    assert resp.status_code == 202
+    tid = resp.json()["turn_id"]
+    await asyncio.wait_for(connecting.wait(), timeout=2.0)
+
+    # Stopping while ACP is still connecting cancels the turn cleanly.
+    stop_resp = await client.post(f"/api/v1/messages/stop?turn_id={tid}", headers=auth_headers)
+    assert stop_resp.status_code == 200
+    turn = services.chat._active.get(tid)
+    if turn is not None and turn.task is not None:
+        await asyncio.wait_for(turn.task, timeout=2.0)
+    stopped_status = await services.chat.status(tid)
+    assert stopped_status["status"] == "cancelled"
+    assert not acp.prompts
+
+    # 2. A subsequent turn submitted while ensure_session is gated returns 202 immediately
+    #    and completes once ACP finishes connecting.
+    connecting.clear()
+    resp2 = await asyncio.wait_for(
+        client.post("/api/v1/turns", headers=auth_headers, json={"text": "after connect"}),
+        timeout=1.0,
+    )
+    assert resp2.status_code == 202
+    tid2 = resp2.json()["turn_id"]
+    await asyncio.wait_for(connecting.wait(), timeout=2.0)
+    release.set()
+    turn2 = services.chat._active.get(tid2)
+    if turn2 is not None and turn2.task is not None:
+        await asyncio.wait_for(turn2.task, timeout=3.0)
+    done_status = await services.chat.status(tid2)
+    assert done_status["status"] == "completed"
+    assert done_status["result"]["content_md"] == acp.reply

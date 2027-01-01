@@ -853,19 +853,13 @@ class ChatController extends Notifier<ChatState> {
   int _compareMessages(
     Message a,
     Message b, {
-    required Map<int, int> replyOrderByTurnId,
-    int? activeTurnId,
+    required Map<int, int> orderByTurnId,
   }) {
     final aTurn = a.replyToTurnId ?? a.id;
     final bTurn = b.replyToTurnId ?? b.id;
-    final aPendingActive =
-        activeTurnId != null && aTurn == activeTurnId && !replyOrderByTurnId.containsKey(aTurn);
-    final bPendingActive =
-        activeTurnId != null && bTurn == activeTurnId && !replyOrderByTurnId.containsKey(bTurn);
-    if (aPendingActive != bPendingActive) return aPendingActive ? 1 : -1;
 
-    final aOrder = replyOrderByTurnId[aTurn] ?? aTurn;
-    final bOrder = replyOrderByTurnId[bTurn] ?? bTurn;
+    final aOrder = orderByTurnId[aTurn] ?? aTurn;
+    final bOrder = orderByTurnId[bTurn] ?? bTurn;
     final orderCmp = aOrder.compareTo(bOrder);
     if (orderCmp != 0) return orderCmp;
 
@@ -890,13 +884,35 @@ class ChatController extends Notifier<ChatState> {
         replyOrderByTurnId[turnId] = m.id;
       }
     }
+
+    // Order each turn by its effective execution start: max(turnId, prevReplyId).
+    // Normal turns start at turnId, so interleaved standalone messages (such as
+    // proactive pushes) never jump ahead of the active or completed turn, while
+    // queued/reordered turns still follow the preceding completed turn's reply.
+    final completedTurns = replyOrderByTurnId.entries.toList()
+      ..sort((a, b) {
+        final replyCmp = a.value.compareTo(b.value);
+        return replyCmp != 0 ? replyCmp : a.key.compareTo(b.key);
+      });
+    final orderByTurnId = <int, int>{};
+    int? prevReplyId;
+    for (final entry in completedTurns) {
+      final turnId = entry.key;
+      orderByTurnId[turnId] =
+          prevReplyId != null && prevReplyId > turnId ? prevReplyId : turnId;
+      prevReplyId = entry.value;
+    }
+    if (activeTurnId != null && !replyOrderByTurnId.containsKey(activeTurnId)) {
+      orderByTurnId[activeTurnId] =
+          prevReplyId != null && prevReplyId > activeTurnId ? prevReplyId : activeTurnId;
+    }
+
     final copy = [...input]
       ..sort(
         (a, b) => _compareMessages(
           a,
           b,
-          replyOrderByTurnId: replyOrderByTurnId,
-          activeTurnId: activeTurnId,
+          orderByTurnId: orderByTurnId,
         ),
       );
     return copy;

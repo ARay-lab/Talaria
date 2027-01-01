@@ -81,6 +81,12 @@ class Services:
         self._health_state: dict[str, Any] = {"status": "unknown", "reachable": False}
         self._health_initialized = False
         self._health_task: asyncio.Task | None = None
+        self.acp_warmup_initial_delay = 1.0
+        self.acp_warmup_backoff_base = 2.0
+        self.acp_warmup_backoff_max = 60.0
+        self._acp_warmup_task: asyncio.Task | None = None
+        self._acp_warmup_event = asyncio.Event()
+        self.acp_runtime.on_disconnect = self.request_acp_warmup
         self._mcp = {"seen": False, "last_seen_at": None, "request_count": 0, "last_method": None}
 
     async def probe_acp(self, *, rebind=False):
@@ -111,6 +117,7 @@ class Services:
         return self.acp_runtime.models.get(binding["upstream_session_id"], "Hermes 默认模型")
 
     async def close(self) -> None:
+        await self.stop_acp_warmup()
         await self.stop_health_monitor()
         await self.feed_autonomy.close()
         await self.wakeup.close()
@@ -165,11 +172,101 @@ class Services:
             with suppress(asyncio.CancelledError, Exception):
                 await task
 
+    def request_acp_warmup(self) -> None:
+        self._acp_warmup_event.set()
+
+    def start_acp_warmup(self) -> None:
+        if not self.acp_runtime.argv:
+            return
+        if self._acp_warmup_task is not None and not self._acp_warmup_task.done():
+            return
+        self._acp_warmup_event.clear()
+        self._acp_warmup_task = asyncio.create_task(
+            self._acp_warmup_loop(), name="talaria-acp-warmup"
+        )
+
+    async def stop_acp_warmup(self) -> None:
+        task = self._acp_warmup_task
+        self._acp_warmup_task = None
+        if task is not None and not task.done():
+            task.cancel()
+            with suppress(asyncio.CancelledError, Exception):
+                await task
+
+    async def warmup_acp_once(self) -> str:
+        """Warm up the active segment's ACP session.
+
+        Returns 'ready', 'skipped', 'retarget' (active segment changed), or 'retry'.
+        """
+        if not self.acp_runtime.argv:
+            return "ready"
+        if self.chat._active:
+            return "skipped"
+        active = await self.repo.get_or_create_active_segment()
+        if self.acp_runtime.is_session_ready(active["id"]):
+            return "ready"
+        try:
+            session = await self.acp_runtime.ensure_session(active["id"])
+        except ACPError as exc:
+            logger.warning("ACP background warmup failed: %s", exc)
+            await self.probe_hermes_health()
+            return "retry"
+        latest = await self.repo.get_or_create_active_segment()
+        if latest["id"] != active["id"]:
+            with suppress(ACPError):
+                await self.acp_runtime.close_session(session.session_id)
+            return "retarget"
+        await self.probe_hermes_health()
+        if session.mcp_degraded:
+            logger.warning("ACP background warmup observed degraded MCP mount; will retry")
+            return "retry"
+        return "ready"
+
+    async def _acp_warmup_loop(self) -> None:
+        if self.acp_warmup_initial_delay > 0:
+            await asyncio.sleep(self.acp_warmup_initial_delay)
+        failures = 0
+        while True:
+            try:
+                self._acp_warmup_event.clear()
+                outcome = await self.warmup_acp_once()
+                if outcome in {"ready", "skipped"}:
+                    failures = 0
+                    await self._acp_warmup_event.wait()
+                    continue
+                if outcome == "retarget":
+                    failures = 0
+                    continue
+                failures += 1
+                delay = min(
+                    self.acp_warmup_backoff_max,
+                    self.acp_warmup_backoff_base * (2 ** min(failures - 1, 5)),
+                )
+                await asyncio.sleep(delay)
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 - keep warmup loop alive
+                logger.exception("ACP background warmup crashed")
+                failures += 1
+                delay = min(
+                    self.acp_warmup_backoff_max,
+                    self.acp_warmup_backoff_base * (2 ** min(failures - 1, 5)),
+                )
+                await asyncio.sleep(delay)
+
     async def _health_monitor_loop(self) -> None:
         while True:
             try:
                 await asyncio.sleep(self.health_poll_interval)
                 await self.probe_hermes_health()
+                if (
+                    self.settings.acp_warmup_enabled
+                    and self.acp_runtime.argv
+                    and not self.chat._active
+                ):
+                    active = await self.repo.get_or_create_active_segment()
+                    if not self.acp_runtime.is_session_ready(active["id"]):
+                        self.request_acp_warmup()
             except asyncio.CancelledError:
                 raise
             except Exception:  # noqa: BLE001 - keep monitor alive
@@ -244,6 +341,8 @@ class Services:
                     "segment_id": new_segment["id"],
                 },
             )
+            if self.settings.acp_warmup_enabled:
+                self.request_acp_warmup()
             return {
                 "message": divider,
                 "divider": {"kind": "new", "label": label},

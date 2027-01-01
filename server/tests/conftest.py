@@ -18,6 +18,7 @@ def settings(tmp_path: Path) -> Settings:
         hermes_acp_command="talaria-test-missing-acp",
         wakeup_scheduler_enabled=False,
         feed_autonomy_scheduler_enabled=False,
+        acp_warmup_enabled=False,
     )
 
 
