@@ -499,7 +499,8 @@ def connectors(req):
             del entries[name]
         elif op == "toggle":
             if req["enabled"] and "url" in cfg:
-                probe_http(http_candidate(cfg, {}))
+                if not probe_http(http_candidate(cfg, {})):
+                    raise ValueError
             entries[name] = dict(cfg, enabled=req["enabled"])
         elif op == "test" and cfg.get("command") and "url" not in cfg:
             from hermes_cli.web_routers import mcp
@@ -512,7 +513,8 @@ def connectors(req):
                     return dict(ok=probe_http(candidate))
                 except Exception:
                     return dict(ok=False)
-            probe_http(candidate)
+            if not probe_http(candidate):
+                raise ValueError
             entries[name] = candidate
         else:
             raise ValueError

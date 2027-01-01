@@ -80,7 +80,21 @@ def test_config_transactions(monkeypatch):
     draft = dict(name="demo", url="https://service.test/mcp", bearer="private-value", headers={"X-Key": "key"})
     call("test", **draft)
     assert "demo" not in raw["mcp_servers"]
+    with monkeypatch.context() as failed:
+        failed.setattr(module, "probe_http", lambda cfg: False)
+        with pytest.raises(ValueError):
+            call("create", **draft)
+        assert "demo" not in raw["mcp_servers"]
     call("create", **draft)
+    with monkeypatch.context() as failed:
+        failed.setattr(module, "probe_http", lambda cfg: False)
+        with pytest.raises(ValueError):
+            call("toggle", **key("demo"), enabled=True)
+        assert not raw["mcp_servers"]["demo"]["enabled"]
+        raw["mcp_servers"]["demo"]["enabled"] = True
+        with pytest.raises(ValueError):
+            call("update", **key("demo"), timeout=99)
+        assert "timeout" not in raw["mcp_servers"]["demo"]
     demo = raw["mcp_servers"]["demo"]
     demo["tools"] = local["tools"]
     old = key("demo")
