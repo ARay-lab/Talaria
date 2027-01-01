@@ -181,7 +181,8 @@ class _GoalsPageState extends ConsumerState<GoalsPage> {
                       return _GoalCard(
                         key: ValueKey('goal-card-${item.id}'),
                         item: item,
-                        onTap: () => quoteGoalToChat(ref, item, widget.onOpenChat),
+                        onTap: () => unawaited(_openDetail(item)),
+                        onChat: () => quoteGoalToChat(ref, item, widget.onOpenChat),
                         onViewDetail: () => unawaited(_openDetail(item)),
                         onToggleMute: () => unawaited(_toggleMute(item)),
                         onArchiveOrRestore: () => unawaited(_archiveGoal(item)),
@@ -343,12 +344,14 @@ class _GoalCard extends StatelessWidget {
     required this.onViewDetail,
     required this.onArchiveOrRestore,
     required this.onDelete,
+    this.onChat,
     this.onToggleMute,
     this.archived = false,
   });
 
   final GoalItem item;
   final VoidCallback onTap;
+  final VoidCallback? onChat;
   final VoidCallback onViewDetail;
   final VoidCallback? onToggleMute;
   final VoidCallback onArchiveOrRestore;
@@ -361,19 +364,11 @@ class _GoalCard extends StatelessWidget {
     final textTheme = Theme.of(context).textTheme;
     final timelineLogs = item.recentLogs.take(2).toList(growable: false);
 
-    return Container(
+    return TalariaSurfaceCard(
       margin: const EdgeInsets.only(bottom: 12),
-      decoration: BoxDecoration(
-        color: p.elevated,
-        borderRadius: BorderRadius.circular(22),
-        border: Border.all(color: p.hairline),
-        boxShadow: p.cardShadow,
-      ),
       child: Material(
         color: Colors.transparent,
-        borderRadius: BorderRadius.circular(22),
         child: InkWell(
-          borderRadius: BorderRadius.circular(22),
           onTap: onTap,
           child: Padding(
             padding: const EdgeInsets.fromLTRB(16, 14, 8, 14),
@@ -420,6 +415,23 @@ class _GoalCard extends StatelessWidget {
                         ],
                       ),
                     ),
+                    if (!archived && onChat != null)
+                      SizedBox(
+                        width: 34,
+                        height: 32,
+                        child: IconButton(
+                          key: ValueKey('goal-card-chat-${item.id}'),
+                          tooltip: '和助手聊聊',
+                          padding: EdgeInsets.zero,
+                          visualDensity: VisualDensity.compact,
+                          onPressed: onChat,
+                          icon: Icon(
+                            Icons.chat_bubble_outline_rounded,
+                            size: 17,
+                            color: p.accent,
+                          ),
+                        ),
+                      ),
                     SizedBox(
                       width: 36,
                       height: 32,
@@ -498,7 +510,7 @@ class _GoalCard extends StatelessWidget {
                   Padding(
                     padding: const EdgeInsets.only(left: 16, right: 8),
                     child: Text(
-                      archived ? '暂无动态记录' : '点击即可与助手聊聊进展',
+                      archived ? '暂无动态记录' : '点按查看进展，或右上角与助手聊聊',
                       style: textTheme.bodySmall?.copyWith(
                         color: p.textSubtle,
                         fontSize: 13,

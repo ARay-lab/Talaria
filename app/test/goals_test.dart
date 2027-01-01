@@ -824,11 +824,18 @@ void main() {
     expect(find.textContaining('今晚 10:50 就躺下了'), findsOneWidget);
     expect(find.textContaining('先稳住睡眠节奏'), findsOneWidget);
 
-    // Tapping the goal card body quotes the goal and jumps straight back to chat.
-    await tester.tap(find.text('长期保持精力稳定'));
+    // Quick chat button on the goal card quotes the goal and jumps back to chat.
+    await tester.tap(find.byKey(const ValueKey('goal-card-chat-1')));
     await tester.pumpAndSettle();
     expect(openedChat, isTrue);
     expect(container.read(pendingQuoteProvider)?.goalId, 1);
+
+    // Tapping the goal card body opens detail directly.
+    await tester.tap(find.text('长期保持精力稳定'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('goal-detail-title')), findsOneWidget);
+    await tester.tap(find.byTooltip('返回'));
+    await tester.pumpAndSettle();
 
     // Card top-right menu opens detail, mute toggle, archive, delete.
     await tester.tap(find.byKey(const ValueKey('goal-card-menu-1')));

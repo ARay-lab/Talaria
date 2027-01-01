@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../core/media_cache.dart';
@@ -41,7 +42,12 @@ class OpenUIChoiceRow extends StatelessWidget {
         strokeWidth: selected ? 1.5 : 1.3,
         borderColor: selected ? p.accent : p.dashedStroke,
         backgroundColor: selected ? p.accentSoft : Colors.transparent,
-        onTap: enabled ? onTap : null,
+        onTap: enabled
+            ? () {
+                unawaited(HapticFeedback.selectionClick());
+                onTap();
+              }
+            : null,
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 13),
           child: Row(
