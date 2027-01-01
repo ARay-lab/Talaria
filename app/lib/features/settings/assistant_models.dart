@@ -19,7 +19,7 @@ final _models = FutureProvider.autoDispose((ref) {
 });
 
 String _failure(Object? e) => e is TalariaApiException && e.statusCode == 404
-    ? '请升级 Talaria 服务端以使用助手管理'
+    ? '请升级 Talaria 服务端以使用助手配置'
     : '管理信息不可用，已有信息可能过期，请检查连接后重试';
 
 class AssistantDiagnostics extends ConsumerWidget {

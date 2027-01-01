@@ -532,8 +532,12 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('settings-assistant-card')));
+    await tester.pumpAndSettle();
     expect(find.text('动态自主生成'), findsOneWidget);
 
+    await tester.drag(find.text('模型与推理'), const Offset(0,-350));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('动态自主生成'));
     await tester.pumpAndSettle();
     expect(find.text('自动生成动态'), findsOneWidget);

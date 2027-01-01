@@ -288,7 +288,7 @@ void main() {
     // Tap near the far right end of the pill label (previously outside 46dp avatar bounds).
     await tester.tapAt(Offset(rect.right - 2, rect.center.dy));
     await tester.pumpAndSettle();
-    expect(find.text('助手管理'), findsOneWidget);
+    expect(find.text('助手配置'), findsOneWidget);
     expect(find.text('前往设置'), findsNothing);
     await tester.tap(find.text('模型与推理'));
     await tester.pumpAndSettle();
@@ -297,8 +297,8 @@ void main() {
     await tester.pumpAndSettle();
     await tester.drag(find.text('模型与推理'), const Offset(0, -460));
     await tester.pumpAndSettle();
-    await tester.ensureVisible(find.text('助手状态'));
-    await tester.tap(find.text('助手状态'));
+    await tester.ensureVisible(find.text('运行状态'));
+    await tester.tap(find.text('运行状态'));
     await tester.pumpAndSettle();
     expect(find.text('前往设置'), findsOneWidget);
     for (var i = 0; i < 2; i++) {

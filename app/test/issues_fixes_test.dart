@@ -648,6 +648,8 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('settings-assistant-card')));
     await tester.pumpAndSettle();
 
+    await tester.tap(find.byKey(const ValueKey('settings-assistant-card')));
+    await tester.pumpAndSettle();
     await tester.enterText(find.byType(TextField).first, '小飞鞋');
     await tester.ensureVisible(find.text('保存形象设置'));
     await tester.tap(find.text('保存形象设置'));
@@ -656,6 +658,8 @@ void main() {
     expect(api.profileInfo.assistantName, '小飞鞋');
 
     // Pop subpage and settings home back to Chat.
+    await tester.tap(find.byTooltip('返回'));
+    await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('返回'));
     await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('返回'));

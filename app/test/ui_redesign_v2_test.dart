@@ -431,10 +431,14 @@ void main() {
     // Tap unified header card -> AssistantIdentitySettingsPage.
     await tester.tap(find.byKey(const ValueKey('settings-assistant-card')));
     await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('settings-assistant-card')));
+    await tester.pumpAndSettle();
     expect(find.byType(AssistantIdentitySettingsPage), findsOneWidget);
     expect(find.byKey(const ValueKey('avatar-preview-tap')), findsOneWidget);
     // Manual URL field is collapsed by default.
     expect(find.text('头像地址'), findsNothing);
+    await tester.tap(find.byTooltip('返回'));
+    await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('返回'));
     await tester.pumpAndSettle();
 
