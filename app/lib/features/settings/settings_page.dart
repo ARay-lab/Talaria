@@ -1,22 +1,34 @@
+import 'dart:convert';
+import 'dart:math' show Random;
+
+import 'package:crypto/crypto.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../core/api_client.dart';
 import '../../core/brand.dart';
 import '../../core/config.dart';
 import '../../core/models.dart';
 import '../../core/providers.dart';
 import '../../core/theme.dart';
 import '../../core/ui_primitives.dart';
+import '../chat/markdown_view.dart';
 import 'settings_subpages.dart';
 
+part 'assistant_models.dart';
+part 'settings_menu.dart';
+part 'management.dart';
+
 class SettingsPage extends ConsumerWidget {
-  const SettingsPage({super.key});
+  const SettingsPage({super.key}) : onStatus = null;
+  const SettingsPage.assistant({super.key, required this.onStatus});
+  final VoidCallback? onStatus;
 
   String _themeLabel(String mode) => switch (mode) {
-        'light' => '浅色',
-        'dark' => '深色',
-        _ => '自动',
-      };
+    'light' => '浅色',
+    'dark' => '深色',
+    _ => '自动',
+  };
 
   void _open(BuildContext context, Widget page) {
     Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => page));
@@ -47,13 +59,26 @@ class SettingsPage extends ConsumerWidget {
     };
     final model = profile?.model ?? 'hermes-agent';
     final status =
-        serverConnectionAnomalyDetail(connectionStatus, health, configured: config.isConfigured) ??
-        serverConnectionTitle(connectionStatus, configured: config.isConfigured);
-    final statusLine = '$model · $status';
+        serverConnectionAnomalyDetail(
+          connectionStatus,
+          health,
+          configured: config.isConfigured,
+        ) ??
+        serverConnectionTitle(
+          connectionStatus,
+          configured: config.isConfigured,
+        );
+    final management = onStatus != null;
+    final capabilities = management ? ref.watch(_capabilities) : null;
+    final statusLine = !management
+        ? '$model · $status'
+        : connectionStatus == ServerConnectionStatus.online && chat.streaming
+        ? (chat.activity.isEmpty ? '思考中…' : chat.activity)
+        : status;
     final bottomInset = MediaQuery.viewPaddingOf(context).bottom;
 
     return SettingsScaffold(
-      title: '设置',
+      title: management ? '助手管理' : '设置',
       body: ListView(
         padding: EdgeInsets.fromLTRB(16, 4, 16, 36 + bottomInset),
         children: [
@@ -70,9 +95,13 @@ class SettingsPage extends ConsumerWidget {
               color: Colors.transparent,
               child: InkWell(
                 key: const ValueKey('settings-assistant-card'),
-                onTap: () => _open(context, const AssistantIdentitySettingsPage()),
+                onTap: () =>
+                    _open(context, const AssistantIdentitySettingsPage()),
                 child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 15),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 15,
+                  ),
                   child: Row(
                     children: [
                       AssistantAvatar(
@@ -102,7 +131,9 @@ class SettingsPage extends ConsumerWidget {
                                 StatusDot(
                                   color: statusColor,
                                   size: 7.5,
-                                  pulse: connectionStatus == ServerConnectionStatus.online,
+                                  pulse:
+                                      connectionStatus ==
+                                      ServerConnectionStatus.online,
                                 ),
                               ],
                             ),
@@ -111,13 +142,19 @@ class SettingsPage extends ConsumerWidget {
                               statusLine,
                               maxLines: 2,
                               overflow: TextOverflow.ellipsis,
-                              style: textTheme.bodySmall?.copyWith(color: p.textMuted),
+                              style: textTheme.bodySmall?.copyWith(
+                                color: p.textMuted,
+                              ),
                             ),
                           ],
                         ),
                       ),
                       const SizedBox(width: 6),
-                      Icon(Icons.chevron_right_rounded, size: 20, color: p.textSubtle),
+                      Icon(
+                        Icons.chevron_right_rounded,
+                        size: 20,
+                        color: p.textSubtle,
+                      ),
                     ],
                   ),
                 ),
@@ -126,40 +163,69 @@ class SettingsPage extends ConsumerWidget {
           ),
           const SizedBox(height: 20),
 
-          _SettingsGroupEyebrow('常规'),
-          _SettingsMenuCard(
-            items: [
-              _SettingsMenuEntry(
-                icon: Icons.hub_outlined,
-                iconColor: p.accent,
-                iconBackground: p.accentSoft,
-                title: '连接',
-                value: hostLabel,
-                onTap: () => _open(context, const ConnectionSettingsPage()),
-              ),
-              _SettingsMenuEntry(
-                icon: Icons.tune_rounded,
-                iconColor: p.accent,
-                iconBackground: p.accentSoft,
-                title: '通用与外观',
-                value: '${_themeLabel(config.themeMode)} · ${prefs['font'] ?? '标准'}',
-                onTap: () => _open(context, const GeneralAppearanceSettingsPage()),
-              ),
-              _SettingsMenuEntry(
-                icon: Icons.notifications_none_rounded,
-                iconColor: p.warning,
-                iconBackground: p.warningSoft,
-                title: '通知与后台',
-                value: prefs['notify'] ?? '仅后台',
-                onTap: () => _open(context, const NotificationSettingsPage()),
-              ),
-            ],
-          ),
+          if (management) ...[
+            const _SettingsGroupEyebrow('助手能力'),
+            _SettingsMenuCard(
+              items: [
+                _SettingsMenuEntry(
+                  icon: Icons.tune_rounded,
+                  iconColor: p.accent,
+                  iconBackground: p.accentSoft,
+                  title: '模型与推理',
+                  value:
+                      capabilities?.value?['actions']?['model']?['current'] ??
+                      profile?.model,
+                  onTap: () => _open(context, const _ModelsPage()),
+                ),
+                _moduleEntry(context, 'connectors', '连接器', Icons.hub_outlined),
+                _moduleEntry(
+                  context,
+                  'skills',
+                  '技能',
+                  Icons.auto_awesome_outlined,
+                ),
+              ],
+            ),
+          ] else ...[
+            _SettingsGroupEyebrow('常规'),
+            _SettingsMenuCard(
+              items: [
+                _SettingsMenuEntry(
+                  icon: Icons.hub_outlined,
+                  iconColor: p.accent,
+                  iconBackground: p.accentSoft,
+                  title: '连接',
+                  value: hostLabel,
+                  onTap: () => _open(context, const ConnectionSettingsPage()),
+                ),
+                _SettingsMenuEntry(
+                  icon: Icons.tune_rounded,
+                  iconColor: p.accent,
+                  iconBackground: p.accentSoft,
+                  title: '通用与外观',
+                  value:
+                      '${_themeLabel(config.themeMode)} · ${prefs['font'] ?? '标准'}',
+                  onTap: () =>
+                      _open(context, const GeneralAppearanceSettingsPage()),
+                ),
+                _SettingsMenuEntry(
+                  icon: Icons.notifications_none_rounded,
+                  iconColor: p.warning,
+                  iconBackground: p.warningSoft,
+                  title: '通知与后台',
+                  value: prefs['notify'] ?? '仅后台',
+                  onTap: () => _open(context, const NotificationSettingsPage()),
+                ),
+              ],
+            ),
+          ],
           const SizedBox(height: 18),
 
-          _SettingsGroupEyebrow('主动与智能'),
+          _SettingsGroupEyebrow(management ? '自动化' : '主动与智能'),
           _SettingsMenuCard(
             items: [
+              if (management)
+                _moduleEntry(context, 'jobs', '定时任务', Icons.schedule_rounded),
               _SettingsMenuEntry(
                 icon: Icons.wb_twilight_rounded,
                 iconColor: p.accent,
@@ -182,142 +248,40 @@ class SettingsPage extends ConsumerWidget {
           ),
           const SizedBox(height: 18),
 
-          _SettingsMenuCard(
-            items: [
-              _SettingsMenuEntry(
-                icon: Icons.info_outline_rounded,
-                iconColor: p.textMuted,
-                iconBackground: p.surfaceSoft,
-                title: '关于 Talaria',
-                onTap: () => _open(context, const AboutSettingsPage()),
-              ),
-            ],
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _SettingsGroupEyebrow extends StatelessWidget {
-  const _SettingsGroupEyebrow(this.text);
-
-  final String text;
-
-  @override
-  Widget build(BuildContext context) {
-    final p = context.talaria;
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(10, 0, 10, 7),
-      child: Text(
-        text,
-        style: Theme.of(context).textTheme.labelSmall?.copyWith(
-              fontSize: 12,
-              color: p.textSubtle,
-              fontWeight: FontWeight.w600,
-              letterSpacing: 0.4,
-            ),
-      ),
-    );
-  }
-}
-
-class _SettingsMenuEntry {
-  const _SettingsMenuEntry({
-    required this.icon,
-    required this.iconColor,
-    required this.iconBackground,
-    required this.title,
-    required this.onTap,
-    this.value,
-  });
-
-  final IconData icon;
-  final Color iconColor;
-  final Color iconBackground;
-  final String title;
-  final String? value;
-  final VoidCallback onTap;
-}
-
-class _SettingsMenuCard extends StatelessWidget {
-  const _SettingsMenuCard({required this.items});
-
-  final List<_SettingsMenuEntry> items;
-
-  @override
-  Widget build(BuildContext context) {
-    final p = context.talaria;
-    final textTheme = Theme.of(context).textTheme;
-    return Container(
-      decoration: BoxDecoration(
-        color: p.elevated,
-        borderRadius: BorderRadius.circular(22),
-        border: Border.all(color: p.hairline),
-        boxShadow: p.cardShadow,
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          for (var i = 0; i < items.length; i++) ...[
-            if (i > 0)
-              Divider(
-                height: 1,
-                thickness: 1,
-                indent: 62,
-                endIndent: 16,
-                color: p.hairline,
-              ),
-            Material(
-              color: Colors.transparent,
-              child: InkWell(
-                onTap: items[i].onTap,
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
-                  child: Row(
-                    children: [
-                      Container(
-                        width: 32,
-                        height: 32,
-                        decoration: BoxDecoration(
-                          color: items[i].iconBackground,
-                          borderRadius: BorderRadius.circular(10),
-                        ),
-                        alignment: Alignment.center,
-                        child: Icon(items[i].icon, size: 18, color: items[i].iconColor),
-                      ),
-                      const SizedBox(width: 14),
-                      Text(
-                        items[i].title,
-                        style: textTheme.bodyMedium?.copyWith(
-                          fontSize: 15,
-                          color: p.textPrimary,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: items[i].value != null && items[i].value!.isNotEmpty
-                            ? Padding(
-                                padding: const EdgeInsets.only(right: 4),
-                                child: Text(
-                                  items[i].value!,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  textAlign: TextAlign.right,
-                                  style: textTheme.bodySmall?.copyWith(color: p.textSubtle),
-                                ),
-                              )
-                            : const SizedBox.shrink(),
-                      ),
-                      Icon(Icons.chevron_right_rounded, size: 19, color: p.textSubtle),
-                    ],
-                  ),
+          if (management) ...[
+            const _SettingsGroupEyebrow('连接与状态'),
+            _SettingsMenuCard(
+              items: [
+                _SettingsMenuEntry(
+                  icon: Icons.hub_outlined,
+                  iconColor: p.accent,
+                  iconBackground: p.accentSoft,
+                  title: '服务连接',
+                  value: hostLabel,
+                  onTap: () => _open(context, const ConnectionSettingsPage()),
                 ),
-              ),
+                _SettingsMenuEntry(
+                  icon: Icons.info_outline_rounded,
+                  iconColor: statusColor,
+                  iconBackground: p.surfaceSoft,
+                  title: '助手状态',
+                  value: status,
+                  onTap: onStatus!,
+                ),
+              ],
             ),
-          ],
+          ] else
+            _SettingsMenuCard(
+              items: [
+                _SettingsMenuEntry(
+                  icon: Icons.info_outline_rounded,
+                  iconColor: p.textMuted,
+                  iconBackground: p.surfaceSoft,
+                  title: '关于 Talaria',
+                  onTap: () => _open(context, const AboutSettingsPage()),
+                ),
+              ],
+            ),
         ],
       ),
     );

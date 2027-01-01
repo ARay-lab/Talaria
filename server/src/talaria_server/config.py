@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import re
+import secrets
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -40,6 +41,7 @@ class Settings:
     wakeup_scheduler_enabled: bool = True
     feed_autonomy_scheduler_enabled: bool = True
     feed_autonomy_timeout_seconds: float = 3600.0
+    assistant_read_only: bool = field(default_factory=lambda: _bool_env("TALARIA_ASSISTANT_READ_ONLY"))
     acp_warmup_enabled: bool = True
     log_level: str = "INFO"
 
@@ -47,6 +49,15 @@ class Settings:
     acp_cwd: Path = field(default_factory=Path.home)
     mcp_internal_url: str = field(default="", repr=False)
     mcp_token: str | None = field(default=None, repr=False)
+
+    _runtime_token: str = field(default_factory=lambda: secrets.token_urlsafe(32), repr=False, init=False)
+
+    @property
+    def runtime_token(self):
+        # Never forward the mobile management credential to ACP.
+        if self.mcp_token and self.mcp_token != self.talaria_token:
+            return self.mcp_token
+        return self._runtime_token
 
     def __post_init__(self):
         if min(self.max_attachment_bytes, self.max_turn_attachment_bytes, self.max_turn_attachments) <= 0:

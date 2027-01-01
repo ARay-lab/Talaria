@@ -146,6 +146,70 @@ Configuration knobs:
   accepts only `TALARIA_MCP_TOKEN` (including any static cron MCP callers), and
   `TALARIA_TOKEN` is never passed to `hermes-acp`.
 
+### Assistant management
+
+The existing mobile credential now authorizes session model and reasoning
+changes, and changes to the default model for future sessions of the same
+Hermes profile. Set `TALARIA_ASSISTANT_READ_ONLY=true` to deny both writes.
+ACP receives a separate, process-local MCP credential automatically when a
+distinct MCP token is not configured. Static callers retain the existing
+authentication rules.
+
+The app reads `/api/v1/assistant/capabilities` and `/api/v1/assistant/models`.
+Session changes use the active ACP connection. Default changes require a
+recognized Linux hermes-acp launcher (direct or verified Hermes 1.1.1 bootstrap), a verifiable interpreter and
+profile, and compatible local Hermes management functions. Unknown wrappers,
+remote commands and ambiguous profiles cannot change defaults. No additional
+listener is required. Saving a default does not validate provider credentials.
+
+The same mobile credential also authorizes local Cron, skill and external
+MCP management. Read-only mode blocks mutations and connection tests.
+A connection test can start a configured service or contact its configured
+endpoint. Tool selection requires a successful probe of the same configuration.
+Built-in toolsets report the upstream configuration platform and stay read-only.
+
+The authenticated collections `/api/v1/assistant/jobs`, `/skills` and
+`/connectors` use GET for lists and PUT with a fixed action for operations.
+No shell, provider credentials or user-supplied file paths are accepted.
+A manual trigger acknowledges scheduling only. Check the run history for
+execution results. Editing is limited to local text jobs.
+
+For jobs created with Talaria delivery, Hermes saves the result locally.
+Talaria scans subscribed archives every 30 seconds while it can verify the
+profile. It accepts framed, non-silent responses and stores the run identity,
+assistant message and replayable event in one SQLite transaction. A restart
+can recover retained archives. Deletion, upstream pruning and same-second
+filename collisions can prevent recovery. For files over 4,000,000 bytes the reader
+streams past the counted prompt, validates the response frame and checks
+silence markers. Answers over 4,000,000 characters produce a deduplicated
+archive notice. Other answers are capped at 64,000 characters in chat. The destination is
+the main chat segment active at import time. No running Talaria client is
+needed. Saving the Hermes job and its Talaria subscription spans two stores.
+Create requests require a stable `request_id`. The app retains it for an
+identical retry until acknowledgment. A durable intent precedes creation.
+The helper stamps a random marker and the original job ID into the job
+at creation. Recovery only adopts exact matches and never creates a job
+on its own. If Hermes never saved the task, retry with the same request ID.
+Reusing an ID with changed fields returns a conflict.
+
+After 48 successful lookups without a match, background creation recovery
+stops for that request. Failures do not count. Listing jobs can still adopt a
+late exact match. Retrying the request reuses the marker and resets the budget.
+The database retains the request digest and identity for idempotency.
+
+Each scan checks at most 32 candidate identities against the SQLite primary
+key and requests only missing archives. Up to 24 rotating jobs get a slot
+for their newest filename. A separate rotation shares the remaining slots
+among older files, one per job before reusing spare capacity. Each history
+cursor moves backwards and wraps to include late files and transient read
+failures. A restart resets the rotations and keeps SQLite deduplication.
+Directory enumeration costs still depend on the selected jobs' archive counts. Warnings omit paths and
+contents and are rate limited per category to once every five minutes.
+Truncated messages identify the original Hermes archive. Wrapper verification
+ignores comments and formatting while preserving executable tokens, observed
+process arguments, interpreter, loaded dependency directory and profile checks.
+Unknown bootstrap code disables local management until reviewed.
+
 ### Turn lifecycle
 
 Run one Uvicorn worker per SQLite database. The server owns a FIFO of accepted turns.

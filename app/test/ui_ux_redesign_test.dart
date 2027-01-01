@@ -267,7 +267,7 @@ void main() {
     expect(container.read(activeTextSelectionProvider), isTrue);
   });
 
-  testWidgets('tapping right edge of wide top-bar assistant name pill opens status sheet', (tester) async {
+  testWidgets('tapping right edge of wide top-bar assistant name pill opens assistant management', (tester) async {
     SharedPreferences.setMockInitialValues({
       'talaria.assistant_name_override': 'Hermes Long Name',
     });
@@ -280,13 +280,124 @@ void main() {
     );
     await tester.pumpAndSettle();
 
+    await tester.enterText(find.byType(TextField).first, '未发送的草稿');
+    await tester.pumpAndSettle();
     final pillText = find.text('Hermes Long Name');
     expect(pillText, findsOneWidget);
     final rect = tester.getRect(pillText);
     // Tap near the far right end of the pill label (previously outside 46dp avatar bounds).
     await tester.tapAt(Offset(rect.right - 2, rect.center.dy));
     await tester.pumpAndSettle();
+    expect(find.text('助手管理'), findsOneWidget);
+    expect(find.text('前往设置'), findsNothing);
+    await tester.tap(find.text('模型与推理'));
+    await tester.pumpAndSettle();
+    expect(find.text('重新检测'), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    await tester.drag(find.text('模型与推理'), const Offset(0, -460));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('助手状态'));
+    await tester.tap(find.text('助手状态'));
+    await tester.pumpAndSettle();
     expect(find.text('前往设置'), findsOneWidget);
+    for (var i = 0; i < 2; i++) {
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+    }
+    expect(find.text('未发送的草稿'), findsOneWidget);
+  });
+
+  testWidgets('legacy server keeps management and connection settings accessible', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    final api = _ModelApi()..legacy = true;
+    await tester.pumpWidget(ProviderScope(overrides: [
+      sharedPreferencesProvider.overrideWithValue(prefs),
+      apiProvider.overrideWithValue(api),
+      serverConnectionStatusProvider.overrideWithValue(ServerConnectionStatus.degraded),
+    ], child: const TalariaApp()));
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(find.text('Hermes').first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('模型与推理'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('请升级 Talaria 服务端'), findsOneWidget);
+    expect(api.change, isNull);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    await tester.drag(find.text('模型与推理'), const Offset(0, -460));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('服务连接'));
+    await tester.tap(find.text('服务连接'));
+    await tester.pumpAndSettle();
+    expect(find.byType(TextField), findsWidgets);
+  });
+
+  for (final label in ['定时任务', '技能', '连接器']) {
+    testWidgets('assistant management opens $label', (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final prefs = await SharedPreferences.getInstance();
+      final api = _ModelApi();
+      await tester.pumpWidget(ProviderScope(overrides: [
+        sharedPreferencesProvider.overrideWithValue(prefs),
+        apiProvider.overrideWithValue(api),
+        serverConnectionStatusProvider.overrideWithValue(ServerConnectionStatus.degraded),
+      ], child: const TalariaApp()));
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.tap(find.text('Hermes').first);
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text(label));
+      await tester.tap(find.text(label));
+      await tester.pumpAndSettle();
+      if (label == '定时任务') {
+        await tester.tap(find.text('新建定时任务'));
+        await tester.pumpAndSettle();
+        for (final (index, value) in ['测试', '测试内容', '0 9 * * *'].indexed) {
+          await tester.enterText(find.byType(TextFormField).at(index), value);
+        }
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('保存'));
+        await tester.pumpAndSettle();
+        expect(find.text('确认执行时间'), findsOneWidget);
+        await tester.tap(find.text('确认'));
+        await tester.pumpAndSettle();
+        expect(api.change?['action'], 'create');
+        expect(api.change?['request_id'], isNotEmpty);
+      } else {
+        await tester.tap(find.text('Demo'));
+        await tester.pumpAndSettle();
+        expect(find.text(label == '技能' ? '启用技能' : '测试连接'), findsOneWidget);
+      }
+    });
+  }
+
+  testWidgets('model selection confirms session scope and refreshes current value', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    final api = _ModelApi();
+    await tester.pumpWidget(ProviderScope(overrides: [
+      sharedPreferencesProvider.overrideWithValue(prefs),
+      apiProvider.overrideWithValue(api),
+      serverConnectionStatusProvider.overrideWithValue(ServerConnectionStatus.degraded),
+    ], child: const TalariaApp()));
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(find.text('Hermes').first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('模型与推理'));
+    await tester.pumpAndSettle();
+    expect(find.text('demo:a'), findsOneWidget);
+    await tester.tap(find.text('模型'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('demo:b'));
+    await tester.pumpAndSettle();
+    expect(find.text('仅当前对话'), findsOneWidget);
+    expect(api.change, isNull);
+    await tester.tap(find.text('确认'));
+    await tester.pumpAndSettle();
+    expect(api.change, {'key':'model','value':'demo:b','previous':'demo:a',
+      'session':'sid','version':'v1'});
+    expect(find.text('demo:b'), findsOneWidget);
   });
 
   testWidgets('ShareIntakeSheet displays spinner only on the target button being submitted', (tester) async {
@@ -347,4 +458,36 @@ class _HangingShareApi extends TalariaApi {
     String? requestId,
   }) =>
       completer.future;
+}
+
+class _ModelApi extends TalariaApi {
+  _ModelApi() : super(const AppConfig(serverUrl:'http://fake.test', token:'tok'));
+  bool legacy = false;
+  Map<String,dynamic>? change;
+
+  @override
+  Future<Map<String,dynamic>> assistant(String path, {Map<String,dynamic>? change}) async {
+    if (['jobs', 'skills', 'connectors'].contains(path)) {
+      if (change?['action'] == 'preview') return {'next_run_at': '2030-01-01T09:00:00+08:00'};
+      if (change?['action'] == 'detail') return {'content': '# Demo'};
+      if (change != null) this.change = change;
+      return {'instance':'demo', 'readonly':false, 'scheduler':true, 'items':[
+        if(path!='jobs') {'id':'id','name':'Demo','version':'v','kind':'external','enabled':true,'exclude':[]},
+      ]};
+    }
+    if (legacy) throw TalariaApiException('missing', statusCode: 404);
+    if(change != null) {
+      expect(path, 'models/session');
+      this.change = change;
+      return {'current':change['value']};
+    }
+    return {
+      'session':'sid', 'version':'v1',
+      'actions':{
+        'model':{'choices':['demo:a','demo:b'],'current':this.change?['value'] ?? 'demo:a','writable':true},
+        'default':{'choices':[],'reason':'未绑定'},
+        'reasoning_effort':{'choices':[],'reason':'未提供'},
+      }
+    };
+  }
 }

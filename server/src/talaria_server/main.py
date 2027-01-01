@@ -10,6 +10,8 @@ from fastapi import FastAPI
 from starlette.responses import JSONResponse
 
 from talaria_server import __version__
+from talaria_server.api import assistant
+from talaria_server.api import management
 from talaria_server.api import attachments as attachments_api
 from talaria_server.api import events as events_api
 from talaria_server.api import feed as feed_api
@@ -46,7 +48,10 @@ class McpBearerMiddleware:
             headers = {k.lower(): v for k, v in scope.get("headers", [])}
             auth = headers.get(b"authorization", b"").decode("latin-1")
             provided = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
-            if not provided or not hmac.compare_digest(provided.encode(), self.token.encode()):
+            if not provided or not any(
+                hmac.compare_digest(provided.encode(), token.encode())
+                for token in (self.token, self.services_ref["services"].settings.runtime_token)
+            ):
                 response = JSONResponse(
                     status_code=401,
                     content={"detail": "Invalid or missing bearer token"},
@@ -148,10 +153,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
         app.state.thumbnail_slots = asyncio.Semaphore(2)
         app.state.resources = services.resources = ResourceLibrary(db, settings.attachments_dir, services.emit)
+        await management.prepare(services)
+        collector = asyncio.create_task(management.poll(services))
         indexer = asyncio.create_task(app.state.resources.run())
         try:
             yield
         finally:
+            collector.cancel()
+            await asyncio.gather(collector, return_exceptions=True)
             indexer.cancel()
             await asyncio.gather(indexer, return_exceptions=True)
             mcp_stop.set()
@@ -177,6 +186,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         feed_api.router,
         goals_api.router,
         profile_api.router,
+        assistant.router,
         wakeup_api.router,
         events_api.router,
         ws_api.router,

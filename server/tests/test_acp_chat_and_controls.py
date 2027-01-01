@@ -26,6 +26,7 @@ class Observer:
         self.mode = "chat"
         self.reply = "hello"
         self.sid = "session"
+        self.model = "demo:a"
 
     def send(self, **frame):
         self.stdout.feed_data(json.dumps(dict(jsonrpc="2.0", **frame)).encode() + b"\n")
@@ -62,7 +63,11 @@ class Observer:
             if method == "session/load":
                 self.chunk("replayed MEDIA:/tmp/secret")
                 self.permission(dict(kind="execute"), "allow_once")
-            result = dict(sessionId=self.sid)
+            result = dict(sessionId=self.sid, configOptions=self.options())
+        elif method == "session/set_config_option":
+            assert params["sessionId"] == self.sid and params["configId"] == "model"
+            self.model = params["value"]
+            result = dict(configOptions=self.options())
         elif method == "session/close":
             self.closed.append(params["sessionId"])
         elif method == "session/cancel":
@@ -79,7 +84,7 @@ class Observer:
             self.chunk("thinking", "agent_thought_chunk")
             self.update("tool_call", toolCallId="1", title="read", rawInput={"path": "x"})
             self.update("tool_call_update", toolCallId="1", status="failed", rawOutput="missing")
-            self.chunk(self.reply)
+            self.chunk(self.model if self.mode == "echo_model" else self.reply)
             self.finish()
             return
         else:
@@ -88,6 +93,10 @@ class Observer:
         if method in {"session/new", "session/load"}:
             self.update("available_commands_update", availableCommands=[
                 dict(name=n, description="native") for n in ["compress", "model", "reset", "retry"]])
+
+    def options(self):
+        return [dict(id="model", currentValue=self.model,
+                     options=[dict(value="demo:a"), dict(value="demo:b")])]
 
     async def drain(self):
         pass
@@ -596,3 +605,18 @@ async def test_submit_returns_immediately_while_acp_connects_and_supports_stop(
     done_status = await services.chat.status(tid2)
     assert done_status["status"] == "completed"
     assert done_status["result"]["content_md"] == acp.reply
+
+
+async def test_next_prompt_after_assistant_switch(acp, client, auth_headers):
+    acp.mode = "echo_model"
+    await acp.services.probe_acp()
+    url = "/api/v1/assistant/models"
+    state = (await client.get(url, headers=auth_headers)).json()
+    assert state["actions"]["model"]["current"] == "demo:a"
+    response = await client.put(url + "/session", headers=auth_headers, json=dict(
+        session=state["session"], version=state["version"], previous="demo:a",
+        value="demo:b", key="model"))
+    assert response.status_code == 200 and not acp.prompts
+    result = await done(acp, await start(acp))
+    assert result["result"]["content_md"] == "demo:b"
+    assert len(acp.prompts) == 1 and not acp.closed
