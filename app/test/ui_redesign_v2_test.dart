@@ -902,6 +902,163 @@ void main() {
     );
   });
 
+  test('Issue #96: proactive messages arriving during an active turn never sort before the user message', () async {
+    SharedPreferences.setMockInitialValues({
+      'talaria.server_url': 'http://fake.test',
+      'talaria.token': 'tok',
+    });
+    final prefs = await SharedPreferences.getInstance();
+    final api = _QueueAndFeedTestApi();
+    addTearDown(api.close);
+
+    final container = ProviderContainer(
+      overrides: [
+        sharedPreferencesProvider.overrideWithValue(prefs),
+        apiProvider.overrideWithValue(api),
+        cacheEnabledProvider.overrideWithValue(false),
+        databaseProvider.overrideWithValue(null),
+      ],
+    );
+    addTearDown(container.dispose);
+
+    final chat = container.read(chatControllerProvider.notifier);
+
+    // Prior completed turn 671 -> 672.
+    chat.accept({
+      'turn_id': 671,
+      'status': 'completed',
+      'message': {'id': 671, 'segment_id': 1, 'role': 'user', 'content_md': 'prev Q'},
+      'result': {'id': 672, 'segment_id': 1, 'role': 'assistant', 'content_md': 'prev A', 'reply_to_turn_id': 671},
+    });
+
+    // User sends 673; turn is still running.
+    chat.accept({
+      'turn_id': 673,
+      'status': 'running',
+      'message': {'id': 673, 'segment_id': 1, 'role': 'user', 'content_md': 'current Q'},
+    });
+
+    // Proactive push 674 arrives while 673 is still running -> must stay AFTER 673.
+    chat.applyRealtimeEvent({
+      'type': 'chat.proactive',
+      'payload': {
+        'message': {
+          'id': 674,
+          'segment_id': 1,
+          'role': 'assistant',
+          'source_type': 'proactive',
+          'content_md': 'proactive push',
+        },
+      },
+    });
+    expect(
+      container.read(chatControllerProvider).messages.map((m) => m.id).toList(),
+      [671, 672, 673, 674],
+    );
+
+    // Turn 673 completes with reply 675 -> 674 stays AFTER (673, 675), with no jump before 673.
+    chat.accept({
+      'turn_id': 673,
+      'status': 'completed',
+      'result': {
+        'id': 675,
+        'segment_id': 1,
+        'role': 'assistant',
+        'source_type': 'agent',
+        'content_md': 'current A',
+        'reply_to_turn_id': 673,
+      },
+    });
+    expect(
+      container.read(chatControllerProvider).messages.map((m) => m.id).toList(),
+      [671, 672, 673, 675, 674],
+    );
+
+    // Refreshing from server produces the same order.
+    api.messagesToReturn = const [
+      Message(id: 671, segmentId: 1, role: 'user', contentMd: 'prev Q'),
+      Message(id: 672, segmentId: 1, role: 'assistant', contentMd: 'prev A', replyToTurnId: 671),
+      Message(id: 673, segmentId: 1, role: 'user', contentMd: 'current Q'),
+      Message(id: 674, segmentId: 1, role: 'assistant', sourceType: 'proactive', contentMd: 'proactive push'),
+      Message(id: 675, segmentId: 1, role: 'assistant', sourceType: 'agent', contentMd: 'current A', replyToTurnId: 673),
+    ];
+    api.pendingToReturn = const [];
+    await chat.refresh();
+    expect(
+      container.read(chatControllerProvider).messages.map((m) => m.id).toList(),
+      [671, 672, 673, 675, 674],
+    );
+  });
+
+  test('Issue #96: proactive messages interleaved with queued and reordered turns preserve execution timeline', () async {
+    SharedPreferences.setMockInitialValues({
+      'talaria.server_url': 'http://fake.test',
+      'talaria.token': 'tok',
+    });
+    final prefs = await SharedPreferences.getInstance();
+    final api = _QueueAndFeedTestApi();
+    addTearDown(api.close);
+
+    final container = ProviderContainer(
+      overrides: [
+        sharedPreferencesProvider.overrideWithValue(prefs),
+        apiProvider.overrideWithValue(api),
+        cacheEnabledProvider.overrideWithValue(false),
+        databaseProvider.overrideWithValue(null),
+      ],
+    );
+    addTearDown(container.dispose);
+
+    final chat = container.read(chatControllerProvider.notifier);
+
+    // Q1(10) running, Q2(11) & Q3(12) queued, reordered to run Q3(12) before Q2(11).
+    chat.accept({'turn_id': 10, 'status': 'running', 'message': {'id': 10, 'segment_id': 1, 'role': 'user', 'content_md': 'Q1'}});
+    chat.accept({'turn_id': 11, 'status': 'queued', 'message': {'id': 11, 'segment_id': 1, 'role': 'user', 'content_md': 'Q2'}});
+    chat.accept({'turn_id': 12, 'status': 'queued', 'message': {'id': 12, 'segment_id': 1, 'role': 'user', 'content_md': 'Q3'}});
+    await chat.reorderQueuedTurns([12, 11]);
+
+    // Proactive P1(13) arrives during Q1(10).
+    chat.applyRealtimeEvent({
+      'type': 'chat.proactive',
+      'payload': {'message': {'id': 13, 'segment_id': 1, 'role': 'assistant', 'source_type': 'proactive', 'content_md': 'P1'}},
+    });
+    expect(container.read(chatControllerProvider).messages.map((m) => m.id).toList(), [10, 13]);
+
+    // Q1(10) -> A1(14), Q3(12) becomes active AFTER P1(13).
+    chat.accept({'turn_id': 10, 'status': 'completed', 'result': {'id': 14, 'segment_id': 1, 'role': 'assistant', 'content_md': 'A1', 'reply_to_turn_id': 10}});
+    expect(container.read(chatControllerProvider).messages.map((m) => m.id).toList(), [10, 14, 13, 12]);
+
+    // Q3(12) -> A3(15), Q2(11) becomes active.
+    chat.accept({'turn_id': 12, 'status': 'completed', 'result': {'id': 15, 'segment_id': 1, 'role': 'assistant', 'content_md': 'A3', 'reply_to_turn_id': 12}});
+    expect(container.read(chatControllerProvider).messages.map((m) => m.id).toList(), [10, 14, 13, 12, 15, 11]);
+
+    // Proactive P2(16) arrives while reordered Q2(11) is running -> stays AFTER Q2(11).
+    chat.applyRealtimeEvent({
+      'type': 'chat.proactive',
+      'payload': {'message': {'id': 16, 'segment_id': 1, 'role': 'assistant', 'source_type': 'proactive', 'content_md': 'P2'}},
+    });
+    expect(container.read(chatControllerProvider).messages.map((m) => m.id).toList(), [10, 14, 13, 12, 15, 11, 16]);
+
+    // Q2(11) -> A2(17).
+    chat.accept({'turn_id': 11, 'status': 'completed', 'result': {'id': 17, 'segment_id': 1, 'role': 'assistant', 'content_md': 'A2', 'reply_to_turn_id': 11}});
+    expect(container.read(chatControllerProvider).messages.map((m) => m.id).toList(), [10, 14, 13, 12, 15, 11, 17, 16]);
+
+    // Refresh produces the exact same timeline.
+    api.messagesToReturn = const [
+      Message(id: 10, segmentId: 1, role: 'user', contentMd: 'Q1'),
+      Message(id: 11, segmentId: 1, role: 'user', contentMd: 'Q2'),
+      Message(id: 12, segmentId: 1, role: 'user', contentMd: 'Q3'),
+      Message(id: 13, segmentId: 1, role: 'assistant', sourceType: 'proactive', contentMd: 'P1'),
+      Message(id: 14, segmentId: 1, role: 'assistant', contentMd: 'A1', replyToTurnId: 10),
+      Message(id: 15, segmentId: 1, role: 'assistant', contentMd: 'A3', replyToTurnId: 12),
+      Message(id: 16, segmentId: 1, role: 'assistant', sourceType: 'proactive', contentMd: 'P2'),
+      Message(id: 17, segmentId: 1, role: 'assistant', contentMd: 'A2', replyToTurnId: 11),
+    ];
+    api.pendingToReturn = const [];
+    await chat.refresh();
+    expect(container.read(chatControllerProvider).messages.map((m) => m.id).toList(), [10, 14, 13, 12, 15, 11, 17, 16]);
+  });
+
   testWidgets('legacy queue keeps cancellation without unsupported controls', (tester) async {
     SharedPreferences.setMockInitialValues({});
     final api = _QueueAndFeedTestApi()..queueControls = false;
