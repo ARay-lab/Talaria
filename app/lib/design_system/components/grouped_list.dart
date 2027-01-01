@@ -52,7 +52,6 @@ class TalariaSurfaceCard extends StatelessWidget {
     final p = context.talaria;
     return Container(
       margin: margin,
-      padding: padding,
       decoration: BoxDecoration(
         color: p.elevated,
         borderRadius: BorderRadius.circular(radius),
@@ -60,7 +59,12 @@ class TalariaSurfaceCard extends StatelessWidget {
         boxShadow: p.cardShadow,
       ),
       clipBehavior: clipBehavior,
-      child: child,
+      child: Material(
+        type: MaterialType.transparency,
+        child: padding == null
+            ? child
+            : Padding(padding: padding!, child: child),
+      ),
     );
   }
 }

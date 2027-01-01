@@ -1667,10 +1667,10 @@ void main() {
     );
     await tester.pumpAndSettle();
 
+    // All 5 chevrons (header card + 4 settings rows) must align on the exact same right edge near 358.
     final chevrons = find.byIcon(Icons.chevron_right_rounded);
     expect(chevrons, findsNWidgets(5));
 
-    // All 5 chevrons (header card + 4 menu rows) must align on the exact same right edge near 358.
     final rightEdges = [
       for (var i = 0; i < 5; i++) tester.getRect(chevrons.at(i)).right,
     ];
@@ -1679,9 +1679,9 @@ void main() {
       expect(right, closeTo(rightEdges.first, 1.5));
     }
 
-    // Short value labels (e.g. '仅后台') must sit right-aligned next to the chevron.
-    final notifyValueRect = tester.getRect(find.text('仅后台'));
-    expect(notifyValueRect.right, greaterThan(320.0));
+    // Settings entry rows intentionally omit current-value summaries.
+    expect(find.text('仅后台'), findsNothing);
+    expect(find.text('talaria.thisaray.example.com'), findsNothing);
   });
 
   testWidgets(

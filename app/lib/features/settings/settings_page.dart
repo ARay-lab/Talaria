@@ -16,7 +16,9 @@ import '../chat/markdown_view.dart';
 import 'settings_subpages.dart';
 
 part 'assistant_models.dart';
-part 'settings_menu.dart';
+part 'assistant_skills.dart';
+part 'assistant_connectors.dart';
+part 'assistant_jobs.dart';
 part 'management.dart';
 
 class SettingsPage extends ConsumerWidget {
@@ -26,12 +28,6 @@ class SettingsPage extends ConsumerWidget {
 
   final bool management;
   final VoidCallback? onStatus;
-
-  String _themeLabel(String mode) => switch (mode) {
-        'light' => '浅色',
-        'dark' => '深色',
-        _ => '自动',
-      };
 
   void _open(BuildContext context, Widget page) {
     AppRoutes.push<void>(context, page);
@@ -47,18 +43,12 @@ class SettingsPage extends ConsumerWidget {
         (s) => (streaming: s.streaming, activity: s.activity),
       ),
     );
-    final prefs = ref.watch(displayPrefs);
     final profile = ref.watch(profileProvider).value;
-    final wakeup = ref.watch(wakeupSettingsProvider).value;
-    final feedAutonomy = ref.watch(feedAutonomyProvider).value;
     final connectionStatus = ref.watch(serverConnectionStatusProvider);
     final health = ref.watch(serverHealthProvider);
 
     final displayName = effectiveAssistantName(config, profile);
     final displayAvatar = effectiveAssistantAvatar(config, profile);
-    final hostLabel = config.isConfigured
-        ? config.baseUrl.replaceFirst(RegExp(r'^https?://'), '')
-        : '未配置';
     final statusColor = switch (connectionStatus) {
       ServerConnectionStatus.online => p.success,
       ServerConnectionStatus.degraded => p.warning,
@@ -75,10 +65,6 @@ class SettingsPage extends ConsumerWidget {
           connectionStatus,
           configured: config.isConfigured,
         );
-
-    final capabilities = management
-        ? _currentData(ref, ref.watch(_capabilities))
-        : null;
     final statusLine = !management
         ? '$model · $status'
         : connectionStatus == ServerConnectionStatus.online &&
@@ -184,19 +170,15 @@ class SettingsPage extends ConsumerWidget {
                   iconColor: p.accent,
                   iconBackground: p.accentSoft,
                   title: '模型与推理',
-                  value: capabilities?['actions']?['model']?['current'] ??
-                      profile?.model,
                   onTap: () => _open(context, const _ModelsPage()),
                 ),
                 _moduleEntry(
-                  ref,
                   context,
                   'skills',
                   '技能',
                   Icons.auto_awesome_outlined,
                 ),
                 _moduleEntry(
-                  ref,
                   context,
                   'connectors',
                   '连接器',
@@ -213,7 +195,6 @@ class SettingsPage extends ConsumerWidget {
                   iconColor: p.accent,
                   iconBackground: p.accentSoft,
                   title: '连接',
-                  value: hostLabel,
                   onTap: () => _open(context, const ConnectionSettingsPage()),
                 ),
                 TalariaMenuEntry(
@@ -221,8 +202,6 @@ class SettingsPage extends ConsumerWidget {
                   iconColor: p.accent,
                   iconBackground: p.accentSoft,
                   title: '通用与外观',
-                  value:
-                      '${_themeLabel(config.themeMode)} · ${prefs['font'] ?? '标准'}',
                   onTap: () =>
                       _open(context, const GeneralAppearanceSettingsPage()),
                 ),
@@ -231,7 +210,6 @@ class SettingsPage extends ConsumerWidget {
                   iconColor: p.warning,
                   iconBackground: p.warningSoft,
                   title: '通知与后台',
-                  value: prefs['notify'] ?? '仅后台',
                   onTap: () => _open(context, const NotificationSettingsPage()),
                 ),
               ],
@@ -244,7 +222,6 @@ class SettingsPage extends ConsumerWidget {
             TalariaMenuCard(
               items: [
                 _moduleEntry(
-                  ref,
                   context,
                   'jobs',
                   '定时任务',
@@ -255,9 +232,6 @@ class SettingsPage extends ConsumerWidget {
                   iconColor: p.accent,
                   iconBackground: p.accentSoft,
                   title: '随机唤醒',
-                  value: wakeup?.configured == false
-                      ? '服务端未配置'
-                      : wakeup?.config.summaryLabel ?? '—',
                   onTap: () => _open(context, const WakeupSettingsPage()),
                 ),
                 TalariaMenuEntry(
@@ -265,7 +239,6 @@ class SettingsPage extends ConsumerWidget {
                   iconColor: p.success,
                   iconBackground: p.successSoft,
                   title: '动态自主生成',
-                  value: feedAutonomy?.summaryLabel ?? '—',
                   onTap: () => _open(context, const FeedAutonomySettingsPage()),
                 ),
               ],
@@ -280,7 +253,6 @@ class SettingsPage extends ConsumerWidget {
                   iconColor: statusColor,
                   iconBackground: p.surfaceSoft,
                   title: '运行状态',
-                  value: status,
                   onTap: onStatus!,
                 ),
               ],

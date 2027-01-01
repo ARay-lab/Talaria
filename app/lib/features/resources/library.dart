@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/api_client.dart';
+import '../../core/config.dart';
 import '../../core/formatting/formatters.dart';
 import '../../core/models.dart';
 import '../../core/navigation/app_routes.dart';
@@ -12,6 +13,37 @@ import '../../core/providers.dart';
 import '../../design_system/design_system.dart';
 import '../chat/message_search.dart';
 import 'preview.dart';
+
+const _kLibraryGridPrefKey = 'talaria.library.grid';
+
+class LibraryGridModeNotifier extends Notifier<bool> {
+  @override
+  bool build() {
+    try {
+      return ref.read(sharedPreferencesProvider).getBool(_kLibraryGridPrefKey) ??
+          false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  void setGrid(bool value) {
+    if (state == value) return;
+    state = value;
+    try {
+      unawaited(
+        ref.read(sharedPreferencesProvider).setBool(_kLibraryGridPrefKey, value),
+      );
+    } catch (_) {}
+  }
+
+  void toggle() => setGrid(!state);
+}
+
+final libraryGridModeProvider =
+    NotifierProvider<LibraryGridModeNotifier, bool>(
+  LibraryGridModeNotifier.new,
+);
 
 class ResourceDraft extends Notifier<List<AttachmentInfo>> {
   @override
@@ -71,10 +103,12 @@ class _LibraryState extends ConsumerState<LibraryPage> {
   String? kind, sender, cursor, error;
   String query = '';
   DateTimeRange? range;
-  bool grid = false, loading = false;
+  bool loading = false;
   int epoch = 0;
   Timer? debounce;
   final search = TextEditingController();
+
+  bool get grid => ref.watch(libraryGridModeProvider);
   @override
   void initState() {
     super.initState();
@@ -405,12 +439,12 @@ class _LibraryState extends ConsumerState<LibraryPage> {
     );
   }
 
-  Widget tile(Resource r) {
+  Widget tile(Resource r, {required bool isGrid}) {
     final a = r.attachment;
     final chosen = selected.containsKey(r.id);
     final placeholder = Icon(
       a.isImage ? Icons.image_outlined : Icons.description_outlined,
-      size: grid ? 42 : 25,
+      size: isGrid ? 42 : 25,
     );
     final cover = ColoredBox(
       color: context.talaria.surfaceSoft,
@@ -456,7 +490,7 @@ class _LibraryState extends ConsumerState<LibraryPage> {
             onPressed: () => guard(() => menu(r)),
           );
     final name = Text(a.filename, maxLines: 1, overflow: TextOverflow.ellipsis);
-    if (!grid) {
+    if (!isGrid) {
       return Padding(
         padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
         child: TalariaSurfaceCard(
@@ -572,6 +606,7 @@ class _LibraryState extends ConsumerState<LibraryPage> {
     });
     final p = context.talaria;
     final text = Theme.of(context).textTheme;
+    final isGrid = ref.watch(libraryGridModeProvider);
     final title = widget.trash
         ? '回收站'
         : widget.picking
@@ -713,7 +748,6 @@ class _LibraryState extends ConsumerState<LibraryPage> {
                                 borderRadius: BorderRadius.circular(20),
                                 onTap: () {
                                   kind = e.key;
-                                  grid = kind == 'image';
                                   load();
                                 },
                                 child: AnimatedContainer(
@@ -756,13 +790,14 @@ class _LibraryState extends ConsumerState<LibraryPage> {
                     onPressed: filters,
                   ),
                   IconButton(
-                    tooltip: grid ? '列表' : '网格',
+                    tooltip: isGrid ? '列表' : '网格',
                     icon: Icon(
-                      grid ? Icons.view_list_rounded : Icons.grid_view_rounded,
+                      isGrid ? Icons.view_list_rounded : Icons.grid_view_rounded,
                       color: p.textMuted,
                       size: 21,
                     ),
-                    onPressed: () => setState(() => grid = !grid),
+                    onPressed: () =>
+                        ref.read(libraryGridModeProvider.notifier).toggle(),
                   ),
                 ],
               ),
@@ -838,7 +873,7 @@ class _LibraryState extends ConsumerState<LibraryPage> {
                   child: CustomScrollView(
                     physics: const AlwaysScrollableScrollPhysics(),
                     slivers: [
-                      if (grid)
+                      if (isGrid)
                         SliverPadding(
                           padding: const EdgeInsets.all(16),
                           sliver: SliverGrid.builder(
@@ -850,13 +885,13 @@ class _LibraryState extends ConsumerState<LibraryPage> {
                                   childAspectRatio: .82,
                                 ),
                             itemCount: rows.length,
-                            itemBuilder: (_, i) => tile(rows[i]),
+                            itemBuilder: (_, i) => tile(rows[i], isGrid: true),
                           ),
                         )
                       else
                         SliverList.builder(
                           itemCount: rows.length,
-                          itemBuilder: (_, i) => tile(rows[i]),
+                          itemBuilder: (_, i) => tile(rows[i], isGrid: false),
                         ),
                       SliverToBoxAdapter(
                         child: Padding(

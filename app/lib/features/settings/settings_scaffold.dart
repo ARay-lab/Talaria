@@ -8,12 +8,14 @@ class SettingsScaffold extends StatelessWidget {
     super.key,
     required this.title,
     required this.body,
+    this.trailing,
     this.bottomBar,
     this.dirty = false,
   });
 
   final String title;
   final Widget body;
+  final Widget? trailing;
   final Widget? bottomBar;
   final bool dirty;
 
@@ -22,6 +24,7 @@ class SettingsScaffold extends StatelessWidget {
     return TalariaSubpageScaffold(
       title: title,
       body: body,
+      trailing: trailing,
       bottomBar: bottomBar,
       dirty: dirty,
       constrainContent: true,

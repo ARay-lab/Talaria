@@ -161,8 +161,40 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(find.text('连接'), findsOneWidget);
-        expect(find.text('talaria.example.com:8443'), findsOneWidget);
-        // Value wraps cleanly below the title under extra-large text scaling.
+        // Entry rows intentionally hide current-value summaries.
+        expect(find.text('talaria.example.com:8443'), findsNothing);
+        expect(tester.takeException(), isNull);
+
+        // TalariaMenuCard wraps long values below title when value is provided.
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: theme,
+            builder: (context, child) => MediaQuery(
+              data: MediaQuery.of(context).copyWith(
+                textScaler: const TextScaler.linear(1.35),
+              ),
+              child: child!,
+            ),
+            home: Scaffold(
+              body: Padding(
+                padding: const EdgeInsets.all(16),
+                child: TalariaMenuCard(
+                  items: [
+                    TalariaMenuEntry(
+                      icon: Icons.hub_outlined,
+                      iconColor: theme.colorScheme.primary,
+                      iconBackground: theme.colorScheme.primaryContainer,
+                      title: '连接',
+                      value: 'talaria.example.com:8443',
+                      onTap: () {},
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
         final titleRect = tester.getRect(find.text('连接'));
         final valueRect = tester.getRect(find.text('talaria.example.com:8443'));
         expect(valueRect.top, greaterThanOrEqualTo(titleRect.bottom - 1));

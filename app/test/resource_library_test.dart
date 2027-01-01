@@ -150,4 +150,44 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  testWidgets('persists grid view mode across reopening and category switches', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [apiProvider.overrideWithValue(api)],
+        child: MaterialApp(
+          theme: TalariaTheme.light(),
+          home: Scaffold(
+            body: Builder(
+              builder: (ctx) => TextButton(
+                onPressed: () => openLibrary(ctx),
+                child: const Text('打开资源库'),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('打开资源库'));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('网格'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('网格'));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('列表'), findsOneWidget);
+
+    // Switching category keeps the chosen grid mode.
+    await tester.tap(find.text('文件'));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('列表'), findsOneWidget);
+
+    // Leaving and reopening restores grid mode instead of resetting to list.
+    await tester.tap(find.byTooltip('返回'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('打开资源库'));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('列表'), findsOneWidget);
+  });
 }
