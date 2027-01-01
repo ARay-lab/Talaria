@@ -298,7 +298,22 @@ class _ComposerState extends ConsumerState<Composer> with WidgetsBindingObserver
     final textTheme = Theme.of(context).textTheme;
     final config = ref.watch(configProvider);
     final profile = ref.watch(profileProvider).value;
-    final chat = ref.watch(chatControllerProvider);
+    final chat = ref.watch(
+      chatControllerProvider.select(
+        (s) => (
+          generation: s.generation,
+          turns: s.turns,
+          queuedMessages: s.queuedMessages,
+          accepting: s.accepting,
+          command: s.command,
+          streaming: s.streaming,
+          supportsTurns: s.supportsTurns,
+          activity: s.activity,
+          hasPendingApproval: s.pendingApproval != null,
+        ),
+      ),
+    );
+    final resolvedDockItem = ref.watch(pendingComposerDockItemProvider);
     final quote = ref.watch(pendingQuoteProvider);
     final commands = ref.watch(commandsProvider).when(
           data: (data) => data,
@@ -334,7 +349,7 @@ class _ComposerState extends ConsumerState<Composer> with WidgetsBindingObserver
     });
 
     final queueControls = ref.watch(apiProvider)?.queueControls == true;
-    final queuedTurnIds = chat.queuedTurnIds;
+    final queuedTurnIds = chat.turns.length > 1 ? chat.turns.sublist(1) : const <int>[];
     if (queuedTurnIds.isEmpty && _queueExpanded) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted && _queueExpanded) setState(() => _queueExpanded = false);
@@ -440,8 +455,9 @@ class _ComposerState extends ConsumerState<Composer> with WidgetsBindingObserver
           ),
         );
 
-    final pendingDockItem = _expanded && chat.pendingApproval == null
-        ? null : resolvePendingComposerDockItem(chat);
+    final pendingDockItem = _expanded && !chat.hasPendingApproval
+        ? null
+        : resolvedDockItem;
 
     return _HeightReporter(
       onHeightChanged: widget.onDockedHeightChanged,

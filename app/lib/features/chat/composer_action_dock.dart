@@ -85,6 +85,33 @@ class ToolApprovalDockItem extends ComposerDockItem {
   final ToolApprovalRequest approval;
 }
 
+/// Provider that resolves the current dock item while ignoring high-frequency
+/// streaming text/tool updates so [Composer] does not rebuild per token.
+final pendingComposerDockItemProvider = Provider<ComposerDockItem?>((ref) {
+  final snapshot = ref.watch(
+    chatControllerProvider.select(
+      (s) => (
+        pendingApproval: s.pendingApproval,
+        messages: s.messages,
+        cards: s.cards,
+        dismissedDockCards: s.dismissedDockCards,
+        turns: s.turns,
+        queuedMessages: s.queuedMessages,
+      ),
+    ),
+  );
+  if (snapshot.pendingApproval != null) {
+    return ToolApprovalDockItem(approval: snapshot.pendingApproval!);
+  }
+  return _resolvePendingOpenUIDockItem(
+    messages: snapshot.messages,
+    cards: snapshot.cards,
+    dismissedDockCards: snapshot.dismissedDockCards,
+    turns: snapshot.turns,
+    queuedMessages: snapshot.queuedMessages,
+  );
+});
+
 /// Resolves the highest-priority pending dock item above the Composer.
 ///
 /// High-risk tool approvals always take precedence over OpenUI interactive
@@ -102,8 +129,22 @@ ComposerDockItem? resolvePendingComposerDockItem(ChatState chat) {
 ///
 /// Returns `null` once the user submits an interaction, taps "跳过", sends a
 /// typed reply, starts a new segment, or has a newer queued/active turn.
-OpenUIActionDockItem? resolvePendingOpenUIDockItem(ChatState chat) {
-  final messages = chat.messages;
+OpenUIActionDockItem? resolvePendingOpenUIDockItem(ChatState chat) =>
+    _resolvePendingOpenUIDockItem(
+      messages: chat.messages,
+      cards: chat.cards,
+      dismissedDockCards: chat.dismissedDockCards,
+      turns: chat.turns,
+      queuedMessages: chat.queuedMessages,
+    );
+
+OpenUIActionDockItem? _resolvePendingOpenUIDockItem({
+  required List<Message> messages,
+  required Set<String> cards,
+  required Set<String> dismissedDockCards,
+  required List<int> turns,
+  required Map<int, Message> queuedMessages,
+}) {
   for (var i = messages.length - 1; i >= 0; i--) {
     final msg = messages[i];
     if (msg.isUser || msg.segmentId != messages.last.segmentId) return null;
@@ -117,10 +158,10 @@ OpenUIActionDockItem? resolvePendingOpenUIDockItem(ChatState chat) {
     if (spec == null || spec.isEmpty) continue;
 
     final cardId = 'message-${msg.id}';
-    if (chat.cards.contains(cardId) || chat.dismissedDockCards.contains(cardId)) {
+    if (cards.contains(cardId) || dismissedDockCards.contains(cardId)) {
       return null;
     }
-    if (chat.turns.isNotEmpty || chat.queuedMessages.isNotEmpty) {
+    if (turns.isNotEmpty || queuedMessages.isNotEmpty) {
       return null;
     }
     return OpenUIActionDockItem(

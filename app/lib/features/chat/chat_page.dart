@@ -1,6 +1,5 @@
 import 'dart:async';
 
-import 'package:flutter/gestures.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
@@ -11,6 +10,7 @@ import '../../core/config.dart';
 import '../../core/models.dart';
 import '../../core/providers.dart';
 import '../../core/theme.dart';
+import '../../design_system/components/gestures.dart';
 import 'composer.dart';
 import 'message_bubble.dart';
 
@@ -35,8 +35,6 @@ class _ChatPageState extends ConsumerState<ChatPage> with WidgetsBindingObserver
   final Map<int, GlobalKey> _messageKeys = {};
   final _timelineCenter = GlobalKey();
   int? _firstPageId;
-  double _drawerSwipeDx = 0.0;
-  bool _drawerOpenedInSwipe = false;
   bool _showScrollToBottom = false;
   bool _autoFollow = true;
   bool _userDragging = false;
@@ -500,7 +498,22 @@ class _ChatPageState extends ConsumerState<ChatPage> with WidgetsBindingObserver
 
   @override
   Widget build(BuildContext context) {
-    final state = ref.watch(chatControllerProvider);
+    final timelineState = ref.watch(
+      chatControllerProvider.select(
+        (s) => (
+          messages: s.messages,
+          loading: s.loading,
+          isEmpty: s.isEmpty,
+          hasOlder: s.hasOlder,
+          loadingOlder: s.loadingOlder,
+          olderFailed: s.olderFailed,
+          streaming: s.streaming,
+          activeTurn: s.turns.firstOrNull,
+          error: s.error,
+          errorDetail: s.errorDetail,
+        ),
+      ),
+    );
     final config = ref.watch(configProvider);
     final profile = ref.watch(profileProvider).value;
     final p = context.talaria;
@@ -542,7 +555,7 @@ class _ChatPageState extends ConsumerState<ChatPage> with WidgetsBindingObserver
     final assistantName = effectiveAssistantName(config, profile);
 
     final hasUnconfiguredBanner = !config.isConfigured;
-    final hasErrorBanner = state.error != null;
+    final hasErrorBanner = timelineState.error != null;
     final topPad = hasErrorBanner || hasUnconfiguredBanner ? 0.0 : widget.topContentPadding;
     final listTopPadding = topPad + 12.0;
     final listBottomPadding = _composerHeight + 16.0;
@@ -550,8 +563,8 @@ class _ChatPageState extends ConsumerState<ChatPage> with WidgetsBindingObserver
     final banners = <Widget>[
       if (hasErrorBanner)
         TalariaFloatingBanner(
-          message: state.error!,
-          detail: state.errorDetail,
+          message: timelineState.error!,
+          detail: timelineState.errorDetail,
           onRetry: controller.retryConnection,
           onClose: controller.clearError,
         )
@@ -574,56 +587,16 @@ class _ChatPageState extends ConsumerState<ChatPage> with WidgetsBindingObserver
                 AdaptiveTextSelectionToolbar.selectableRegion(
               selectableRegionState: state,
             ),
-            child: RawGestureDetector(
-              behavior: HitTestBehavior.translucent,
-              gestures: widget.onOpenDrawer == null ||
-                      ref.watch(activeTextSelectionProvider)
-                  ? const <Type, GestureRecognizerFactory>{}
-                  : <Type, GestureRecognizerFactory>{
-                      _ChatRightSwipeDrawerRecognizer:
-                          GestureRecognizerFactoryWithHandlers<
-                              _ChatRightSwipeDrawerRecognizer>(
-                        () => _ChatRightSwipeDrawerRecognizer(debugOwner: this),
-                        (_ChatRightSwipeDrawerRecognizer instance) {
-                          instance
-                            ..dragStartBehavior = DragStartBehavior.down
-                            ..onlyAcceptDragOnThreshold = true
-                            ..onStart = (_) {
-                              _drawerSwipeDx = 0.0;
-                              _drawerOpenedInSwipe = false;
-                            }
-                            ..onUpdate = (details) {
-                              _drawerSwipeDx += details.delta.dx;
-                              if (!_drawerOpenedInSwipe && _drawerSwipeDx >= 48.0) {
-                                _drawerOpenedInSwipe = true;
-                                widget.onOpenDrawer?.call();
-                              }
-                            }
-                            ..onEnd = (details) {
-                              final velocity = details.primaryVelocity ?? 0.0;
-                              if (!_drawerOpenedInSwipe &&
-                                  _drawerSwipeDx > 16.0 &&
-                                  velocity > 260.0) {
-                                _drawerOpenedInSwipe = true;
-                                widget.onOpenDrawer?.call();
-                              }
-                              _drawerSwipeDx = 0.0;
-                              _drawerOpenedInSwipe = false;
-                            }
-                            ..onCancel = () {
-                              _drawerSwipeDx = 0.0;
-                              _drawerOpenedInSwipe = false;
-                            };
-                        },
-                      ),
-                    },
+            child: RightSwipeDrawerDetector(
+              enabled: !ref.watch(activeTextSelectionProvider),
+              onOpenDrawer: widget.onOpenDrawer,
               child: GestureDetector(
                 behavior: HitTestBehavior.translucent,
                 onTap: () => FocusManager.instance.primaryFocus?.unfocus(),
                 child: Stack(
                   children: [
               Positioned.fill(
-                child: state.loading && state.messages.isEmpty
+                child: timelineState.loading && timelineState.messages.isEmpty
                     ? SelectionContainer.disabled(
                         child: Padding(
                           padding: EdgeInsets.only(
@@ -645,7 +618,7 @@ class _ChatPageState extends ConsumerState<ChatPage> with WidgetsBindingObserver
                           ),
                         ),
                       )
-                    : state.isEmpty && !state.hasOlder
+                    : timelineState.isEmpty && !timelineState.hasOlder
                         ? SelectionContainer.disabled(
                             child: Padding(
                               padding: EdgeInsets.only(
@@ -664,30 +637,28 @@ class _ChatPageState extends ConsumerState<ChatPage> with WidgetsBindingObserver
                           )
                         : Builder(
                             builder: (context) {
-                              final activeTurn = state.turns.firstOrNull;
+                              final messages = timelineState.messages;
+                              final activeTurn = timelineState.activeTurn;
                               final anchor = activeTurn == null
                                   ? -1
-                                  : state.messages.indexWhere((m) => m.id == activeTurn);
+                                  : messages.indexWhere((m) => m.id == activeTurn);
                               final streamIndex =
-                                  anchor >= 0 ? anchor + 1 : state.messages.length;
-                              final count = state.messages.length + (state.streaming ? 1 : 0);
+                                  anchor >= 0 ? anchor + 1 : messages.length;
+                              final count = messages.length + (timelineState.streaming ? 1 : 0);
                               Widget row(BuildContext context, int index) {
-                                if (state.streaming && index == streamIndex) {
-                                  return StreamingBubble(
-                                    text: state.streamingText,
-                                    commentary: state.streamingCommentary,
-                                    tools: state.streamingTools,
+                                if (timelineState.streaming && index == streamIndex) {
+                                  return LiveStreamingBubble(
                                     assistantName: assistantName,
                                   );
                                 }
                                 final msgIndex =
-                                    state.streaming && index > streamIndex
+                                    timelineState.streaming && index > streamIndex
                                         ? index - 1
                                         : index;
-                                final message = state.messages[msgIndex];
-                                final showTime = _shouldShowTimestamp(state.messages, msgIndex);
+                                final message = messages[msgIndex];
+                                final showTime = _shouldShowTimestamp(messages, msgIndex);
                                 final grouped = _isGroupedWithPrevious(
-                                  state.messages,
+                                  messages,
                                   msgIndex,
                                   showTime,
                                 );
@@ -727,12 +698,12 @@ class _ChatPageState extends ConsumerState<ChatPage> with WidgetsBindingObserver
                               // Slivers before the center grow upwards. Prepending
                               // variable-height Markdown or images keeps the same
                               // viewport without estimating the inserted height.
-                              if (state.hasOlder && state.messages.isNotEmpty) {
-                                _firstPageId ??= state.messages.first.id;
+                              if (timelineState.hasOlder && messages.isNotEmpty) {
+                                _firstPageId ??= messages.first.id;
                               }
-                              var split = state.messages.indexWhere((m) => m.id == _firstPageId);
+                              var split = messages.indexWhere((m) => m.id == _firstPageId);
                               if (split < 0) {
-                                _firstPageId = state.hasOlder ? state.messages.firstOrNull?.id : null;
+                                _firstPageId = timelineState.hasOlder ? messages.firstOrNull?.id : null;
                                 split = 0;
                               }
                               final padding = EdgeInsets.fromLTRB(
@@ -742,7 +713,7 @@ class _ChatPageState extends ConsumerState<ChatPage> with WidgetsBindingObserver
                                 onNotification: _onScrollNotification,
                                 child: NotificationListener<ScrollMetricsNotification>(
                                   onNotification: _onScrollMetricsNotification,
-                                  child: _firstPageId == null && !state.hasOlder
+                                  child: _firstPageId == null && !timelineState.hasOlder
                                       ? ListView.builder(
                                           controller: _scrollController,
                                           keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
@@ -758,12 +729,12 @@ class _ChatPageState extends ConsumerState<ChatPage> with WidgetsBindingObserver
                                             SliverToBoxAdapter(
                                               child: Padding(
                                                 padding: EdgeInsets.only(top: listTopPadding),
-                                                child: state.hasOlder
+                                                child: timelineState.hasOlder
                                                     ? Center(child: TextButton(
-                                                        onPressed: state.loadingOlder ? null : controller.loadOlder,
-                                                        child: Text(state.loadingOlder
+                                                        onPressed: timelineState.loadingOlder ? null : controller.loadOlder,
+                                                        child: Text(timelineState.loadingOlder
                                                             ? '正在加载…'
-                                                            : state.olderFailed ? '加载失败，点此重试' : '加载更早消息'),
+                                                            : timelineState.olderFailed ? '加载失败，点此重试' : '加载更早消息'),
                                                       ))
                                                     : null,
                                               ),
@@ -887,23 +858,6 @@ class _ChatPageState extends ConsumerState<ChatPage> with WidgetsBindingObserver
         ],
       ),
     );
-  }
-}
-
-class _ChatRightSwipeDrawerRecognizer extends HorizontalDragGestureRecognizer {
-  _ChatRightSwipeDrawerRecognizer({super.debugOwner});
-
-  @override
-  bool hasSufficientGlobalDistanceToAccept(
-    PointerDeviceKind pointerDeviceKind,
-    double? deviceTouchSlop,
-  ) {
-    final slop = computeHitSlop(pointerDeviceKind, gestureSettings);
-    if (globalDistanceMoved < -slop * 0.5) {
-      resolve(GestureDisposition.rejected);
-      return false;
-    }
-    return globalDistanceMoved > slop;
   }
 }
 

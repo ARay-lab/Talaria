@@ -11,6 +11,7 @@ import '../../core/config.dart';
 import '../../core/models.dart';
 import '../../core/providers.dart';
 import '../../core/theme.dart';
+import '../../design_system/components/gestures.dart';
 import '../../openui/renderer.dart';
 import '../../openui/splitter.dart';
 import 'image_preview.dart';
@@ -533,10 +534,14 @@ class _SwipeToQuoteWrapperState extends State<_SwipeToQuoteWrapper>
       behavior: HitTestBehavior.translucent,
       gestures: widget.enabled
           ? <Type, GestureRecognizerFactory>{
-              _LeftOnlyHorizontalDragGestureRecognizer:
-                  GestureRecognizerFactoryWithHandlers<_LeftOnlyHorizontalDragGestureRecognizer>(
-                () => _LeftOnlyHorizontalDragGestureRecognizer(debugOwner: this),
-                (_LeftOnlyHorizontalDragGestureRecognizer instance) {
+              DirectionalHorizontalDragGestureRecognizer:
+                  GestureRecognizerFactoryWithHandlers<
+                      DirectionalHorizontalDragGestureRecognizer>(
+                () => DirectionalHorizontalDragGestureRecognizer(
+                  direction: HorizontalSwipeDirection.leftOnly,
+                  debugOwner: this,
+                ),
+                (DirectionalHorizontalDragGestureRecognizer instance) {
                   instance
                     ..dragStartBehavior = DragStartBehavior.down
                     ..onlyAcceptDragOnThreshold = true
@@ -586,25 +591,6 @@ class _SwipeToQuoteWrapperState extends State<_SwipeToQuoteWrapper>
         ],
       ),
     );
-  }
-}
-
-/// Accepts only leftward horizontal drags (for swipe-to-quote) and immediately
-/// yields rightward drags so drawer edge/body swipe gestures are never blocked.
-class _LeftOnlyHorizontalDragGestureRecognizer extends HorizontalDragGestureRecognizer {
-  _LeftOnlyHorizontalDragGestureRecognizer({super.debugOwner});
-
-  @override
-  bool hasSufficientGlobalDistanceToAccept(
-    PointerDeviceKind pointerDeviceKind,
-    double? deviceTouchSlop,
-  ) {
-    final slop = computeHitSlop(pointerDeviceKind, gestureSettings);
-    if (globalDistanceMoved > slop * 0.5) {
-      resolve(GestureDisposition.rejected);
-      return false;
-    }
-    return globalDistanceMoved < -slop;
   }
 }
 
@@ -946,6 +932,36 @@ class StreamingBubble extends StatelessWidget {
           ],
         ),
       ),
+    );
+  }
+}
+
+/// Subscribes narrowly to live streaming chunks so the surrounding timeline
+/// and app shell do not rebuild on every streamed token.
+class LiveStreamingBubble extends ConsumerWidget {
+  const LiveStreamingBubble({
+    super.key,
+    required this.assistantName,
+  });
+
+  final String assistantName;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final stream = ref.watch(
+      chatControllerProvider.select(
+        (s) => (
+          text: s.streamingText,
+          commentary: s.streamingCommentary,
+          tools: s.streamingTools,
+        ),
+      ),
+    );
+    return StreamingBubble(
+      text: stream.text,
+      commentary: stream.commentary,
+      tools: stream.tools,
+      assistantName: assistantName,
     );
   }
 }

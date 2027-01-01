@@ -1,6 +1,5 @@
 import 'dart:async';
 
-import 'package:flutter/gestures.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -19,6 +18,7 @@ import '../core/providers.dart';
 import '../core/realtime.dart';
 import '../core/theme.dart';
 import '../core/ui_primitives.dart';
+import '../design_system/components/gestures.dart';
 import 'chat/chat_page.dart';
 import 'resources/library.dart';
 import 'chat/message_search.dart';
@@ -42,9 +42,6 @@ class _HomeShellState extends ConsumerState<HomeShell> with WidgetsBindingObserv
   StreamSubscription<bool>? _statusSub;
   bool _openingShare = false;
   bool _drawerOpen = false;
-
-  double _drawerSwipeDx = 0.0;
-  bool _drawerOpenedInSwipe = false;
 
   @override
   void initState() {
@@ -426,8 +423,18 @@ class _HomeShellState extends ConsumerState<HomeShell> with WidgetsBindingObserv
       unawaited(NativeBridge.setNotificationMode(value));
     });
     final config = ref.watch(configProvider);
-    final chat = ref.watch(chatControllerProvider);
-    final feed = ref.watch(feedControllerProvider);
+    final chatHeader = ref.watch(
+      chatControllerProvider.select(
+        (s) => (
+          streaming: s.streaming,
+          activity: s.activity,
+          command: s.command,
+        ),
+      ),
+    );
+    final unread = ref.watch(
+      feedControllerProvider.select((state) => state.unreadCount),
+    );
     final activeGoalCount = ref.watch(
       goalsControllerProvider.select((state) => state.activeCount),
     );
@@ -472,11 +479,11 @@ class _HomeShellState extends ConsumerState<HomeShell> with WidgetsBindingObserv
       }
     });
 
-    final unread = feed.unreadCount;
     final hasCompact = ref.watch(commandsProvider).value?.any((c) => c.name == 'compact') ?? false;
     final hasActiveSelection = ref.watch(activeTextSelectionProvider);
     final statusBarHeight = MediaQuery.paddingOf(context).top;
-    final hasActiveHint = chat.command.isNotEmpty || chat.activity.isNotEmpty || chat.streaming;
+    final hasActiveHint =
+        chatHeader.command.isNotEmpty || chatHeader.activity.isNotEmpty || chatHeader.streaming;
     final chatTopPadding = statusBarHeight + (hasActiveHint ? 140.0 : 122.0);
     final feedTopPadding = statusBarHeight + 66.0;
     final goalsTopPadding = statusBarHeight + 66.0;
@@ -520,48 +527,9 @@ class _HomeShellState extends ConsumerState<HomeShell> with WidgetsBindingObserv
         body: Stack(
           children: [
             Positioned.fill(
-              child: RawGestureDetector(
-                behavior: HitTestBehavior.translucent,
-                gestures: hasActiveSelection
-                    ? const <Type, GestureRecognizerFactory>{}
-                    : <Type, GestureRecognizerFactory>{
-                        _RightOnlyHorizontalDragGestureRecognizer:
-                            GestureRecognizerFactoryWithHandlers<
-                                _RightOnlyHorizontalDragGestureRecognizer>(
-                          () => _RightOnlyHorizontalDragGestureRecognizer(debugOwner: this),
-                          (_RightOnlyHorizontalDragGestureRecognizer instance) {
-                            instance
-                              ..dragStartBehavior = DragStartBehavior.down
-                              ..onlyAcceptDragOnThreshold = true
-                              ..onStart = (_) {
-                                _drawerSwipeDx = 0.0;
-                                _drawerOpenedInSwipe = false;
-                              }
-                              ..onUpdate = (details) {
-                                _drawerSwipeDx += details.delta.dx;
-                                if (!_drawerOpenedInSwipe && _drawerSwipeDx >= 48.0) {
-                                  _drawerOpenedInSwipe = true;
-                                  _openDrawer();
-                                }
-                              }
-                              ..onEnd = (details) {
-                                final velocity = details.primaryVelocity ?? 0.0;
-                                if (!_drawerOpenedInSwipe &&
-                                    _drawerSwipeDx > 16.0 &&
-                                    velocity > 260.0) {
-                                  _drawerOpenedInSwipe = true;
-                                  _openDrawer();
-                                }
-                                _drawerSwipeDx = 0.0;
-                                _drawerOpenedInSwipe = false;
-                              }
-                              ..onCancel = () {
-                                _drawerSwipeDx = 0.0;
-                                _drawerOpenedInSwipe = false;
-                              };
-                          },
-                        ),
-                      },
+              child: RightSwipeDrawerDetector(
+                enabled: !hasActiveSelection,
+                onOpenDrawer: _openDrawer,
                 child: IndexedStack(
                   index: _index,
                   children: [
@@ -631,7 +599,9 @@ class _HomeShellState extends ConsumerState<HomeShell> with WidgetsBindingObserv
               child: _FloatingTopBar(
                 index: _index,
                 config: config,
-                chat: chat,
+                streaming: chatHeader.streaming,
+                activity: chatHeader.activity,
+                command: chatHeader.command,
                 profile: profile,
                 unreadCount: unread,
                 archivedGoalCount: archivedGoalCount,
@@ -838,7 +808,9 @@ class _FloatingTopBar extends StatelessWidget {
   const _FloatingTopBar({
     required this.index,
     required this.config,
-    required this.chat,
+    required this.streaming,
+    required this.activity,
+    required this.command,
     required this.profile,
     required this.unreadCount,
     required this.archivedGoalCount,
@@ -854,7 +826,9 @@ class _FloatingTopBar extends StatelessWidget {
 
   final int index;
   final AppConfig config;
-  final ChatState chat;
+  final bool streaming;
+  final String activity;
+  final String command;
   final ProfileInfo? profile;
   final int unreadCount;
   final int archivedGoalCount;
@@ -903,7 +877,9 @@ class _FloatingTopBar extends StatelessWidget {
                 child: switch (index) {
                   0 => _AssistantHeroIdentity(
                       config: config,
-                      chat: chat,
+                      streaming: streaming,
+                      activity: activity,
+                      command: command,
                       profile: profile,
                       avatarSize: _avatarSize,
                       topInset: _visibleButtonTopInset,
@@ -1088,7 +1064,9 @@ class _FloatingMenuButton extends StatelessWidget {
 class _AssistantHeroIdentity extends StatelessWidget {
   const _AssistantHeroIdentity({
     required this.config,
-    required this.chat,
+    required this.streaming,
+    required this.activity,
+    required this.command,
     required this.profile,
     required this.avatarSize,
     required this.topInset,
@@ -1096,7 +1074,9 @@ class _AssistantHeroIdentity extends StatelessWidget {
   });
 
   final AppConfig config;
-  final ChatState chat;
+  final bool streaming;
+  final String activity;
+  final String command;
   final ProfileInfo? profile;
   final double avatarSize;
   final double topInset;
@@ -1109,11 +1089,11 @@ class _AssistantHeroIdentity extends StatelessWidget {
     final name = effectiveAssistantName(config, profile);
     final avatar = effectiveAssistantAvatar(config, profile);
 
-    final activeHint = chat.command.isNotEmpty
-        ? '执行 ${chat.command}'
-        : chat.activity.isNotEmpty
-            ? chat.activity
-            : chat.streaming
+    final activeHint = command.isNotEmpty
+        ? '执行 $command'
+        : activity.isNotEmpty
+            ? activity
+            : streaming
                 ? '思考中…'
                 : null;
 
@@ -1139,7 +1119,7 @@ class _AssistantHeroIdentity extends StatelessWidget {
                       AssistantAvatar(
                         avatarUrl: avatar,
                         size: avatarSize,
-                        thinking: chat.streaming,
+                        thinking: streaming,
                         elevated: true,
                         circular: true,
                       ),
@@ -1305,25 +1285,5 @@ class _DrawerItem extends StatelessWidget {
         ),
       ),
     );
-  }
-}
-
-/// Accepts only rightward horizontal drags so users can swipe right anywhere
-/// on the main screen (outside Android's edge back-gesture zone) to open the
-/// navigation drawer without competing with leftward swipe-to-quote gestures.
-class _RightOnlyHorizontalDragGestureRecognizer extends HorizontalDragGestureRecognizer {
-  _RightOnlyHorizontalDragGestureRecognizer({super.debugOwner});
-
-  @override
-  bool hasSufficientGlobalDistanceToAccept(
-    PointerDeviceKind pointerDeviceKind,
-    double? deviceTouchSlop,
-  ) {
-    final slop = computeHitSlop(pointerDeviceKind, gestureSettings);
-    if (globalDistanceMoved < -slop * 0.5) {
-      resolve(GestureDisposition.rejected);
-      return false;
-    }
-    return globalDistanceMoved > slop;
   }
 }
