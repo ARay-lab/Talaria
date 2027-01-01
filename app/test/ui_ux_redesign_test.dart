@@ -409,6 +409,12 @@ void main() {
     await tester.enterText(find.byType(TextField).first, 'sample');
     await tester.enterText(find.byType(TextField).at(1), 'https://example.org/mcp');
     await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('添加请求头'));
+    await tester.tap(find.text('添加请求头'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField).at(3), 'X-Client');
+    await tester.enterText(find.byType(TextField).at(4), 'demo-value');
+    await tester.pumpAndSettle();
     await tester.ensureVisible(find.text('测试连接'));
     await tester.tap(find.text('测试连接'));
     await tester.pumpAndSettle();
@@ -416,7 +422,7 @@ void main() {
     expect(api.change?['action'], 'test');
     await tester.tap(find.text('保存'));
     await tester.pumpAndSettle();
-    expect(api.change, {'action':'create','name':'sample','url':'https://example.org/mcp','instance':'demo'});
+    expect(api.change, {'action':'create','name':'sample','url':'https://example.org/mcp','instance':'demo','headers':{'X-Client':'demo-value'}});
     expect(find.text('Demo'), findsOneWidget);
   });
 

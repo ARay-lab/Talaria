@@ -252,6 +252,7 @@ class ConnectorAction(ResourceAction):
     name: str | None = Field(None, pattern=r"^[a-zA-Z0-9_-]{1,64}$")
     url: str | None = Field(None, max_length=2048)
     bearer: str | None = Field(None, max_length=4096, repr=False)
+    remove_headers: list[str] | None = Field(None, max_length=64)
     headers: dict[str, str] | None = Field(None, max_length=12, repr=False)
     timeout: int | None = Field(None, ge=1, le=300)
     clear_auth: bool = False
@@ -287,7 +288,7 @@ async def connector_action(request: Request):
     s = request.app.state.services
     key = (body.instance, body.id, body.version)
     result = await resources(s, "connectors", body)
-    if body.action == "test" and not body.model_fields_set.intersection({"url", "headers", "bearer", "clear_auth", "timeout"}):
+    if body.action == "test" and not body.model_fields_set.intersection({"url", "headers", "remove_headers", "bearer", "clear_auth", "timeout"}):
         s.connector_tests[key] = dict(ok=result["ok"])
     elif body.action != "test":
         s.connector_tests.pop(key, None)

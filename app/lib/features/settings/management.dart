@@ -720,10 +720,16 @@ class _ConnectorState extends State<_ConnectorPage> {
   bool get create => row.isEmpty;
   bool get http => create || row['transport'] == 'HTTP';
   String? working;
-  String name = '', url = '', token = '', headers = '', timeout = '';
+  String name = '', url = '', token = '', timeout = '';
+  final headers = <Map<String, String>>[];
+  final removed = <String>{};
+  late final existing = List<String>.from(row['headerNames'] ?? []);
   bool clear = false;
   bool get dirty =>
-      clear || [name, url, token, headers, timeout].any((s) => s.isNotEmpty);
+      clear ||
+      headers.isNotEmpty ||
+      removed.isNotEmpty ||
+      [name, url, token, timeout].any((s) => s.isNotEmpty);
   late String result = create ? '' : _probeText(row);
   Future<void> submit(String op) async {
     if (working != null) return;
@@ -746,16 +752,20 @@ class _ConnectorState extends State<_ConnectorPage> {
         }
         fields['timeout'] = seconds;
       }
-      if (headers.isNotEmpty) {
-        try {
-          fields['headers'] = Map<String, String>.from(
-            jsonDecode(headers) as Map,
-          );
-        } catch (_) {
-          setState(() => result = '请求头需要 JSON 字符串键值对');
+      if (removed.isNotEmpty) fields['remove_headers'] = removed.toList();
+      final updates = <String, String>{};
+      final names = <String>{};
+      for (final entry in headers) {
+        final key = entry['key']!.trim();
+        if (!RegExp(r'^[Xx]-[A-Za-z0-9-]{1,60}$').hasMatch(key) ||
+            entry['value']!.isEmpty ||
+            !names.add(key.toLowerCase())) {
+          setState(() => result = '请填写不重复的 X- 请求头名称和值');
           return;
         }
+        updates[key] = entry['value']!;
       }
+      if (updates.isNotEmpty) fields['headers'] = updates;
     }
     setState(() => working = op);
     final response = await widget.run(op, fields);
@@ -827,7 +837,48 @@ class _ConnectorState extends State<_ConnectorPage> {
                     : null,
               ),
             field('Bearer 令牌（可选）', (v) => token = v, secret: true),
-            field('替换请求头（X- 开头，JSON）', (v) => headers = v, secret: true),
+            if (!clear && url.isEmpty)
+              for (final key in existing.where((key) => !removed.contains(key)))
+                ListTile(
+                  title: Text(key),
+                  subtitle: const Text('值已隐藏，添加同名请求头可替换'),
+                  trailing: IconButton(
+                    tooltip: '删除请求头',
+                    icon: const Icon(Icons.delete_outline),
+                    onPressed: working == null
+                        ? () => setState(() => removed.add(key))
+                        : null,
+                  ),
+                ),
+            for (final entry in headers)
+              Row(
+                key: ObjectKey(entry),
+                children: [
+                  Expanded(child: field('名称 X-', (v) => entry['key'] = v)),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: field(
+                      '请求头值',
+                      (v) => entry['value'] = v,
+                      secret: true,
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: '移除行',
+                    icon: const Icon(Icons.remove_circle_outline),
+                    onPressed: working == null
+                        ? () => setState(() => headers.remove(entry))
+                        : null,
+                  ),
+                ],
+              ),
+            TextButton.icon(
+              onPressed: working == null
+                  ? () => setState(() => headers.add({'key': '', 'value': ''}))
+                  : null,
+              icon: const Icon(Icons.add),
+              label: const Text('添加请求头'),
+            ),
             field('超时秒数（${row["timeout"] ?? "默认"}）', (v) => timeout = v),
           ],
           if (result.isNotEmpty) Text(result),

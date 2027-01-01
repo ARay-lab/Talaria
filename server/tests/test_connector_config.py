@@ -140,3 +140,11 @@ def test_safe_endpoint_display():
     assert module.display_address("https://example.org:8443/api/v1/mcp") == "https://example.org:8443/api/v1/mcp"
     url = "https://user:pass@example.org/token/private?key=secret#hidden"
     assert module.display_address(url) == "https://example.org/token/…?…"
+
+
+def test_header_patch_preserves_other_values():
+    original = dict(url="https://example.org", headers={"X-One": "first", "X-Two": "second", "X-Three": "third"})
+    updated = module.http_candidate(original, dict(headers={"X-ONE": "new"}, remove_headers=["x-two"]))
+    assert updated["headers"] == {"X-ONE": "new", "X-Three": "third"}
+    assert "third" not in str(module.connector_view("demo", updated, None))
+    assert original["headers"]["X-One"] == "first"

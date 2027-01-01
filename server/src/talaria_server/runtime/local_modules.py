@@ -421,8 +421,11 @@ def http_candidate(original, req):
         cfg["url"] = url
     if req.get("clear_auth"):
         cfg.pop("headers", None)
-    if "headers" in req:
-        headers = req["headers"].copy()
+    if "headers" in req or "remove_headers" in req:
+        headers = req.get("headers", {}).copy()
+        removed = {key.lower() for key in req.get("remove_headers", [])}
+        if any(not key.startswith("x-") for key in removed):
+            raise ValueError
         if any("$" in value for value in headers.values()):
             raise ValueError
         if any(not re.fullmatch(r"X-[A-Za-z0-9-]{1,60}", k, re.I) or
@@ -432,7 +435,7 @@ def http_candidate(original, req):
         if len({h.lower() for h in headers}) != len(headers):
             raise ValueError
         for key, value in cfg.get("headers", {}).items():
-            if key.lower() == "authorization":
+            if key.lower() not in removed and key.lower() not in {k.lower() for k in headers}:
                 headers[key] = value
         cfg["headers"] = headers
     if "bearer" in req:
@@ -528,6 +531,7 @@ def connector_view(name, cfg, plugin):
     local = bool(cfg.get("command"))
     return dict(id=version(["external", name]), version=version([name, cfg, plugin]),
                 name=name, kind="external", readonly=bool(plugin), address=display_address(cfg.get("url", "")) if not local else None,
+                headerNames=[key for key in (cfg.get("headers") or {}) if re.fullmatch(r"X-[A-Za-z0-9-]{1,60}", key, re.I)],
                 authenticated=bool(cfg.get("headers") or cfg.get("auth")), timeout=cfg.get("timeout"),
                 enabled=cfg.get("enabled", True), transport="stdio" if local else "HTTP")
 
