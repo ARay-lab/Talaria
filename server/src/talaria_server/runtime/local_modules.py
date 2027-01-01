@@ -363,48 +363,232 @@ def skills(req):
     return dict(items=items)
 
 
+def http_target(url):
+    import ipaddress
+    import socket
+    from urllib.parse import urlsplit
+
+    if not re.fullmatch(r"https?://[A-Za-z0-9.-]+(?::[0-9]+)?(?:/[A-Za-z0-9._~%/+:-]*)?", url):
+        raise ValueError
+    parsed = urlsplit(url)
+    if parsed.port == 0:
+        raise ValueError
+    addresses = socket.getaddrinfo(parsed.hostname, parsed.port or (443 if parsed.scheme == "https" else 80),
+                                   type=socket.SOCK_STREAM)
+    for entry in addresses:
+        ip = ipaddress.ip_address(entry[4][0])
+        if not ip.is_global or ip.is_multicast or ip.is_reserved or ip.is_link_local or (ip.version == 6 and (ip.ipv4_mapped or ip.sixtofour or ip.teredo)):
+            raise ValueError
+    return parsed, addresses[0][4][0]
+
+
+def profile_values(config):
+    from dotenv import dotenv_values
+
+    path = config.get_env_path()
+    if path.is_symlink() or path.resolve() != config.get_config_path().resolve().parent / ".env":
+        raise ValueError
+    return dotenv_values(path, interpolate=False) if path.exists() else {}
+
+
+def probe_config(cfg, config):
+    # Only existing Authorization bindings can reach this point. Never expand process env.
+    headers = dict(cfg.get("headers", {}))
+    for key, value in headers.items():
+        if "$" not in value:
+            continue
+        match = re.fullmatch(r"Bearer \$\{(MCP_[A-Za-z0-9_]+)\}", value)
+        if not match or key.lower() != "authorization":
+            raise ValueError
+        token = profile_values(config).get(match[1])
+        if not token or not re.fullmatch(r"[!-~]{1,4096}", token) or "$" in token:
+            raise ValueError
+        headers[key] = "Bearer " + token
+    return dict(cfg, headers=headers) if headers else cfg
+
+
+def http_candidate(original, req):
+    cfg = dict(original)
+    if cfg.get("command") or cfg.get("auth") or cfg.get("transport") == "sse":
+        raise ValueError
+    url = req.get("url", cfg.get("url"))
+    if url != cfg.get("url"):
+        # Never move implicit credentials or unknown authentication settings.
+        if set(cfg) - {"url", "enabled", "headers", "timeout", "tools", "strict_redirect_headers",
+                       "connect_timeout", "description", "transport"}:
+            raise ValueError
+        cfg.pop("headers", None)
+        cfg["url"] = url
+    if req.get("clear_auth"):
+        cfg.pop("headers", None)
+    if "headers" in req or "remove_headers" in req:
+        headers = req.get("headers", {}).copy()
+        removed = {key.lower() for key in req.get("remove_headers", [])}
+        if any(not key.startswith("x-") for key in removed):
+            raise ValueError
+        if any("$" in value for value in headers.values()):
+            raise ValueError
+        if any(not re.fullmatch(r"X-[A-Za-z0-9-]{1,60}", k, re.I) or
+               k.lower().startswith(("x-forwarded", "x-original", "x-rewrite", "x-http-method"))
+               for k in headers):
+            raise ValueError
+        if len({h.lower() for h in headers}) != len(headers):
+            raise ValueError
+        for key, value in cfg.get("headers", {}).items():
+            if key.lower() not in removed and key.lower() not in {k.lower() for k in headers}:
+                headers[key] = value
+        cfg["headers"] = headers
+    if "bearer" in req:
+        if "$" in req["bearer"]:
+            raise ValueError
+        cfg["headers"] = {k: v for k, v in cfg.get("headers", {}).items() if k.lower() != "authorization"}
+        if req["bearer"]:
+            cfg["headers"]["Authorization"] = "Bearer " + req["bearer"]
+    if cfg.get("headers"):
+        if not url.startswith("https://") or any(
+                not re.fullmatch(r"(?:authorization|x-[a-z0-9-]+)", key, re.I) for key in cfg["headers"]
+        ) or any(not re.fullmatch(r"[ -~]{1,4100}", v)
+                                                for v in cfg["headers"].values()):
+            raise ValueError
+        cfg["strict_redirect_headers"] = True
+    if "timeout" in req:
+        cfg["timeout"] = req["timeout"]
+    return cfg
+
+
+def probe_http(cfg):
+    """One MCP initialization request. Pin the validated address, retain TLS hostname, never redirect."""
+    import http.client
+    import socket
+
+    target, address = http_target(cfg["url"])
+    cls = http.client.HTTPSConnection if target.scheme == "https" else http.client.HTTPConnection
+    conn = cls(target.hostname, target.port, timeout=min(7, cfg.get("timeout", 7)))
+    conn._create_connection = lambda pair, *args: socket.create_connection((address, pair[1]), *args)
+    body = json.dumps(dict(jsonrpc="2.0", id=1, method="initialize", params=dict(
+        protocolVersion="2025-03-26", capabilities={}, clientInfo=dict(name="Talaria", version="1"))))
+    try:
+        conn.request("POST", target.path or "/", body, {**cfg.get("headers", {}),
+                     "Content-Type": "application/json", "Accept": "application/json, text/event-stream"})
+        res = conn.getresponse()
+        if 300 <= res.status < 400:
+            raise ValueError
+        if res.status != 200:
+            return False
+        if res.getheader("Content-Type", "").startswith("text/event-stream"):
+            for _ in range(32):
+                line = res.readline(65536)
+                if line.startswith(b"data:"):
+                    data = json.loads(line[5:])
+                    break
+            else:
+                return False
+        else:
+            data = json.loads(res.read(65536))
+        return data.get("id") == 1 and isinstance(data.get("result", {}).get("protocolVersion"), str)
+    finally:
+        conn.close()
+
+
+def store_bearer(config, candidate, token):
+    import secrets
+
+    if not re.fullmatch(r"[!-~]{1,4096}", token) or "$" in token:
+        raise ValueError
+    # Fresh keys keep shared and previous bindings intact even on partial failure.
+    key = "MCP_TALARIA_" + secrets.token_hex(16).upper() + "_API_KEY"
+    if key in profile_values(config):
+        raise ValueError
+    config.save_env_value(key, token)
+    if profile_values(config).get(key) != token:
+        raise ValueError
+    candidate["headers"]["Authorization"] = "Bearer ${" + key + "}"
+
+
+def display_address(url):
+    from urllib.parse import urlsplit
+
+    try:
+        parts = urlsplit(url)
+        if parts.scheme not in ("http", "https") or not parts.hostname or not re.fullmatch(
+                r"[a-z0-9.:-]+", parts.hostname):
+            return None
+        host = f"[{parts.hostname}]" if ":" in parts.hostname else parts.hostname
+        if parts.port:
+            host += f":{parts.port}"
+        path = []
+        mask = False
+        for segment in parts.path.split("/"):
+            safe = re.fullmatch(r"[a-zA-Z0-9._-]{0,24}", segment)
+            if re.search(r"(?:token|secret|password|api[-_]?key|signature)[-_.].+|^(?:sk|ghp|github_pat)[_-]", segment, re.I):
+                safe = False
+            path.append(segment if safe and not mask else "…")
+            mask = bool(re.search(r"token|secret|auth|key|signature|password", segment, re.I))
+        return f"{parts.scheme}://{host}" + "/".join(path) + ("?…" if parts.query else "")
+    except (TypeError, ValueError):
+        return None
+
+
+def connector_view(name, cfg, plugin):
+    local = bool(cfg.get("command"))
+    return dict(id=version(["external", name]), version=version([name, cfg, plugin]),
+                name=name, kind="external", readonly=bool(plugin), address=display_address(cfg.get("url", "")) if not local else None,
+                headerNames=[key for key in (cfg.get("headers") or {}) if re.fullmatch(r"X-[A-Za-z0-9-]{1,60}", key, re.I)],
+                authenticated=bool(cfg.get("headers") or cfg.get("auth")), timeout=cfg.get("timeout"),
+                enabled=cfg.get("enabled", True), transport="stdio" if local else "HTTP")
+
+
 def connectors(req):
     import asyncio
-    from hermes_cli.web_models import MCPEnabledToggle, MCPServerToolsUpdate
-    from hermes_cli.web_routers import mcp
+    from hermes_cli import config
+    from tui_gateway.mcp_rpc_helpers import server_configs_with_sources
 
     op = req["action"]
-    items = []
-    rows = asyncio.run(mcp.list_mcp_servers())["servers"]
-    for row in rows:
-        name = row["name"]
-        key = version(["external", name])
-        filters = row.get("tools") or {}
-        item = dict(id=key, version=version(row), name=name, kind="external",
-                    enabled=row["enabled"], transport=row["transport"],
-                    include=filters.get("include"), exclude=filters.get("exclude") or [])
-        items.append(item)
-        if req.get("id") != key or req.get("version") != item["version"]:
-            continue
-        if op == "test":
+    path = config.get_config_path()
+    with config.user_config_edit(path) as raw:
+        entries = dict(raw.get("mcp_servers") or {})
+        servers, plugins = server_configs_with_sources(entries)
+        items = [connector_view(n, cfg, plugins[n] or n not in entries) for n, cfg in servers.items()]
+        if op == "list":
+            return dict(items=items)
+        if op == "create" or (op == "test" and not req.get("id")):
+            name = req["name"]
+            if name in servers or name in entries:
+                raise ValueError
+            cfg = {"enabled": False}
+        else:
+            item = next(r for r in items if r["id"] == req["id"])
+            name = item["name"]
+            if item["readonly"] or item["version"] != req["version"]:
+                raise ValueError
+            cfg = dict(entries[name])
+        if op == "delete":
+            del entries[name]
+        elif op == "toggle":
+            if req["enabled"] and "url" in cfg:
+                if not probe_http(probe_config(http_candidate(cfg, {}), config)):
+                    raise ValueError
+            entries[name] = dict(cfg, enabled=req["enabled"])
+        elif op == "test" and cfg.get("command") and "url" not in cfg:
+            from hermes_cli.web_routers import mcp
             result = asyncio.run(mcp.test_mcp_server(name, refresh=True))
-            names = [t.get("name") if isinstance(t, dict) else t for t in result.get("tools", [])]
-            return dict(ok=result["ok"], tools=[n for n in names if isinstance(n, str)])
-        if op == "toggle":
-            asyncio.run(mcp.set_mcp_server_enabled(name, MCPEnabledToggle(enabled=req["enabled"])))
-        elif op == "tools":
-            asyncio.run(mcp.set_mcp_server_tools(name, MCPServerToolsUpdate(include=req["include"], exclude=[])))
+            return dict(ok=bool(result["ok"]))
+        elif op in ("create", "update", "test"):
+            candidate = http_candidate(cfg, req)
+            if op == "test":
+                try:
+                    return dict(ok=probe_http(probe_config(candidate, config)))
+                except Exception:
+                    return dict(ok=False)
+            if not probe_http(probe_config(candidate, config)):
+                raise ValueError
+            if req.get("bearer"):
+                store_bearer(config, candidate, req["bearer"])
+            entries[name] = candidate
         else:
             raise ValueError
-        fresh = next(r for r in connectors({"action": "external"})["items"] if r["id"] == key)
-        if op == "toggle" and fresh["enabled"] != req["enabled"]:
+        raw["mcp_servers"] = entries
+        config._write_user_config(path, raw)
+        if config.require_readable_config_before_write(path).get("mcp_servers", {}) != entries:
             raise ValueError
-        if op == "tools" and (set(fresh["include"] or []) != set(req["include"]) or fresh["exclude"]):
-            raise ValueError
-        return fresh
-    if op == "list":
-        try:
-            from hermes_cli.web_routers.tools import get_toolsets
-            for row in asyncio.run(get_toolsets()):
-                items.append(dict(kind="builtin", name=row["label"], enabled=row["enabled"],
-                                  platform=row["platform"], tools=row["tools"]))
-        except Exception:
-            return dict(items=items, builtinUnavailable=True)
-    elif op != "external":
-        raise ValueError
-    return dict(items=items)
+        return dict(ok=True)

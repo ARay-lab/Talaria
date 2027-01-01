@@ -288,7 +288,7 @@ void main() {
     // Tap near the far right end of the pill label (previously outside 46dp avatar bounds).
     await tester.tapAt(Offset(rect.right - 2, rect.center.dy));
     await tester.pumpAndSettle();
-    expect(find.text('助手管理'), findsOneWidget);
+    expect(find.text('助手配置'), findsOneWidget);
     expect(find.text('前往设置'), findsNothing);
     await tester.tap(find.text('模型与推理'));
     await tester.pumpAndSettle();
@@ -297,8 +297,8 @@ void main() {
     await tester.pumpAndSettle();
     await tester.drag(find.text('模型与推理'), const Offset(0, -460));
     await tester.pumpAndSettle();
-    await tester.ensureVisible(find.text('助手状态'));
-    await tester.tap(find.text('助手状态'));
+    await tester.ensureVisible(find.text('运行状态'));
+    await tester.tap(find.text('运行状态'));
     await tester.pumpAndSettle();
     expect(find.text('前往设置'), findsOneWidget);
     for (var i = 0; i < 2; i++) {
@@ -328,10 +328,8 @@ void main() {
     await tester.pumpAndSettle();
     await tester.drag(find.text('模型与推理'), const Offset(0, -460));
     await tester.pumpAndSettle();
-    await tester.ensureVisible(find.text('服务连接'));
-    await tester.tap(find.text('服务连接'));
-    await tester.pumpAndSettle();
-    expect(find.byType(TextField), findsWidgets);
+    expect(find.text('服务连接'), findsNothing);
+    expect(find.text('运行状态'), findsOneWidget);
   });
 
   for (final label in ['定时任务', '技能', '连接器']) {
@@ -371,6 +369,62 @@ void main() {
       }
     });
   }
+
+  testWidgets('module summaries load before slow models', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    final api = _ModelApi()..slowModel = Completer<void>();
+    await tester.pumpWidget(ProviderScope(overrides: [
+      sharedPreferencesProvider.overrideWithValue(prefs),
+      apiProvider.overrideWithValue(api),
+      serverConnectionStatusProvider.overrideWithValue(ServerConnectionStatus.degraded),
+    ], child: const TalariaApp()));
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(find.text('Hermes').first);
+    await tester.pumpAndSettle();
+    expect(find.text('1 个外部服务'), findsOneWidget);
+    expect(find.text('已启用 1'), findsOneWidget);
+    expect(find.text('已启用 0'), findsOneWidget);
+    api.slowModel!.complete();
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('HTTP draft test stays in editor and save sends no job fields', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    final api = _ModelApi();
+    await tester.pumpWidget(ProviderScope(overrides: [
+      sharedPreferencesProvider.overrideWithValue(prefs),
+      apiProvider.overrideWithValue(api),
+      serverConnectionStatusProvider.overrideWithValue(ServerConnectionStatus.degraded),
+    ], child: const TalariaApp()));
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(find.text('Hermes').first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('连接器'));
+    await tester.pumpAndSettle();
+    expect(find.text('内置工具'), findsNothing);
+    await tester.tap(find.text('新增 HTTP 服务'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField).first, 'sample');
+    await tester.enterText(find.byType(TextField).at(1), 'https://example.org/mcp');
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('添加请求头'));
+    await tester.tap(find.text('添加请求头'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField).at(3), 'X-Client');
+    await tester.enterText(find.byType(TextField).at(4), 'demo-value');
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('测试连接'));
+    await tester.tap(find.text('测试连接'));
+    await tester.pumpAndSettle();
+    expect(find.text('测试通过'), findsOneWidget);
+    expect(api.change?['action'], 'test');
+    await tester.tap(find.text('保存'));
+    await tester.pumpAndSettle();
+    expect(api.change, {'action':'create','name':'sample','url':'https://example.org/mcp','instance':'demo','headers':{'X-Client':'demo-value'}});
+    expect(find.text('Demo'), findsOneWidget);
+  });
 
   testWidgets('model selection confirms session scope and refreshes current value', (tester) async {
     SharedPreferences.setMockInitialValues({});
@@ -463,6 +517,7 @@ class _HangingShareApi extends TalariaApi {
 class _ModelApi extends TalariaApi {
   _ModelApi() : super(const AppConfig(serverUrl:'http://fake.test', token:'tok'));
   bool legacy = false;
+  Completer<void>? slowModel;
   Map<String,dynamic>? change;
 
   @override
@@ -471,10 +526,12 @@ class _ModelApi extends TalariaApi {
       if (change?['action'] == 'preview') return {'next_run_at': '2030-01-01T09:00:00+08:00'};
       if (change?['action'] == 'detail') return {'content': '# Demo'};
       if (change != null) this.change = change;
+      if(change?['action']=='test') return {'ok':true};
       return {'instance':'demo', 'readonly':false, 'scheduler':true, 'items':[
         if(path!='jobs') {'id':'id','name':'Demo','version':'v','kind':'external','enabled':true,'exclude':[]},
       ]};
     }
+    await slowModel?.future;
     if (legacy) throw TalariaApiException('missing', statusCode: 404);
     if(change != null) {
       expect(path, 'models/session');

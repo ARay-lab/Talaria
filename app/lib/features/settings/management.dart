@@ -1,23 +1,71 @@
 part of 'settings_page.dart';
 
 _SettingsMenuEntry _moduleEntry(
+  WidgetRef ref,
   BuildContext context,
   String path,
   String label,
   IconData icon,
-) => _SettingsMenuEntry(
-  icon: icon,
-  iconColor: context.talaria.accent,
-  iconBackground: context.talaria.accentSoft,
-  title: label,
-  onTap: () => Navigator.push(
-    context,
-    MaterialPageRoute<void>(builder: (_) => _ModulePage(path, label)),
-  ),
-);
+) {
+  final state = ref.watch(_moduleData(path));
+  final rows = _moduleValue(ref, state)?['items'] as List?;
+  final count = rows
+      ?.where(
+        (r) => path == 'connectors'
+            ? r['kind'] == 'external'
+            : r['enabled'] == true,
+      )
+      .length;
+  return _SettingsMenuEntry(
+    value: state.hasError
+        ? '点击重试'
+        : count == null
+        ? '…'
+        : path == 'connectors'
+        ? '$count 个外部服务'
+        : '已启用 $count',
+    icon: icon,
+    iconColor: context.talaria.accent,
+    iconBackground: context.talaria.accentSoft,
+    title: label,
+    onTap: () {
+      if (state.hasError) ref.invalidate(_moduleData(path));
+      Navigator.push(
+        context,
+        MaterialPageRoute<void>(builder: (_) => _ModulePage(path, label)),
+      );
+    },
+  );
+}
+
+Map<String, dynamic>? _moduleValue(
+  WidgetRef ref,
+  AsyncValue<Map<String, dynamic>> state,
+) {
+  final data = _currentData(ref, state);
+  final instance = _currentData(ref, ref.watch(_models))?['instance'];
+  return instance == null || data?['instance'] == instance ? data : null;
+}
 
 final _moduleData = FutureProvider.autoDispose
-    .family<Map<String, dynamic>, String>((ref, path) => _load(ref, path));
+    .family<Map<String, dynamic>, String>((ref, path) async {
+      String? loadedInstance;
+      ref.listen(_models.select((s) => s.value?['instance']), (previous, next) {
+        if (next != null && loadedInstance != null && loadedInstance != next) {
+          ref.invalidateSelf();
+        }
+      });
+      final result = await _load(ref, path);
+      if (!ref.mounted) throw StateError('disposed');
+      loadedInstance = result['instance'];
+      final model = ref.read(_models).value;
+      if (model?['_owner'] == result['_owner'] &&
+          model?['instance'] != null &&
+          model?['instance'] != loadedInstance) {
+        throw StateError('instance changed');
+      }
+      return result;
+    });
 
 class _ModulePage extends ConsumerStatefulWidget {
   const _ModulePage(this.path, this.title);
@@ -27,7 +75,7 @@ class _ModulePage extends ConsumerStatefulWidget {
 }
 
 class _ModuleState extends ConsumerState<_ModulePage> {
-  bool busy = false;
+  final busy = <String>{};
   String filter = '';
   String get path => widget.path;
   void reload() => ref.invalidate(_moduleData(path));
@@ -41,7 +89,8 @@ class _ModuleState extends ConsumerState<_ModulePage> {
     Map<String, dynamic> fields = const {},
     String? confirm,
   }) async {
-    if (busy) return null;
+    final id = row?['id'] as String? ?? 'new';
+    if (busy.contains(id)) return null;
     if (confirm != null &&
         await showDialog<bool>(
               context: context,
@@ -63,21 +112,28 @@ class _ModuleState extends ConsumerState<_ModulePage> {
             true) {
       return null;
     }
-    if (!mounted || busy) return null;
+    if (!mounted || busy.contains(id)) return null;
     final api = ref.read(apiProvider);
     final latest = ref.read(_moduleData(path));
     if (api == null ||
         latest.hasError ||
-        latest.isLoading ||
-        !identical(latest.value, data)) {
+        latest.value == null ||
+        data['_owner'] != api ||
+        latest.value?['instance'] != data['instance'] ||
+        ref.read(serverConnectionStatusProvider) ==
+            ServerConnectionStatus.offline ||
+        (row != null &&
+            !(latest.value!['items'] as List).any(
+              (r) => r['id'] == id && r['version'] == row['version'],
+            ))) {
       notice('连接已变化，请重新加载');
       return null;
     }
-    setState(() => busy = true);
+    setState(() => busy.add(id));
     try {
       final prefs = ref.read(sharedPreferencesProvider);
       String? pending;
-      if (op == 'create') {
+      if (op == 'create' && path == 'jobs') {
         final canonical = {
           for (final k in fields.keys.toList()..sort()) k: fields[k],
         };
@@ -104,7 +160,8 @@ class _ModuleState extends ConsumerState<_ModulePage> {
         },
       );
       if (pending != null) await prefs.remove(pending);
-      if (!mounted) return null;
+      if (!mounted || api != ref.read(apiProvider)) return null;
+      if (op == 'test') reload();
       if (!['runs', 'detail', 'test', 'preview'].contains(op)) {
         reload();
         notice(
@@ -117,7 +174,7 @@ class _ModuleState extends ConsumerState<_ModulePage> {
       }
       return response;
     } catch (e) {
-      if (mounted) {
+      if (mounted && api == ref.read(apiProvider)) {
         notice(
           e is TalariaApiException && e.body?['detail'] is String
               ? e.body!['detail']
@@ -127,7 +184,7 @@ class _ModuleState extends ConsumerState<_ModulePage> {
       }
       return null;
     } finally {
-      if (mounted) setState(() => busy = false);
+      if (mounted) setState(() => busy.remove(id));
     }
   }
 
@@ -284,122 +341,63 @@ class _ModuleState extends ConsumerState<_ModulePage> {
     }
   }
 
-  Future<void> connector(Map data, Map row) async {
-    final external = row['kind'] == 'external';
-    final writable = external && !data['readonly'];
-    final enabled = row['enabled'] == true;
-    final probe = row['probe'];
-    final tools = List<String>.from(row['tools'] ?? probe?['tools'] ?? []);
-    final selected = Set<String>.from(row['include'] ?? tools)
-      ..removeAll(row['exclude'] ?? []);
-    final op = await showModalBottomSheet<String>(
-      context: context,
-      useSafeArea: true,
-      isScrollControlled: true,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, update) => FractionallySizedBox(
-          heightFactor: .75,
-          child: ListView(
-            padding: const EdgeInsets.all(16),
-            children: [
-              Text(row['name'], style: Theme.of(ctx).textTheme.titleLarge),
-              if (!external)
-                Text(
-                  row['kind'] == 'system'
-                      ? 'Talaria 注入的系统连接器，只读'
-                      : '配置平台 · ${row["platform"]}，当前 ACP 作用域未确认，只读',
-                ),
-              if (external) ...[
-                Text(
-                  '${row["transport"]} · ${probe == null
-                      ? "未测试"
-                      : probe["ok"]
-                      ? "测试通过"
-                      : "连接失败"}',
-                ),
-                SwitchListTile(
-                  title: const Text('启用服务'),
-                  value: enabled,
-                  onChanged: writable
-                      ? (_) => Navigator.pop(ctx, 'toggle')
-                      : null,
-                ),
-                if (writable)
-                  TextButton(
-                    onPressed: () => Navigator.pop(ctx, 'test'),
-                    child: const Text('测试连接'),
-                  ),
-                if (row['include'] != null)
-                  Text('已选择 · ${row["include"].join("、")}'),
-                if (row['exclude'].isNotEmpty)
-                  Text('已排除 · ${row["exclude"].join("、")}'),
-              ],
-              for (final name in tools)
-                if (writable)
-                  CheckboxListTile(
-                    title: Text(name),
-                    value: selected.contains(name),
-                    onChanged: (v) => update(() {
-                      if (v == true) {
-                        selected.add(name);
-                      } else {
-                        selected.remove(name);
-                      }
-                    }),
-                  )
-                else
-                  ListTile(title: Text(name)),
-              if (writable && tools.isNotEmpty)
-                FilledButton(
-                  onPressed: selected.isEmpty
-                      ? null
-                      : () => Navigator.pop(ctx, 'tools'),
-                  child: const Text('保存工具选择'),
-                ),
-            ],
+  Future<void> connector(Map data, [Map? row]) async {
+    await Navigator.push(
+      context,
+      MaterialPageRoute<void>(
+        builder: (_) => _ConnectorPage(
+          row: row ?? {},
+          readonly:
+              data['readonly'] == true ||
+              row?['readonly'] == true ||
+              row?['kind'] == 'system',
+          run: (op, fields) => perform(
+            data,
+            row,
+            op,
+            fields: fields,
+            confirm: op == 'delete'
+                ? '确认删除此服务及其配置？此操作无法撤销。'
+                : op == 'test' && row?['transport'] == 'stdio'
+                ? '测试将启动已配置的本地服务，是否继续？'
+                : null,
           ),
         ),
       ),
     );
-    if (!mounted || op == null) return;
-    final result = await perform(
-      data,
-      row,
-      op,
-      fields: {
-        if (op == 'toggle') 'enabled': !enabled,
-        if (op == 'tools') 'include': selected.toList(),
-      },
-      confirm: switch (op) {
-        'test' => '测试可能启动已配置的本地服务或访问远程地址。继续吗？',
-        'tools' => '将以所选工具替换同一 Profile 的工具过滤规则，可能需要新建会话。',
-        _ => '${enabled ? "停用" : "启用"}此服务？影响同一 Profile，可能需要新建会话。',
-      },
-    );
-    if (mounted && op == 'test' && result != null) {
-      notice(result['ok'] ? '测试通过，重新打开可选择工具' : '连接失败，请检查服务配置');
-      reload();
-    }
   }
 
   Widget item(Map data, Map row) {
+    if (busy.contains(row['id'])) {
+      return ListTile(
+        title: Text(row['name'] ?? row['id']),
+        trailing: const Text('处理中…'),
+      );
+    }
     if (path == 'connectors') {
-      final p = context.talaria;
-      return _SettingsMenuCard(
-        items: [
-          _SettingsMenuEntry(
-            icon: Icons.hub_outlined,
-            iconColor: p.accent,
-            iconBackground: p.accentSoft,
-            title: row['name'],
-            value: row['kind'] == 'system'
-                ? '系统 · 只读'
-                : row['enabled']
-                ? '已启用'
-                : '已停用',
-            onTap: () => connector(data, row),
+      final system = row['kind'] == 'system';
+      final locked =
+          system || row['readonly'] == true || data['readonly'] == true;
+      return Material(
+        color: context.talaria.elevated,
+        borderRadius: BorderRadius.circular(18),
+        clipBehavior: Clip.antiAlias,
+        child: ListTile(
+          title: Text(row['name']),
+          subtitle: Text(
+            system
+                ? 'Talaria 系统连接器 · 只读'
+                : '${row["transport"] ?? "MCP"} · ${_probeText(row)}${locked ? " · 只读" : ""}',
           ),
-        ],
+          trailing: locked
+              ? const Icon(Icons.chevron_right_rounded)
+              : Switch(
+                  value: row['enabled'],
+                  onChanged: (v) =>
+                      perform(data, row, 'toggle', fields: {'enabled': v}),
+                ),
+          onTap: () => connector(data, row),
+        ),
       );
     }
     if (path == 'skills') {
@@ -441,7 +439,7 @@ class _ModuleState extends ConsumerState<_ModulePage> {
   @override
   Widget build(BuildContext context) {
     final state = ref.watch(_moduleData(path));
-    final data = state.value;
+    final data = _moduleValue(ref, state);
     return SettingsScaffold(
       title: widget.title,
       body: ListView(
@@ -452,7 +450,7 @@ class _ModuleState extends ConsumerState<_ModulePage> {
           36 + MediaQuery.viewPaddingOf(context).bottom,
         ),
         children: [
-          if (busy || state.isLoading) const LinearProgressIndicator(),
+          if (data == null && state.isLoading) const Text('读取中…'),
           if (state.hasError)
             Text(
               state.error is TalariaApiException &&
@@ -461,59 +459,63 @@ class _ModuleState extends ConsumerState<_ModulePage> {
                   : _failure(state.error),
             ),
           if (data != null)
-            AbsorbPointer(
-              absorbing: busy || state.isLoading || state.hasError,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  if (path == 'jobs') ...[
-                    if (data['scheduler'] != true)
-                      Text(
-                        data['scheduler'] == false
-                            ? '调度器未就绪，任务暂时无法执行'
-                            : '调度器状态未知',
-                      ),
-                    if (data['readonly'] == false)
-                      TextButton.icon(
-                        onPressed: () => edit(data),
-                        icon: const Icon(Icons.add),
-                        label: const Text('新建定时任务'),
-                      ),
-                  ],
-                  if (data['items'].isEmpty) const Center(child: Text('暂无记录')),
-                  if (path == 'skills')
-                    TextField(
-                      decoration: const InputDecoration(hintText: '搜索技能名称或说明'),
-                      onChanged: (v) =>
-                          setState(() => filter = v.trim().toLowerCase()),
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (path == 'jobs') ...[
+                  if (data['scheduler'] != true)
+                    Text(
+                      data['scheduler'] == false
+                          ? '调度器未就绪，任务暂时无法执行'
+                          : '调度器状态未知',
                     ),
-                  if (path == 'connectors') ...[
-                    for (final builtin in [false, true]) ...[
-                      _SettingsGroupEyebrow(builtin ? '内置工具' : '外部服务'),
-                      if (builtin && data['builtinUnavailable'] == true)
-                        const Text('无法读取内置工具'),
-                      for (final row in data['items'])
-                        if ((row['kind'] == 'builtin') == builtin)
-                          Padding(
-                            padding: const EdgeInsets.only(bottom: 10),
-                            child: item(data, row),
-                          ),
-                    ],
-                  ] else
+                  if (data['readonly'] == false)
+                    TextButton.icon(
+                      onPressed: busy.contains('new') ? null : () => edit(data),
+                      icon: const Icon(Icons.add),
+                      label: Text(busy.contains('new') ? '正在保存…' : '新建定时任务'),
+                    ),
+                ],
+                if (data['items'].isEmpty) const Center(child: Text('暂无记录')),
+                if (path == 'skills')
+                  TextField(
+                    decoration: const InputDecoration(hintText: '搜索技能名称或说明'),
+                    onChanged: (v) =>
+                        setState(() => filter = v.trim().toLowerCase()),
+                  ),
+                if (path == 'connectors') ...[
+                  if (data['readonly'] == false)
+                    TextButton.icon(
+                      onPressed: () => connector(data),
+                      icon: const Icon(Icons.add),
+                      label: const Text('新增 HTTP 服务'),
+                    ),
+                  for (final system in [false, true]) ...[
+                    if ((data['items'] as List).any(
+                      (r) => r['kind'] == (system ? 'system' : 'external'),
+                    ))
+                      _SettingsGroupEyebrow(system ? '系统' : '外部服务'),
                     for (final row in data['items'])
-                      if (filter.isEmpty ||
-                          '${row["name"]} ${row["description"]}'
-                              .toLowerCase()
-                              .contains(filter))
+                      if (row['kind'] == (system ? 'system' : 'external'))
                         Padding(
                           padding: const EdgeInsets.only(bottom: 10),
                           child: item(data, row),
                         ),
-                ],
-              ),
+                  ],
+                ] else
+                  for (final row in data['items'])
+                    if (filter.isEmpty ||
+                        '${row["name"]} ${row["description"]}'
+                            .toLowerCase()
+                            .contains(filter))
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 10),
+                        child: item(data, row),
+                      ),
+              ],
             ),
           TextButton(
-            onPressed: busy ? null : reload,
+            onPressed: state.isLoading ? null : reload,
             child: const Text('重新检测'),
           ),
         ],
@@ -601,7 +603,7 @@ class _JobFormState extends State<_JobForm> {
                 padding: const EdgeInsets.all(16),
                 child: FilledButton(
                   onPressed: checking ? null : submit,
-                  child: const Text('保存'),
+                  child: Text(checking ? '正在核对…' : '保存'),
                 ),
               ),
             ),
@@ -692,4 +694,220 @@ class _JobFormState extends State<_JobForm> {
       ),
     );
   }
+}
+
+String _probeText(Map row) => switch (row['probe']?['ok']) {
+  true => '测试通过',
+  false => '测试失败',
+  _ => '未测试',
+};
+
+class _ConnectorPage extends StatefulWidget {
+  const _ConnectorPage({
+    required this.row,
+    required this.readonly,
+    required this.run,
+  });
+  final Map row;
+  final bool readonly;
+  final Future<Map?> Function(String, Map<String, dynamic>) run;
+  @override
+  State<_ConnectorPage> createState() => _ConnectorState();
+}
+
+class _ConnectorState extends State<_ConnectorPage> {
+  Map get row => widget.row;
+  bool get create => row.isEmpty;
+  bool get http => create || row['transport'] == 'HTTP';
+  String? working;
+  String name = '', url = '', token = '', timeout = '';
+  final headers = <Map<String, String>>[];
+  final removed = <String>{};
+  late final existing = List<String>.from(row['headerNames'] ?? []);
+  bool clear = false;
+  bool get dirty =>
+      clear ||
+      headers.isNotEmpty ||
+      removed.isNotEmpty ||
+      [name, url, token, timeout].any((s) => s.isNotEmpty);
+  late String result = create ? '' : _probeText(row);
+  Future<void> submit(String op) async {
+    if (working != null) return;
+    final fields = <String, dynamic>{};
+    if (http && op != 'delete') {
+      if (create &&
+          (!RegExp(r'^[a-zA-Z0-9_-]{1,64}$').hasMatch(name) || url.isEmpty)) {
+        setState(() => result = '请填写英文、数字、短横线或下划线组成的名称及服务地址');
+        return;
+      }
+      if (create) fields['name'] = name;
+      if (url.isNotEmpty) fields['url'] = url.trim();
+      if (clear) fields['clear_auth'] = true;
+      if (token.isNotEmpty) fields['bearer'] = token.trim();
+      if (timeout.isNotEmpty) {
+        final seconds = int.tryParse(timeout);
+        if (seconds == null || seconds < 1 || seconds > 300) {
+          setState(() => result = '超时应为 1 至 300 秒');
+          return;
+        }
+        fields['timeout'] = seconds;
+      }
+      if (removed.isNotEmpty) fields['remove_headers'] = removed.toList();
+      final updates = <String, String>{};
+      final names = <String>{};
+      for (final entry in headers) {
+        final key = entry['key']!.trim();
+        if (!RegExp(r'^[Xx]-[A-Za-z0-9-]{1,60}$').hasMatch(key) ||
+            entry['value']!.isEmpty ||
+            !names.add(key.toLowerCase())) {
+          setState(() => result = '请填写不重复的 X- 请求头名称和值');
+          return;
+        }
+        updates[key] = entry['value']!;
+      }
+      if (updates.isNotEmpty) fields['headers'] = updates;
+    }
+    setState(() => working = op);
+    final response = await widget.run(op, fields);
+    if (!mounted) return;
+    if (response != null && op != 'test') {
+      Navigator.pop(context);
+      return;
+    }
+    setState(() {
+      working = null;
+      result = response == null
+          ? '未完成，请检查配置或刷新后重试'
+          : response['ok'] == true
+          ? '测试通过'
+          : '测试失败，请检查服务配置';
+    });
+  }
+
+  Widget field(
+    String label,
+    ValueChanged<String> change, {
+    bool secret = false,
+  }) => Padding(
+    padding: const EdgeInsets.only(bottom: 12),
+    child: TextField(
+      enabled: working == null,
+      obscureText: secret,
+      autocorrect: false,
+      enableSuggestions: false,
+      decoration: InputDecoration(labelText: label),
+      onChanged: (v) => setState(() {
+        change(v);
+        result = '';
+      }),
+    ),
+  );
+  @override
+  Widget build(BuildContext context) => SettingsScaffold(
+    title: create ? '新增 HTTP 服务' : row['name'],
+    dirty: dirty,
+    body: ListView(
+      padding: const EdgeInsets.fromLTRB(16, 4, 16, 36),
+      children: [
+        if (!create) ...[
+          Text(
+            [
+              row['transport'] ?? 'Talaria 系统连接器',
+              ?row['address'] ?? row['host'],
+              row['enabled'] ? '已启用' : '已停用',
+            ].join(' · '),
+          ),
+          if (row['authenticated'] == true) const Text('已配置认证或请求头，内容不会回显'),
+        ] else
+          const Text('新服务默认停用，保存后可在列表启用。'),
+        if (widget.readonly)
+          const Text('只读')
+        else ...[
+          if (http) ...[
+            if (create) field('服务名称', (v) => name = v),
+            field(create ? '服务地址' : '新地址（留空保留）', (v) => url = v),
+            const Text('仅支持公网直连地址。更改地址将移除旧凭证。认证需 HTTPS。保存时会发送初始化请求。'),
+            if (!create)
+              CheckboxListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('清除原认证和请求头'),
+                value: clear,
+                onChanged: working == null
+                    ? (v) => setState(() => clear = v!)
+                    : null,
+              ),
+            field('Bearer 令牌（可选）', (v) => token = v, secret: true),
+            if (!clear && url.isEmpty)
+              for (final key in existing.where((key) => !removed.contains(key)))
+                ListTile(
+                  title: Text(key),
+                  subtitle: const Text('值已隐藏，添加同名请求头可替换'),
+                  trailing: IconButton(
+                    tooltip: '删除请求头',
+                    icon: const Icon(Icons.delete_outline),
+                    onPressed: working == null
+                        ? () => setState(() => removed.add(key))
+                        : null,
+                  ),
+                ),
+            for (final entry in headers)
+              Row(
+                key: ObjectKey(entry),
+                children: [
+                  Expanded(child: field('名称 X-', (v) => entry['key'] = v)),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: field(
+                      '请求头值',
+                      (v) => entry['value'] = v,
+                      secret: true,
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: '移除行',
+                    icon: const Icon(Icons.remove_circle_outline),
+                    onPressed: working == null
+                        ? () => setState(() => headers.remove(entry))
+                        : null,
+                  ),
+                ],
+              ),
+            TextButton.icon(
+              onPressed: working == null
+                  ? () => setState(() => headers.add({'key': '', 'value': ''}))
+                  : null,
+              icon: const Icon(Icons.add),
+              label: const Text('添加请求头'),
+            ),
+            field('超时秒数（${row["timeout"] ?? "默认"}）', (v) => timeout = v),
+          ],
+          if (result.isNotEmpty) Text(result),
+          OutlinedButton(
+            onPressed: working == null ? () => submit('test') : null,
+            child: Text(working == 'test' ? '测试中…' : '测试连接'),
+          ),
+          if (!create)
+            TextButton(
+              onPressed: working == null ? () => submit('delete') : null,
+              child: Text(working == 'delete' ? '删除中…' : '删除服务'),
+            ),
+        ],
+      ],
+    ),
+    bottomBar: dirty
+        ? SafeArea(
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: FilledButton(
+                onPressed: working == null
+                    ? () => submit(create ? 'create' : 'update')
+                    : null,
+                child: Text(
+                  working == 'create' || working == 'update' ? '保存中…' : '保存',
+                ),
+              ),
+            ),
+          )
+        : null,
+  );
 }

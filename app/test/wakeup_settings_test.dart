@@ -318,9 +318,13 @@ void main() {
     );
     await tester.pumpAndSettle();
 
+    await tester.tap(find.byKey(const ValueKey('settings-assistant-card')));
+    await tester.pumpAndSettle();
     expect(find.text('随机唤醒'), findsOneWidget);
     expect(find.text('已开启 · 23:00–08:30 静默'), findsOneWidget);
 
+    await tester.drag(find.text('模型与推理'), const Offset(0,-350));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('随机唤醒'));
     await tester.pumpAndSettle();
     expect(find.text('启用随机唤醒'), findsOneWidget);

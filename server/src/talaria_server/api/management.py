@@ -101,7 +101,7 @@ async def recover(s, key):
 async def list_jobs(request: Request):
     s = request.app.state.services
     key = instance(s)
-    async with s.default_model_lock:
+    async with s.management_lock:
         data = await invoke(s, key, dict(module="jobs", action="list"))
         # A late success can surface after automatic reconciliation has stopped.
         for marker, job in data.pop("stamps", {}).items():
@@ -121,9 +121,9 @@ async def change_job(request: Request, body: Action):
     s = request.app.state.services
     if s.settings.assistant_read_only and body.action not in ("runs", "preview"):
         raise HTTPException(403, "服务端已设为只读")
-    if s.default_model_lock.locked():
+    if s.management_lock.locked():
         raise HTTPException(409, "管理操作进行中，请稍后重试")
-    async with s.default_model_lock:
+    async with s.management_lock:
         payload = body.model_dump(exclude_none=True)
         if body.action == "create":
             return await create_once(s, body, payload)
@@ -163,9 +163,9 @@ def warn(s, category):
 
 async def collect(s):
     key = instance(s)
-    if not key or s.default_model_lock.locked():
+    if not key or s.management_lock.locked():
         return
-    async with s.default_model_lock:
+    async with s.management_lock:
         try:
             await recover(s, key)
         except HTTPException:
@@ -173,7 +173,7 @@ async def collect(s):
     ids = await subscriptions(s, key)
     if not ids:
         return
-    async with s.default_model_lock:
+    async with s.management_lock:
         cursors = vars(s).setdefault("_archive_cursors", {})
         page = await invoke(s, key, dict(module="jobs", action="candidates", ids=ids, cursor=cursors.get(key)))
         selected = {}
@@ -225,12 +225,12 @@ async def resources(s, module, body=None):
     key = instance(s)
     payload = dict(module=module, action="list")
     if body:
-        if body.instance != key or s.default_model_lock.locked():
-            raise HTTPException(409, "实例已变更或忙碌，请刷新")
+        if body.instance != key:
+            raise HTTPException(409, "实例已变更，请刷新")
         if body.action != "detail" and s.settings.assistant_read_only:
             raise HTTPException(403, "服务端已设为只读")
         payload.update(body.model_dump(exclude_none=True))
-    async with s.default_model_lock:
+    async with s.management_lock:
         result = await invoke(s, key, payload)
     return dict(**result, instance=key, readonly=s.settings.assistant_read_only)
 
@@ -246,8 +246,16 @@ async def skill_action(body: ResourceAction, request: Request):
 
 
 class ConnectorAction(ResourceAction):
-    action: Literal["toggle", "test", "tools"]
-    include: list[str] | None = Field(None, max_length=512)
+    id: str | None = Field(None, max_length=128)
+    version: str | None = Field(None, max_length=64)
+    action: Literal["toggle", "test", "create", "update", "delete"]
+    name: str | None = Field(None, pattern=r"^[a-zA-Z0-9_-]{1,64}$")
+    url: str | None = Field(None, max_length=2048)
+    bearer: str | None = Field(None, max_length=4096, repr=False)
+    remove_headers: list[str] | None = Field(None, max_length=64)
+    headers: dict[str, str] | None = Field(None, max_length=12, repr=False)
+    timeout: int | None = Field(None, ge=1, le=300)
+    clear_auth: bool = False
 
 
 @router.get("/connectors")
@@ -259,21 +267,29 @@ async def list_connectors(request: Request):
             row["probe"] = s.connector_tests.get((data["instance"], row["id"], row["version"]))
     segment = await s.repo.get_or_create_active_segment()
     if s.acp_runtime.is_session_ready(segment["id"]):
-        data["items"].insert(0, dict(kind="system", name="Talaria", enabled=True, tools=[]))
+        data["items"].insert(0, dict(kind="system", name="Talaria", enabled=True, readonly=True))
     return data
 
 
 @router.put("/connectors")
-async def connector_action(body: ConnectorAction, request: Request):
+async def connector_action(request: Request):
+    # FastAPI's default validation response echoes rejected inputs, including credentials.
+    try:
+        body = ConnectorAction.model_validate_json(await request.body())
+        if body.action == "toggle" and body.enabled is None:
+            raise ValueError
+        new = body.action == "create" or (body.action == "test" and body.id is None)
+        if new and (not body.name or not body.url or body.id or body.version):
+            raise ValueError
+        if not new and (not body.id or not body.version or body.name is not None):
+            raise ValueError
+    except ValueError:
+        raise HTTPException(422, "连接器参数无效") from None
     s = request.app.state.services
     key = (body.instance, body.id, body.version)
-    if body.action == "tools":
-        probe = s.connector_tests.get(key)
-        if not probe or not probe["ok"] or not body.include or not set(body.include) <= set(probe["tools"]):
-            raise HTTPException(409, "请先测试连接并选择已发现的工具")
     result = await resources(s, "connectors", body)
-    if body.action == "test":
-        s.connector_tests[key] = dict(ok=result["ok"], tools=result["tools"])
-    else:
+    if body.action == "test" and not body.model_fields_set.intersection({"url", "headers", "remove_headers", "bearer", "clear_auth", "timeout"}):
+        s.connector_tests[key] = dict(ok=result["ok"])
+    elif body.action != "test":
         s.connector_tests.pop(key, None)
     return result

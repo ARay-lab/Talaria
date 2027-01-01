@@ -6,20 +6,37 @@ Future<Map<String, dynamic>> _load(Ref ref, String path) async {
   if (api == null || status == ServerConnectionStatus.offline) {
     throw StateError('offline');
   }
-  return api.assistant(path);
+  final link = ref.keepAlive();
+  Timer? expiry;
+  ref.onCancel(() => expiry = Timer(const Duration(seconds: 30), link.close));
+  ref.onResume(() {
+    expiry?.cancel();
+    scheduleMicrotask(() {
+      if (ref.mounted) ref.invalidateSelf();
+    });
+  });
+  ref.onDispose(() => expiry?.cancel());
+  final result = await api.assistant(path);
+  return {...result, '_owner': api};
 }
 
-final _capabilities = FutureProvider.autoDispose(
-  (ref) =>
-      _load(ref, ref.isRefresh ? 'capabilities?refresh=true' : 'capabilities'),
-);
+Map<String, dynamic>? _currentData(
+  WidgetRef ref,
+  AsyncValue<Map<String, dynamic>> state,
+) {
+  final value = state.value;
+  return value?['_owner'] == ref.watch(apiProvider) ? value : null;
+}
+
 final _models = FutureProvider.autoDispose((ref) {
   ref.watch(chatControllerProvider.select((chat) => chat.streaming));
   return _load(ref, 'models');
 });
 
+final _capabilities = _models;
+
 String _failure(Object? e) => e is TalariaApiException && e.statusCode == 404
-    ? '请升级 Talaria 服务端以使用助手管理'
+    ? '请升级 Talaria 服务端以使用助手配置'
     : '管理信息不可用，已有信息可能过期，请检查连接后重试';
 
 class AssistantDiagnostics extends ConsumerWidget {
@@ -28,7 +45,7 @@ class AssistantDiagnostics extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final state = ref.watch(_capabilities);
-    final actions = state.value?['actions'];
+    final actions = _currentData(ref, state)?['actions'];
     return Column(
       children: [
         if (state.hasError)
@@ -126,6 +143,7 @@ class _ModelsState extends ConsumerState<_ModelsPage> {
       final latest = ref.read(_models);
       if (latest.isLoading ||
           latest.hasError ||
+          data['_owner'] != api ||
           !identical(latest.value, data) ||
           api != ref.read(apiProvider) ||
           ref.read(serverConnectionStatusProvider) ==
@@ -151,7 +169,6 @@ class _ModelsState extends ConsumerState<_ModelsPage> {
     if (!mounted) return;
     setState(() => saving = false);
     ref.invalidate(_models);
-    ref.invalidate(_capabilities);
     ref.invalidate(profileProvider);
     ScaffoldMessenger.of(context)
         .showSnackBar(SnackBar(content: Text(message)));
@@ -161,7 +178,7 @@ class _ModelsState extends ConsumerState<_ModelsPage> {
   Widget build(BuildContext context) {
     final p = context.talaria;
     final state = ref.watch(_models);
-    final data = state.value;
+    final data = _currentData(ref, state);
     final actions = data?['actions'];
     return SettingsScaffold(
       title: '模型与推理',
@@ -173,9 +190,9 @@ class _ModelsState extends ConsumerState<_ModelsPage> {
           36 + MediaQuery.viewPaddingOf(context).bottom,
         ),
         children: [
-          if (state.isLoading || saving) const LinearProgressIndicator(),
+          if (saving) const Text('正在保存…'),
           if (state.hasError) Text(_failure(state.error)),
-          if (data != null) ...[
+          if (data != null || state.isLoading) ...[
             const _SettingsGroupEyebrow('当前对话'),
             for (final item in _labels.entries) ...[
               if (item.key == 'default') const _SettingsGroupEyebrow('新会话'),
@@ -190,7 +207,7 @@ class _ModelsState extends ConsumerState<_ModelsPage> {
                     title: item.value,
                     onTap: () {
                       if (!saving &&
-                          !state.isLoading &&
+                          data != null &&
                           !state.hasError &&
                           actions[item.key]['choices'].isNotEmpty) {
                         choose(item.key, data);
@@ -203,9 +220,10 @@ class _ModelsState extends ConsumerState<_ModelsPage> {
                 padding: const EdgeInsets.fromLTRB(12, 6, 12, 18),
                 child: Text(
                   [
-                    if (actions[item.key]['current'] != null)
+                    if (actions == null) '读取中…',
+                    if (actions?[item.key]['current'] != null)
                       actions[item.key]['current'],
-                    if (actions[item.key]['reason'] != null)
+                    if (actions?[item.key]['reason'] != null)
                       actions[item.key]['reason'],
                   ].join('\n'),
                   style: Theme.of(context).textTheme.bodySmall,

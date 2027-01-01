@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:math' show Random;
 
@@ -20,8 +21,10 @@ part 'settings_menu.dart';
 part 'management.dart';
 
 class SettingsPage extends ConsumerWidget {
-  const SettingsPage({super.key}) : onStatus = null;
-  const SettingsPage.assistant({super.key, required this.onStatus});
+  const SettingsPage({super.key, this.onStatus}) : management = false;
+  const SettingsPage.assistant({super.key, required this.onStatus})
+    : management = true;
+  final bool management;
   final VoidCallback? onStatus;
 
   String _themeLabel(String mode) => switch (mode) {
@@ -68,8 +71,10 @@ class SettingsPage extends ConsumerWidget {
           connectionStatus,
           configured: config.isConfigured,
         );
-    final management = onStatus != null;
-    final capabilities = management ? ref.watch(_capabilities) : null;
+
+    final capabilities = management
+        ? _currentData(ref, ref.watch(_capabilities))
+        : null;
     final statusLine = !management
         ? '$model · $status'
         : connectionStatus == ServerConnectionStatus.online && chat.streaming
@@ -78,11 +83,10 @@ class SettingsPage extends ConsumerWidget {
     final bottomInset = MediaQuery.viewPaddingOf(context).bottom;
 
     return SettingsScaffold(
-      title: management ? '助手管理' : '设置',
+      title: management ? '助手配置' : '设置',
       body: ListView(
         padding: EdgeInsets.fromLTRB(16, 4, 16, 36 + bottomInset),
         children: [
-          // Unified clickable circular assistant header card -> AssistantIdentitySettingsPage
           Container(
             decoration: BoxDecoration(
               color: p.elevated,
@@ -95,8 +99,19 @@ class SettingsPage extends ConsumerWidget {
               color: Colors.transparent,
               child: InkWell(
                 key: const ValueKey('settings-assistant-card'),
-                onTap: () =>
-                    _open(context, const AssistantIdentitySettingsPage()),
+                onTap: () => _open(
+                  context,
+                  management
+                      ? const AssistantIdentitySettingsPage()
+                      : SettingsPage.assistant(
+                          onStatus:
+                              onStatus ??
+                              () => showModalBottomSheet<void>(
+                                context: context,
+                                builder: (_) => const AssistantDiagnostics(),
+                              ),
+                        ),
+                ),
                 child: Padding(
                   padding: const EdgeInsets.symmetric(
                     horizontal: 16,
@@ -173,16 +188,23 @@ class SettingsPage extends ConsumerWidget {
                   iconBackground: p.accentSoft,
                   title: '模型与推理',
                   value:
-                      capabilities?.value?['actions']?['model']?['current'] ??
+                      capabilities?['actions']?['model']?['current'] ??
                       profile?.model,
                   onTap: () => _open(context, const _ModelsPage()),
                 ),
-                _moduleEntry(context, 'connectors', '连接器', Icons.hub_outlined),
                 _moduleEntry(
+                  ref,
                   context,
                   'skills',
                   '技能',
                   Icons.auto_awesome_outlined,
+                ),
+                _moduleEntry(
+                  ref,
+                  context,
+                  'connectors',
+                  '连接器',
+                  Icons.hub_outlined,
                 ),
               ],
             ),
@@ -221,50 +243,47 @@ class SettingsPage extends ConsumerWidget {
           ],
           const SizedBox(height: 18),
 
-          _SettingsGroupEyebrow(management ? '自动化' : '主动与智能'),
-          _SettingsMenuCard(
-            items: [
-              if (management)
-                _moduleEntry(context, 'jobs', '定时任务', Icons.schedule_rounded),
-              _SettingsMenuEntry(
-                icon: Icons.wb_twilight_rounded,
-                iconColor: p.accent,
-                iconBackground: p.accentSoft,
-                title: '随机唤醒',
-                value: wakeup?.configured == false
-                    ? '服务端未配置'
-                    : wakeup?.config.summaryLabel ?? '—',
-                onTap: () => _open(context, const WakeupSettingsPage()),
-              ),
-              _SettingsMenuEntry(
-                icon: Icons.auto_awesome_outlined,
-                iconColor: p.success,
-                iconBackground: p.successSoft,
-                title: '动态自主生成',
-                value: feedAutonomy?.summaryLabel ?? '—',
-                onTap: () => _open(context, const FeedAutonomySettingsPage()),
-              ),
-            ],
-          ),
-          const SizedBox(height: 18),
-
           if (management) ...[
-            const _SettingsGroupEyebrow('连接与状态'),
+            const _SettingsGroupEyebrow('自动化'),
             _SettingsMenuCard(
               items: [
+                _moduleEntry(
+                  ref,
+                  context,
+                  'jobs',
+                  '定时任务',
+                  Icons.schedule_rounded,
+                ),
                 _SettingsMenuEntry(
-                  icon: Icons.hub_outlined,
+                  icon: Icons.wb_twilight_rounded,
                   iconColor: p.accent,
                   iconBackground: p.accentSoft,
-                  title: '服务连接',
-                  value: hostLabel,
-                  onTap: () => _open(context, const ConnectionSettingsPage()),
+                  title: '随机唤醒',
+                  value: wakeup?.configured == false
+                      ? '服务端未配置'
+                      : wakeup?.config.summaryLabel ?? '—',
+                  onTap: () => _open(context, const WakeupSettingsPage()),
                 ),
+                _SettingsMenuEntry(
+                  icon: Icons.auto_awesome_outlined,
+                  iconColor: p.success,
+                  iconBackground: p.successSoft,
+                  title: '动态自主生成',
+                  value: feedAutonomy?.summaryLabel ?? '—',
+                  onTap: () => _open(context, const FeedAutonomySettingsPage()),
+                ),
+              ],
+            ),
+            const SizedBox(height: 18),
+
+            const _SettingsGroupEyebrow('系统'),
+            _SettingsMenuCard(
+              items: [
                 _SettingsMenuEntry(
                   icon: Icons.info_outline_rounded,
                   iconColor: statusColor,
                   iconBackground: p.surfaceSoft,
-                  title: '助手状态',
+                  title: '运行状态',
                   value: status,
                   onTap: onStatus!,
                 ),

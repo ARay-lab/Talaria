@@ -261,7 +261,7 @@ class _HomeShellState extends ConsumerState<HomeShell> with WidgetsBindingObserv
   Future<void> _openSettings() async {
     if (!mounted) return;
     _dismissKeyboard();
-    await Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const SettingsPage()));
+    await Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => SettingsPage(onStatus: _openAssistantStatusSheet)));
   }
 
   Future<void> _openLibrary() async {
