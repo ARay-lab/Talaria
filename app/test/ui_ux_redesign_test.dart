@@ -370,6 +370,25 @@ void main() {
     });
   }
 
+  testWidgets('module summaries load before slow models', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    final api = _ModelApi()..slowModel = Completer<void>();
+    await tester.pumpWidget(ProviderScope(overrides: [
+      sharedPreferencesProvider.overrideWithValue(prefs),
+      apiProvider.overrideWithValue(api),
+      serverConnectionStatusProvider.overrideWithValue(ServerConnectionStatus.degraded),
+    ], child: const TalariaApp()));
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(find.text('Hermes').first);
+    await tester.pumpAndSettle();
+    expect(find.text('1 个外部服务'), findsOneWidget);
+    expect(find.text('已启用 1'), findsOneWidget);
+    expect(find.text('已启用 0'), findsOneWidget);
+    api.slowModel!.complete();
+    await tester.pumpAndSettle();
+  });
+
   testWidgets('HTTP draft test stays in editor and save sends no job fields', (tester) async {
     SharedPreferences.setMockInitialValues({});
     final prefs = await SharedPreferences.getInstance();
@@ -492,6 +511,7 @@ class _HangingShareApi extends TalariaApi {
 class _ModelApi extends TalariaApi {
   _ModelApi() : super(const AppConfig(serverUrl:'http://fake.test', token:'tok'));
   bool legacy = false;
+  Completer<void>? slowModel;
   Map<String,dynamic>? change;
 
   @override
@@ -505,6 +525,7 @@ class _ModelApi extends TalariaApi {
         if(path!='jobs') {'id':'id','name':'Demo','version':'v','kind':'external','enabled':true,'exclude':[]},
       ]};
     }
+    await slowModel?.future;
     if (legacy) throw TalariaApiException('missing', statusCode: 404);
     if(change != null) {
       expect(path, 'models/session');

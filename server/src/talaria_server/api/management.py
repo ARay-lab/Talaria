@@ -101,7 +101,7 @@ async def recover(s, key):
 async def list_jobs(request: Request):
     s = request.app.state.services
     key = instance(s)
-    async with s.default_model_lock:
+    async with s.management_lock:
         data = await invoke(s, key, dict(module="jobs", action="list"))
         # A late success can surface after automatic reconciliation has stopped.
         for marker, job in data.pop("stamps", {}).items():
@@ -121,9 +121,9 @@ async def change_job(request: Request, body: Action):
     s = request.app.state.services
     if s.settings.assistant_read_only and body.action not in ("runs", "preview"):
         raise HTTPException(403, "服务端已设为只读")
-    if s.default_model_lock.locked():
+    if s.management_lock.locked():
         raise HTTPException(409, "管理操作进行中，请稍后重试")
-    async with s.default_model_lock:
+    async with s.management_lock:
         payload = body.model_dump(exclude_none=True)
         if body.action == "create":
             return await create_once(s, body, payload)
@@ -163,9 +163,9 @@ def warn(s, category):
 
 async def collect(s):
     key = instance(s)
-    if not key or s.default_model_lock.locked():
+    if not key or s.management_lock.locked():
         return
-    async with s.default_model_lock:
+    async with s.management_lock:
         try:
             await recover(s, key)
         except HTTPException:
@@ -173,7 +173,7 @@ async def collect(s):
     ids = await subscriptions(s, key)
     if not ids:
         return
-    async with s.default_model_lock:
+    async with s.management_lock:
         cursors = vars(s).setdefault("_archive_cursors", {})
         page = await invoke(s, key, dict(module="jobs", action="candidates", ids=ids, cursor=cursors.get(key)))
         selected = {}
@@ -230,7 +230,7 @@ async def resources(s, module, body=None):
         if body.action != "detail" and s.settings.assistant_read_only:
             raise HTTPException(403, "服务端已设为只读")
         payload.update(body.model_dump(exclude_none=True))
-    async with s.default_model_lock:
+    async with s.management_lock:
         result = await invoke(s, key, payload)
     return dict(**result, instance=key, readonly=s.settings.assistant_read_only)
 

@@ -49,17 +49,19 @@ Map<String, dynamic>? _moduleValue(
 
 final _moduleData = FutureProvider.autoDispose
     .family<Map<String, dynamic>, String>((ref, path) async {
-      final scope = ref.watch(
-        _models.select(
-          (s) => (s.isLoading && !s.hasValue, s.value?['instance']),
-        ),
-      );
-      if (scope.$1) {
-        await ref.watch(_models.future);
-        if (!ref.mounted) throw StateError('disposed');
-      }
+      String? loadedInstance;
+      ref.listen(_models.select((s) => s.value?['instance']), (previous, next) {
+        if (next != null && loadedInstance != null && loadedInstance != next) {
+          ref.invalidateSelf();
+        }
+      });
       final result = await _load(ref, path);
-      if (scope.$2 != null && result['instance'] != scope.$2) {
+      if (!ref.mounted) throw StateError('disposed');
+      loadedInstance = result['instance'];
+      final model = ref.read(_models).value;
+      if (model?['_owner'] == result['_owner'] &&
+          model?['instance'] != null &&
+          model?['instance'] != loadedInstance) {
         throw StateError('instance changed');
       }
       return result;
