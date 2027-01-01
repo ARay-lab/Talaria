@@ -112,3 +112,36 @@ async def poll(s):
         except Exception:
             # Keep the subscription and retry retained archives on the next tick.
             continue
+
+
+class ResourceAction(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    instance: str
+    id: str = Field(max_length=128)
+    version: str = Field(max_length=64)
+    action: Literal["toggle", "detail"]
+    enabled: bool | None = None
+
+
+async def resources(s, module, body=None):
+    key = instance(s)
+    payload = dict(module=module, action="list")
+    if body:
+        if body.instance != key or s.default_model_lock.locked():
+            raise HTTPException(409, "实例已变更或忙碌，请刷新")
+        if body.action != "detail" and s.settings.assistant_read_only:
+            raise HTTPException(403, "服务端已设为只读")
+        payload.update(body.model_dump(exclude_none=True))
+    async with s.default_model_lock:
+        result = await invoke(s, key, payload)
+    return dict(**result, instance=key, readonly=s.settings.assistant_read_only)
+
+
+@router.get("/skills")
+async def list_skills(request: Request):
+    return await resources(request.app.state.services, "skills")
+
+
+@router.put("/skills")
+async def skill_action(body: ResourceAction, request: Request):
+    return await resources(request.app.state.services, "skills", body)

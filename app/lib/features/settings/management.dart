@@ -214,7 +214,61 @@ class _ModuleState extends ConsumerState<_ModulePage> {
     );
   }
 
+  Future<void> skill(Map data, Map row) async {
+    final response = await perform(data, row, 'detail');
+    if (!mounted || response == null) return;
+    final enabled = row['enabled'] == true;
+    final change = await Navigator.push<bool>(
+      context,
+      MaterialPageRoute(
+        builder: (ctx) => SettingsScaffold(
+          title: row['name'],
+          body: ListView(
+            padding: const EdgeInsets.all(16),
+            children: [
+              Text(row['description'] ?? ''),
+              Text('来源 · ${row["source"] ?? "未知"}'),
+              if (row['reason'] != null) Text(row['reason']),
+              SwitchListTile(
+                title: const Text('启用技能'),
+                value: enabled,
+                onChanged: data['readonly'] || row['reason'] != null
+                    ? null
+                    : (v) => Navigator.pop(ctx, v),
+              ),
+              MarkdownView(response['content'], selectable: true),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (mounted && change != null) {
+      await perform(
+        data,
+        row,
+        'toggle',
+        fields: {'enabled': change},
+        confirm: '${change ? "启用" : "停用"}此技能？影响同一 Hermes Profile，当前会话可能需要重新建立。',
+      );
+    }
+  }
+
   Widget item(Map data, Map row) {
+    if (path == 'skills') {
+      final p = context.talaria;
+      return _SettingsMenuCard(
+        items: [
+          _SettingsMenuEntry(
+            icon: Icons.auto_awesome_outlined,
+            iconColor: p.accent,
+            iconBackground: p.accentSoft,
+            title: row['name'],
+            value: row['enabled'] ? '已启用' : '已停用',
+            onTap: () => skill(data, row),
+          ),
+        ],
+      );
+    }
     final p = context.talaria;
     return _SettingsMenuCard(
       items: [
@@ -277,11 +331,21 @@ class _ModuleState extends ConsumerState<_ModulePage> {
                       ),
                   ],
                   if (data['items'].isEmpty) const Center(child: Text('暂无记录')),
-                  for (final row in data['items'])
-                    Padding(
-                      padding: const EdgeInsets.only(bottom: 10),
-                      child: item(data, row),
+                  if (path == 'skills')
+                    TextField(
+                      decoration: const InputDecoration(hintText: '搜索技能名称或说明'),
+                      onChanged: (v) =>
+                          setState(() => filter = v.trim().toLowerCase()),
                     ),
+                  for (final row in data['items'])
+                    if (filter.isEmpty ||
+                        '${row["name"]} ${row["description"]}'
+                            .toLowerCase()
+                            .contains(filter))
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 10),
+                        child: item(data, row),
+                      ),
                 ],
               ),
             ),

@@ -21,3 +21,16 @@ async def test_unbound_jobs(client, auth_headers):
     assert (await client.get("/api/v1/assistant/jobs", headers=auth_headers)).status_code == 409
     assert (await client.put("/api/v1/assistant/jobs", headers=auth_headers, json={
         "instance": "fake", "action": "create", "script": "bad"})).status_code == 422
+
+
+async def test_skill_list_and_readonly(app, client, auth_headers, monkeypatch):
+    monkeypatch.setattr(management, "instance", lambda s: "profile")
+    call = AsyncMock(return_value={"items": []})
+    monkeypatch.setattr(management, "invoke", call)
+    app.state.settings.assistant_read_only = True
+    url = "/api/v1/assistant/skills"
+    assert (await client.get(url, headers=auth_headers)).json()["readonly"]
+    body = dict(instance="profile", id="id", version="v", action="toggle", enabled=True)
+    assert (await client.put(url, json=body, headers=auth_headers)).status_code == 403
+    assert (await client.put(url, json={**body, "path": "x"}, headers=auth_headers)).status_code == 422
+    call.assert_awaited_once()

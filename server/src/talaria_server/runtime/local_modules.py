@@ -9,6 +9,8 @@ def version(row):
 
 
 def dispatch(req):
+    if req["module"] == "skills":
+        return skills(req)
     if req["module"] == "jobs":
         return jobs(req)
     raise ValueError
@@ -96,3 +98,37 @@ def jobs(req):
     if op == "trigger" and not saved.get("manual_run_at"):
         raise ValueError
     return job_view(saved)
+
+
+def skills(req):
+    import asyncio
+    from collections import Counter
+    from hermes_cli.web_models import SkillToggle
+    from hermes_cli.web_routers import skills as api
+
+    rows = asyncio.run(api.get_skills())
+    counts = Counter(r["name"] for r in rows)
+    items = []
+    for row in rows:
+        name = row["name"]
+        key = version([name, row.get("path")])
+        reason = None
+        if counts[name] > 1:
+            reason = "同名技能共享启停状态"
+        elif row.get("revoked") or row.get("locked") or not row.get("path"):
+            reason = "受限或锁定的技能"
+        item = dict(id=key, name=name, description=row.get("description"), source=row.get("provenance"),
+                    enabled=row["enabled"], reason=reason, version=version([key, row["enabled"], reason]))
+        items.append(item)
+        if req.get("id") != key or req.get("version") != item["version"]:
+            continue
+        if req["action"] == "detail":
+            body = asyncio.run(api.get_skill_content(name, path=row["path"]))
+            return {"content": body["content"][:128000]}
+        if req["action"] == "toggle" and not reason:
+            asyncio.run(api.toggle_skill(SkillToggle(name=name, path=row["path"], enabled=req["enabled"])))
+            fresh = skills({"action": "list"})["items"]
+            return next(r for r in fresh if r["id"] == key and r["enabled"] == req["enabled"])
+    if req["action"] != "list":
+        raise ValueError
+    return dict(items=items)

@@ -8,6 +8,7 @@ import '../../core/models.dart';
 import '../../core/providers.dart';
 import '../../core/theme.dart';
 import '../../core/ui_primitives.dart';
+import '../chat/markdown_view.dart';
 import 'settings_subpages.dart';
 
 part 'assistant_models.dart';
@@ -171,6 +172,12 @@ class SettingsPage extends ConsumerWidget {
                       capabilities?.value?['actions']?['model']?['current'] ??
                       profile?.model,
                   onTap: () => _open(context, const _ModelsPage()),
+                ),
+                _moduleEntry(
+                  context,
+                  'skills',
+                  '技能',
+                  Icons.auto_awesome_outlined,
                 ),
               ],
             ),
