@@ -148,6 +148,7 @@ class _ModuleState extends ConsumerState<_ModulePage> {
       );
       if (pending != null) await prefs.remove(pending);
       if (!mounted || api != ref.read(apiProvider)) return null;
+      if (op == 'test') reload();
       if (!['runs', 'detail', 'test', 'preview'].contains(op)) {
         reload();
         notice(
@@ -328,101 +329,27 @@ class _ModuleState extends ConsumerState<_ModulePage> {
   }
 
   Future<void> connector(Map data, Map row) async {
-    final external = row['kind'] == 'external';
-    final writable = external && !data['readonly'];
-    final enabled = row['enabled'] == true;
-    final probe = row['probe'];
-    final tools = List<String>.from(row['tools'] ?? probe?['tools'] ?? []);
-    final selected = Set<String>.from(row['include'] ?? tools)
-      ..removeAll(row['exclude'] ?? []);
-    final op = await showModalBottomSheet<String>(
-      context: context,
-      useSafeArea: true,
-      isScrollControlled: true,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, update) => FractionallySizedBox(
-          heightFactor: .75,
-          child: ListView(
-            padding: const EdgeInsets.all(16),
-            children: [
-              Text(row['name'], style: Theme.of(ctx).textTheme.titleLarge),
-              if (!external)
-                Text(
-                  row['kind'] == 'system'
-                      ? 'Talaria 注入的系统连接器，只读'
-                      : '配置平台 · ${row["platform"]}，当前 ACP 作用域未确认，只读',
-                ),
-              if (external) ...[
-                Text(
-                  '${row["transport"]} · ${probe == null
-                      ? "未测试"
-                      : probe["ok"]
-                      ? "测试通过"
-                      : "连接失败"}',
-                ),
-                SwitchListTile(
-                  title: const Text('启用服务'),
-                  value: enabled,
-                  onChanged: writable
-                      ? (_) => Navigator.pop(ctx, 'toggle')
-                      : null,
-                ),
-                if (writable)
-                  TextButton(
-                    onPressed: () => Navigator.pop(ctx, 'test'),
-                    child: const Text('测试连接'),
-                  ),
-                if (row['include'] != null)
-                  Text('已选择 · ${row["include"].join("、")}'),
-                if (row['exclude'].isNotEmpty)
-                  Text('已排除 · ${row["exclude"].join("、")}'),
-              ],
-              for (final name in tools)
-                if (writable)
-                  CheckboxListTile(
-                    title: Text(name),
-                    value: selected.contains(name),
-                    onChanged: (v) => update(() {
-                      if (v == true) {
-                        selected.add(name);
-                      } else {
-                        selected.remove(name);
-                      }
-                    }),
-                  )
-                else
-                  ListTile(title: Text(name)),
-              if (writable && tools.isNotEmpty)
-                FilledButton(
-                  onPressed: selected.isEmpty
-                      ? null
-                      : () => Navigator.pop(ctx, 'tools'),
-                  child: const Text('保存工具选择'),
-                ),
-            ],
+    await Navigator.push(
+      context,
+      MaterialPageRoute<void>(
+        builder: (_) => _ConnectorPage(
+          row: row,
+          readonly:
+              data['readonly'] == true ||
+              row['readonly'] == true ||
+              row['kind'] == 'system',
+          run: (op, fields) => perform(
+            data,
+            row,
+            op,
+            fields: fields,
+            confirm: op == 'test' && row['transport'] == 'stdio'
+                ? '测试将启动已配置的本地服务，是否继续？'
+                : null,
           ),
         ),
       ),
     );
-    if (!mounted || op == null) return;
-    final result = await perform(
-      data,
-      row,
-      op,
-      fields: {
-        if (op == 'toggle') 'enabled': !enabled,
-        if (op == 'tools') 'include': selected.toList(),
-      },
-      confirm: switch (op) {
-        'test' => '测试可能启动已配置的本地服务或访问远程地址。继续吗？',
-        'tools' => '将以所选工具替换同一 Profile 的工具过滤规则，可能需要新建会话。',
-        _ => '${enabled ? "停用" : "启用"}此服务？影响同一 Profile，可能需要新建会话。',
-      },
-    );
-    if (mounted && op == 'test' && result != null) {
-      notice(result['ok'] ? '测试通过，重新打开可选择工具' : '连接失败，请检查服务配置');
-      reload();
-    }
   }
 
   Widget item(Map data, Map row) {
@@ -433,22 +360,29 @@ class _ModuleState extends ConsumerState<_ModulePage> {
       );
     }
     if (path == 'connectors') {
-      final p = context.talaria;
-      return _SettingsMenuCard(
-        items: [
-          _SettingsMenuEntry(
-            icon: Icons.hub_outlined,
-            iconColor: p.accent,
-            iconBackground: p.accentSoft,
-            title: row['name'],
-            value: row['kind'] == 'system'
-                ? '系统 · 只读'
-                : row['enabled']
-                ? '已启用'
-                : '已停用',
-            onTap: () => connector(data, row),
+      final system = row['kind'] == 'system';
+      final locked =
+          system || row['readonly'] == true || data['readonly'] == true;
+      return Material(
+        color: context.talaria.elevated,
+        borderRadius: BorderRadius.circular(18),
+        clipBehavior: Clip.antiAlias,
+        child: ListTile(
+          title: Text(row['name']),
+          subtitle: Text(
+            system
+                ? 'Talaria 系统连接器 · 只读'
+                : '${row["transport"] ?? "MCP"} · ${_probeText(row)}${locked ? " · 只读" : ""}',
           ),
-        ],
+          trailing: locked
+              ? const Icon(Icons.chevron_right_rounded)
+              : Switch(
+                  value: row['enabled'],
+                  onChanged: (v) =>
+                      perform(data, row, 'toggle', fields: {'enabled': v}),
+                ),
+          onTap: () => connector(data, row),
+        ),
       );
     }
     if (path == 'skills') {
@@ -535,12 +469,13 @@ class _ModuleState extends ConsumerState<_ModulePage> {
                         setState(() => filter = v.trim().toLowerCase()),
                   ),
                 if (path == 'connectors') ...[
-                  for (final builtin in [false, true]) ...[
-                    _SettingsGroupEyebrow(builtin ? '内置工具' : '外部服务'),
-                    if (builtin && data['builtinUnavailable'] == true)
-                      const Text('无法读取内置工具'),
+                  for (final system in [false, true]) ...[
+                    if ((data['items'] as List).any(
+                      (r) => r['kind'] == (system ? 'system' : 'external'),
+                    ))
+                      _SettingsGroupEyebrow(system ? '系统' : '外部服务'),
                     for (final row in data['items'])
-                      if ((row['kind'] == 'builtin') == builtin)
+                      if (row['kind'] == (system ? 'system' : 'external'))
                         Padding(
                           padding: const EdgeInsets.only(bottom: 10),
                           child: item(data, row),
@@ -738,4 +673,62 @@ class _JobFormState extends State<_JobForm> {
       ),
     );
   }
+}
+
+String _probeText(Map row) => switch (row['probe']?['ok']) {
+  true => '测试通过',
+  false => '测试失败',
+  _ => '未测试',
+};
+
+class _ConnectorPage extends StatefulWidget {
+  const _ConnectorPage({
+    required this.row,
+    required this.readonly,
+    required this.run,
+  });
+  final Map row;
+  final bool readonly;
+  final Future<Map?> Function(String, Map<String, dynamic>) run;
+  @override
+  State<_ConnectorPage> createState() => _ConnectorState();
+}
+
+class _ConnectorState extends State<_ConnectorPage> {
+  bool working = false;
+  late String result = _probeText(widget.row);
+  Future<void> test() async {
+    setState(() => working = true);
+    final response = await widget.run('test', {});
+    if (!mounted) return;
+    setState(() {
+      working = false;
+      result = response == null
+          ? '未完成测试，可重试'
+          : response['ok'] == true
+          ? '测试通过'
+          : '测试失败，请检查服务配置';
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) => SettingsScaffold(
+    title: widget.row['name'],
+    body: ListView(
+      padding: const EdgeInsets.fromLTRB(16, 4, 16, 36),
+      children: [
+        Text(widget.row['transport'] ?? 'Talaria 系统连接器'),
+        Text(widget.row['enabled'] ? '已启用' : '已停用'),
+        if (widget.readonly)
+          const Text('只读')
+        else ...[
+          Text(result),
+          OutlinedButton(
+            onPressed: working ? null : test,
+            child: Text(working ? '测试中…' : '测试连接'),
+          ),
+        ],
+      ],
+    ),
+  );
 }

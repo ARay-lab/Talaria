@@ -225,8 +225,8 @@ async def resources(s, module, body=None):
     key = instance(s)
     payload = dict(module=module, action="list")
     if body:
-        if body.instance != key or s.default_model_lock.locked():
-            raise HTTPException(409, "实例已变更或忙碌，请刷新")
+        if body.instance != key:
+            raise HTTPException(409, "实例已变更，请刷新")
         if body.action != "detail" and s.settings.assistant_read_only:
             raise HTTPException(403, "服务端已设为只读")
         payload.update(body.model_dump(exclude_none=True))
@@ -246,8 +246,7 @@ async def skill_action(body: ResourceAction, request: Request):
 
 
 class ConnectorAction(ResourceAction):
-    action: Literal["toggle", "test", "tools"]
-    include: list[str] | None = Field(None, max_length=512)
+    action: Literal["toggle", "test"]
 
 
 @router.get("/connectors")
@@ -259,7 +258,7 @@ async def list_connectors(request: Request):
             row["probe"] = s.connector_tests.get((data["instance"], row["id"], row["version"]))
     segment = await s.repo.get_or_create_active_segment()
     if s.acp_runtime.is_session_ready(segment["id"]):
-        data["items"].insert(0, dict(kind="system", name="Talaria", enabled=True, tools=[]))
+        data["items"].insert(0, dict(kind="system", name="Talaria", enabled=True, readonly=True))
     return data
 
 
@@ -267,13 +266,9 @@ async def list_connectors(request: Request):
 async def connector_action(body: ConnectorAction, request: Request):
     s = request.app.state.services
     key = (body.instance, body.id, body.version)
-    if body.action == "tools":
-        probe = s.connector_tests.get(key)
-        if not probe or not probe["ok"] or not body.include or not set(body.include) <= set(probe["tools"]):
-            raise HTTPException(409, "请先测试连接并选择已发现的工具")
     result = await resources(s, "connectors", body)
     if body.action == "test":
-        s.connector_tests[key] = dict(ok=result["ok"], tools=result["tools"])
+        s.connector_tests[key] = dict(ok=result["ok"])
     else:
         s.connector_tests.pop(key, None)
     return result

@@ -36,18 +36,18 @@ async def test_skill_list_and_readonly(app, client, auth_headers, monkeypatch):
     call.assert_awaited_once()
 
 
-async def test_connector_tool_selection(app, client, auth_headers, monkeypatch):
+async def test_connector_rejects_tool_selection(app, client, auth_headers, monkeypatch):
     monkeypatch.setattr(management, "instance", lambda s: "profile")
-    call = AsyncMock(side_effect=[{"ok": True, "tools": ["ping"]}, {"include": ["ping"]}])
+    call = AsyncMock(return_value={"ok": True})
     monkeypatch.setattr(management, "invoke", call)
     url = "/api/v1/assistant/connectors"
     body = dict(instance="profile", id="id", version="v", action="tools", include=["ping"])
-    assert (await client.put(url, json=body, headers=auth_headers)).status_code == 409
-    assert (await client.put(url, json={**body, "action":"test"}, headers=auth_headers)).status_code == 200
-    assert (await client.put(url, json={**body, "include":["unknown"]}, headers=auth_headers)).status_code == 409
+    assert (await client.put(url, json=body, headers=auth_headers)).status_code == 422
+    body.pop("include")
+    body["action"] = "test"
     assert (await client.put(url, json=body, headers=auth_headers)).status_code == 200
     assert (await client.put(url, json={**body, "command":"x"}, headers=auth_headers)).status_code == 422
-    assert call.await_count == 2
+    assert call.await_count == 1
 
 
 def test_job_metadata_does_not_invalidate_configuration():

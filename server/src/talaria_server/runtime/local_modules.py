@@ -363,48 +363,37 @@ def skills(req):
     return dict(items=items)
 
 
+def connector_view(name, cfg, plugin):
+    return dict(id=version(["external", name]), version=version([name, cfg, plugin]),
+                name=name, kind="external", readonly=bool(plugin),
+                enabled=cfg.get("enabled", True), transport="stdio" if cfg.get("command") else "HTTP")
+
+
 def connectors(req):
     import asyncio
-    from hermes_cli.web_models import MCPEnabledToggle, MCPServerToolsUpdate
+    from hermes_cli import config
     from hermes_cli.web_routers import mcp
+    from tui_gateway.mcp_rpc_helpers import server_configs_with_sources
 
     op = req["action"]
-    items = []
-    rows = asyncio.run(mcp.list_mcp_servers())["servers"]
-    for row in rows:
-        name = row["name"]
-        key = version(["external", name])
-        filters = row.get("tools") or {}
-        item = dict(id=key, version=version(row), name=name, kind="external",
-                    enabled=row["enabled"], transport=row["transport"],
-                    include=filters.get("include"), exclude=filters.get("exclude") or [])
-        items.append(item)
-        if req.get("id") != key or req.get("version") != item["version"]:
-            continue
-        if op == "test":
-            result = asyncio.run(mcp.test_mcp_server(name, refresh=True))
-            names = [t.get("name") if isinstance(t, dict) else t for t in result.get("tools", [])]
-            return dict(ok=result["ok"], tools=[n for n in names if isinstance(n, str)])
+    path = config.get_config_path()
+    with config.user_config_edit(path) as raw:
+        entries = raw.get("mcp_servers") or {}
+        servers, plugins = server_configs_with_sources(entries)
+        items = [connector_view(n, cfg, plugins[n]) for n, cfg in servers.items()]
+        if op == "list":
+            return dict(items=items)
+        item = next(r for r in items if r["id"] == req["id"])
+        name = item["name"]
+        if item["readonly"] or item["version"] != req["version"]:
+            raise ValueError
+        cfg = dict(entries[name])
         if op == "toggle":
-            asyncio.run(mcp.set_mcp_server_enabled(name, MCPEnabledToggle(enabled=req["enabled"])))
-        elif op == "tools":
-            asyncio.run(mcp.set_mcp_server_tools(name, MCPServerToolsUpdate(include=req["include"], exclude=[])))
-        else:
+            cfg["enabled"] = req["enabled"]
+            raw["mcp_servers"] = {**entries, name: cfg}
+            config._write_user_config(path, raw)
+            return connector_view(name, cfg, None)
+        if op != "test":
             raise ValueError
-        fresh = next(r for r in connectors({"action": "external"})["items"] if r["id"] == key)
-        if op == "toggle" and fresh["enabled"] != req["enabled"]:
-            raise ValueError
-        if op == "tools" and (set(fresh["include"] or []) != set(req["include"]) or fresh["exclude"]):
-            raise ValueError
-        return fresh
-    if op == "list":
-        try:
-            from hermes_cli.web_routers.tools import get_toolsets
-            for row in asyncio.run(get_toolsets()):
-                items.append(dict(kind="builtin", name=row["label"], enabled=row["enabled"],
-                                  platform=row["platform"], tools=row["tools"]))
-        except Exception:
-            return dict(items=items, builtinUnavailable=True)
-    elif op != "external":
-        raise ValueError
-    return dict(items=items)
+        result = asyncio.run(mcp.test_mcp_server(name, refresh=True))
+        return dict(ok=bool(result["ok"]))
