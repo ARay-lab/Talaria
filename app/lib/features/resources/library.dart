@@ -5,13 +5,45 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/api_client.dart';
+import '../../core/config.dart';
+import '../../core/formatting/formatters.dart';
 import '../../core/models.dart';
+import '../../core/navigation/app_routes.dart';
 import '../../core/providers.dart';
-import '../../core/theme.dart';
-import '../../core/brand.dart';
-import '../../core/ui_primitives.dart';
+import '../../design_system/design_system.dart';
 import '../chat/message_search.dart';
 import 'preview.dart';
+
+const _kLibraryGridPrefKey = 'talaria.library.grid';
+
+class LibraryGridModeNotifier extends Notifier<bool> {
+  @override
+  bool build() {
+    try {
+      return ref.read(sharedPreferencesProvider).getBool(_kLibraryGridPrefKey) ??
+          false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  void setGrid(bool value) {
+    if (state == value) return;
+    state = value;
+    try {
+      unawaited(
+        ref.read(sharedPreferencesProvider).setBool(_kLibraryGridPrefKey, value),
+      );
+    } catch (_) {}
+  }
+
+  void toggle() => setGrid(!state);
+}
+
+final libraryGridModeProvider =
+    NotifierProvider<LibraryGridModeNotifier, bool>(
+  LibraryGridModeNotifier.new,
+);
 
 class ResourceDraft extends Notifier<List<AttachmentInfo>> {
   @override
@@ -54,12 +86,8 @@ class Resource {
       '$sender · ${_stamp(date)} · ${_fileSize(attachment.size)}';
 }
 
-String _stamp(DateTime d) => d.toString().substring(0, 16);
-String _fileSize(int n) => n < 1024
-    ? '$n B'
-    : n < 1048576
-    ? '${(n / 1024).toStringAsFixed(1)} KB'
-    : '${(n / 1048576).toStringAsFixed(1)} MB';
+String _stamp(DateTime d) => formatDateTimeStamp(d);
+String _fileSize(int n) => formatFileSize(n);
 
 class LibraryPage extends ConsumerStatefulWidget {
   const LibraryPage({super.key, this.picking = false, this.trash = false});
@@ -75,10 +103,12 @@ class _LibraryState extends ConsumerState<LibraryPage> {
   String? kind, sender, cursor, error;
   String query = '';
   DateTimeRange? range;
-  bool grid = false, loading = false;
+  bool loading = false;
   int epoch = 0;
   Timer? debounce;
   final search = TextEditingController();
+
+  bool get grid => ref.watch(libraryGridModeProvider);
   @override
   void initState() {
     super.initState();
@@ -385,61 +415,36 @@ class _LibraryState extends ConsumerState<LibraryPage> {
   }
 
   Widget emptyState() {
-    final p = context.talaria;
-    final text = Theme.of(context).textTheme;
     final filtered =
         query.isNotEmpty || sender != null || range != null || kind != null;
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 28),
-      child: Column(
-        children: [
-          Container(
-            width: 56,
-            height: 56,
-            decoration: BoxDecoration(
-              color: p.surfaceSoft,
-              shape: BoxShape.circle,
-            ),
-            child: Icon(
-              filtered
-                  ? Icons.search_off_rounded
-                  : widget.trash
-                  ? Icons.delete_outline
-                  : Icons.folder_outlined,
-              size: 26,
-              color: p.textSubtle,
-            ),
-          ),
-          const SizedBox(height: 16),
-          Text(
-            filtered
-                ? '暂无匹配的资源'
-                : widget.trash
-                ? '回收站为空'
-                : '暂无资源',
-            style: text.titleMedium?.copyWith(fontWeight: FontWeight.w700),
-          ),
-          const SizedBox(height: 6),
-          Text(
-            filtered
-                ? '试试其他关键词或筛选条件'
-                : widget.trash
-                ? '删除的资源会在这里保留 30 天'
-                : '对话中收发的图片和文件会自动出现在这里',
-            textAlign: TextAlign.center,
-            style: text.bodySmall?.copyWith(color: p.textMuted, height: 1.5),
-          ),
-        ],
+      child: TalariaEmptyState(
+        icon: filtered
+            ? Icons.search_off_rounded
+            : widget.trash
+            ? Icons.delete_outline
+            : Icons.folder_outlined,
+        title: filtered
+            ? '暂无匹配的资源'
+            : widget.trash
+            ? '回收站为空'
+            : '暂无资源',
+        subtitle: filtered
+            ? '试试其他关键词或筛选条件'
+            : widget.trash
+            ? '删除的资源会在这里保留 30 天'
+            : '对话中收发的图片和文件会自动出现在这里',
       ),
     );
   }
 
-  Widget tile(Resource r) {
+  Widget tile(Resource r, {required bool isGrid}) {
     final a = r.attachment;
     final chosen = selected.containsKey(r.id);
     final placeholder = Icon(
       a.isImage ? Icons.image_outlined : Icons.description_outlined,
-      size: grid ? 42 : 25,
+      size: isGrid ? 42 : 25,
     );
     final cover = ColoredBox(
       color: context.talaria.surfaceSoft,
@@ -485,63 +490,109 @@ class _LibraryState extends ConsumerState<LibraryPage> {
             onPressed: () => guard(() => menu(r)),
           );
     final name = Text(a.filename, maxLines: 1, overflow: TextOverflow.ellipsis);
-    if (!grid) {
+    if (!isGrid) {
       return Padding(
         padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
-        child: Material(
-          color: context.talaria.elevated,
-          clipBehavior: Clip.antiAlias,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(18),
-            side: BorderSide(color: context.talaria.hairline),
-          ),
-          child: ListTile(
-            contentPadding: const EdgeInsets.only(left: 12, right: 4),
-            titleTextStyle: Theme.of(context).textTheme.bodyMedium?.copyWith(
-              fontWeight: FontWeight.w600,
-              color: context.talaria.textPrimary,
+        child: TalariaSurfaceCard(
+          radius: 18,
+          child: Material(
+            color: Colors.transparent,
+            child: ListTile(
+              contentPadding: const EdgeInsets.only(left: 12, right: 4),
+              titleTextStyle: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                    fontWeight: FontWeight.w600,
+                    color: context.talaria.textPrimary,
+                  ),
+              subtitleTextStyle: Theme.of(context)
+                  .textTheme
+                  .bodySmall
+                  ?.copyWith(color: context.talaria.textMuted),
+              onTap: tap,
+              onLongPress: widget.picking
+                  ? () => guard(() => preview(r))
+                  : () => guard(() => menu(r)),
+              leading: ClipRRect(
+                borderRadius: BorderRadius.circular(TalariaRadii.sm),
+                child: SizedBox.square(dimension: 48, child: cover),
+              ),
+              title: name,
+              subtitle: Text(
+                r.summary,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+              trailing: trailing,
             ),
-            subtitleTextStyle: Theme.of(context).textTheme.bodySmall
-                ?.copyWith(color: context.talaria.textMuted),
-            onTap: tap,
-            onLongPress: widget.picking
-                ? () => guard(() => preview(r))
-                : () => guard(() => menu(r)),
-            leading: ClipRRect(
-              borderRadius: BorderRadius.circular(10),
-              child: SizedBox.square(dimension: 48, child: cover),
-            ),
-            title: name,
-            subtitle: Text(
-              r.summary,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-            ),
-            trailing: trailing,
           ),
         ),
       );
     }
-    return InkWell(
-      onTap: tap,
-      onLongPress: widget.picking
-          ? () => guard(() => preview(r))
-          : () => guard(() => menu(r)),
-      child: Column(
-        children: [
-          Expanded(
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(14),
-              child: cover,
-            ),
-          ),
-          Row(
+    final p = context.talaria;
+    return TalariaSurfaceCard(
+      radius: TalariaRadii.md,
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          onTap: tap,
+          onLongPress: widget.picking
+              ? () => guard(() => preview(r))
+              : () => guard(() => menu(r)),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Expanded(child: name),
-              trailing,
+              Expanded(
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    cover,
+                    if (widget.picking)
+                      Positioned(
+                        top: 8,
+                        right: 8,
+                        child: Container(
+                          width: 24,
+                          height: 24,
+                          decoration: BoxDecoration(
+                            color: chosen
+                                ? p.accent
+                                : p.elevated.withValues(alpha: 0.88),
+                            shape: BoxShape.circle,
+                            border: Border.all(
+                              color: chosen ? p.accent : p.hairline,
+                              width: 1.5,
+                            ),
+                          ),
+                          child: chosen
+                              ? Icon(
+                                  Icons.check_rounded,
+                                  size: 15,
+                                  color: p.onAccent,
+                                )
+                              : null,
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(10, 6, 4, 6),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: DefaultTextStyle.merge(
+                        style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                              color: p.textPrimary,
+                            ),
+                        child: name,
+                      ),
+                    ),
+                    if (!widget.picking) trailing,
+                  ],
+                ),
+              ),
             ],
           ),
-        ],
+        ),
       ),
     );
   }
@@ -555,104 +606,81 @@ class _LibraryState extends ConsumerState<LibraryPage> {
     });
     final p = context.talaria;
     final text = Theme.of(context).textTheme;
+    final isGrid = ref.watch(libraryGridModeProvider);
     final title = widget.trash
         ? '回收站'
         : widget.picking
         ? '选择资源'
         : '资源库';
     final filtered = sender != null || range != null;
-    return Scaffold(
-      backgroundColor: p.canvas,
-      body: SafeArea(
-        child: Column(
-          children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 8, 16, 10),
-              child: Row(
-                children: [
-                  FloatingCircleButton(
-                    tooltip: '返回',
-                    icon: const Icon(
-                      Icons.arrow_back_ios_new_rounded,
-                      size: 18,
-                    ),
-                    onPressed: () => Navigator.maybePop(context),
-                  ),
-                  Expanded(
-                    child: Text(
-                      title,
-                      textAlign: TextAlign.center,
-                      style: text.titleMedium?.copyWith(
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                  ),
-                  if (widget.trash || widget.picking)
-                    const SizedBox.square(dimension: 48)
-                  else
-                    SizedBox.square(
-                      dimension: 48,
-                      child: PopupMenuButton<String>(
-                        tooltip: '资源库选项',
-                        padding: EdgeInsets.zero,
-                        onSelected: (v) => guard(() async {
-                          if (v == 'stats') return stats();
-                          await Navigator.push<void>(
-                            context,
-                            MaterialPageRoute(
-                              builder: (_) => const LibraryPage(trash: true),
-                            ),
-                          );
-                          if (mounted) await load();
-                        }),
-                        itemBuilder: (_) => const [
-                          PopupMenuItem(
-                            value: 'stats',
-                            child: Row(
-                              children: [
-                                Icon(Icons.storage_rounded, size: 19),
-                                SizedBox(width: 10),
-                                Text('存储空间'),
-                              ],
-                            ),
-                          ),
-                          PopupMenuItem(
-                            value: 'trash',
-                            child: Row(
-                              children: [
-                                Icon(Icons.delete_outline_rounded, size: 19),
-                                SizedBox(width: 10),
-                                Text('回收站'),
-                              ],
-                            ),
-                          ),
-                        ],
-                        child: Center(
-                          child: Container(
-                            width: 42,
-                            height: 42,
-                            decoration: BoxDecoration(
-                              color: p.elevated,
-                              shape: BoxShape.circle,
-                              boxShadow: p.pillShadow,
-                              border:
-                                  Theme.of(context).brightness ==
-                                      Brightness.dark
-                                  ? Border.all(color: p.hairline, width: .75)
-                                  : null,
-                            ),
-                            child: Icon(
-                              Icons.more_horiz_rounded,
-                              color: p.textPrimary,
-                              size: 20,
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                ],
+    final Widget? trailing = (widget.trash || widget.picking)
+        ? null
+        : FloatingCircleMenuButton<String>(
+            tooltip: '资源库选项',
+            onSelected: (v) => guard(() async {
+              if (v == 'stats') return stats();
+              await AppRoutes.push<void>(
+                context,
+                const LibraryPage(trash: true),
+              );
+              if (mounted) await load();
+            }),
+            itemBuilder: (_) => const [
+              PopupMenuItem(
+                value: 'stats',
+                child: Row(
+                  children: [
+                    Icon(Icons.storage_rounded, size: 19),
+                    SizedBox(width: 10),
+                    Text('存储空间'),
+                  ],
+                ),
               ),
-            ),
+              PopupMenuItem(
+                value: 'trash',
+                child: Row(
+                  children: [
+                    Icon(Icons.delete_outline_rounded, size: 19),
+                    SizedBox(width: 10),
+                    Text('回收站'),
+                  ],
+                ),
+              ),
+            ],
+          );
+
+    return TalariaSubpageScaffold(
+      title: title,
+      trailing: trailing,
+      constrainContent: true,
+      bottomBar: widget.picking
+          ? Container(
+              decoration: BoxDecoration(
+                color: p.canvas,
+                border: Border(top: BorderSide(color: p.hairline)),
+              ),
+              child: SafeArea(
+                top: false,
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
+                  child: SizedBox(
+                    width: double.infinity,
+                    child: FilledButton(
+                      onPressed: selected.isEmpty
+                          ? null
+                          : () => Navigator.pop(
+                                context,
+                                selected.values.toList(),
+                              ),
+                      child: Text('添加到对话（${selected.length}）'),
+                    ),
+                  ),
+                ),
+              ),
+            )
+          : null,
+      body: Column(
+        children: [
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 16),
               child: TextField(
@@ -720,7 +748,6 @@ class _LibraryState extends ConsumerState<LibraryPage> {
                                 borderRadius: BorderRadius.circular(20),
                                 onTap: () {
                                   kind = e.key;
-                                  grid = kind == 'image';
                                   load();
                                 },
                                 child: AnimatedContainer(
@@ -763,37 +790,76 @@ class _LibraryState extends ConsumerState<LibraryPage> {
                     onPressed: filters,
                   ),
                   IconButton(
-                    tooltip: grid ? '列表' : '网格',
+                    tooltip: isGrid ? '列表' : '网格',
                     icon: Icon(
-                      grid ? Icons.view_list_rounded : Icons.grid_view_rounded,
+                      isGrid ? Icons.view_list_rounded : Icons.grid_view_rounded,
                       color: p.textMuted,
                       size: 21,
                     ),
-                    onPressed: () => setState(() => grid = !grid),
+                    onPressed: () =>
+                        ref.read(libraryGridModeProvider.notifier).toggle(),
                   ),
                 ],
               ),
             ),
             if (filtered)
-              Align(
-                alignment: Alignment.centerLeft,
-                child: TextButton.icon(
-                  icon: const Icon(Icons.close, size: 15),
-                  onPressed: () {
-                    sender = null;
-                    range = null;
-                    load();
-                  },
-                  label: Text(
-                    [
-                      if (sender != null) sender == 'user' ? '我' : '助手',
-                      if (range != null)
-                        '${_stamp(range!.start).substring(0, 10)} — ${_stamp(range!.end).substring(0, 10)}',
-                    ].join(' · '),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 6),
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: InputChip(
+                    backgroundColor: p.accentSoft,
+                    side: BorderSide.none,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(TalariaRadii.pill),
+                    ),
+                    labelStyle: text.labelMedium?.copyWith(color: p.accent),
+                    deleteIconColor: p.accent,
+                    label: Text(
+                      [
+                        if (sender != null) sender == 'user' ? '我' : '助手',
+                        if (range != null)
+                          '${_stamp(range!.start).substring(0, 10)} — ${_stamp(range!.end).substring(0, 10)}',
+                      ].join(' · '),
+                    ),
+                    onDeleted: () {
+                      sender = null;
+                      range = null;
+                      load();
+                    },
                   ),
                 ),
               ),
-            if (widget.trash) const Text('移入回收站 30 天后自动清理'),
+            if (widget.trash)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 7,
+                  ),
+                  decoration: BoxDecoration(
+                    color: p.surfaceSoft,
+                    borderRadius: BorderRadius.circular(TalariaRadii.sm),
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(
+                        Icons.info_outline_rounded,
+                        size: 15,
+                        color: p.textSubtle,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          '移入回收站 30 天后自动清理',
+                          style: text.labelSmall?.copyWith(color: p.textMuted),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
             Expanded(
               child: RefreshIndicator(
                 onRefresh: load,
@@ -807,7 +873,7 @@ class _LibraryState extends ConsumerState<LibraryPage> {
                   child: CustomScrollView(
                     physics: const AlwaysScrollableScrollPhysics(),
                     slivers: [
-                      if (grid)
+                      if (isGrid)
                         SliverPadding(
                           padding: const EdgeInsets.all(16),
                           sliver: SliverGrid.builder(
@@ -819,13 +885,13 @@ class _LibraryState extends ConsumerState<LibraryPage> {
                                   childAspectRatio: .82,
                                 ),
                             itemCount: rows.length,
-                            itemBuilder: (_, i) => tile(rows[i]),
+                            itemBuilder: (_, i) => tile(rows[i], isGrid: true),
                           ),
                         )
                       else
                         SliverList.builder(
                           itemCount: rows.length,
-                          itemBuilder: (_, i) => tile(rows[i]),
+                          itemBuilder: (_, i) => tile(rows[i], isGrid: false),
                         ),
                       SliverToBoxAdapter(
                         child: Padding(
@@ -860,19 +926,8 @@ class _LibraryState extends ConsumerState<LibraryPage> {
                 ),
               ),
             ),
-            if (widget.picking)
-              Padding(
-                padding: const EdgeInsets.all(12),
-                child: FilledButton(
-                  onPressed: selected.isEmpty
-                      ? null
-                      : () => Navigator.pop(context, selected.values.toList()),
-                  child: Text('添加到对话（${selected.length}）'),
-                ),
-              ),
           ],
         ),
-      ),
     );
   }
 }
@@ -915,27 +970,69 @@ class _ReferencesState extends State<_References> {
   }
 
   @override
-  Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: const Text('关联消息')),
-    body: ListView(
-      children: [
-        for (final r in rows)
-          ListTile(
-            title: Text(r.attachment.filename),
-            subtitle: Text(r.summary),
-            trailing: const Icon(Icons.chevron_right),
-            onTap: () => Navigator.push<void>(
-              context,
-              MaterialPageRoute(
-                builder: (_) => HistoryContext(api: widget.api, id: r.message),
+  Widget build(BuildContext context) {
+    final p = context.talaria;
+    final bottomInset = MediaQuery.viewPaddingOf(context).bottom;
+    return TalariaSubpageScaffold(
+      title: '关联消息',
+      constrainContent: true,
+      body: ListView(
+        padding: EdgeInsets.fromLTRB(16, 4, 16, 24 + bottomInset),
+        children: [
+          for (final r in rows)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 10),
+              child: TalariaSurfaceCard(
+                radius: 18,
+                child: Material(
+                  color: Colors.transparent,
+                  child: ListTile(
+                    title: Text(
+                      r.attachment.filename,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    subtitle: Text(
+                      r.summary,
+                      style: Theme.of(context)
+                          .textTheme
+                          .bodySmall
+                          ?.copyWith(color: p.textMuted),
+                    ),
+                    trailing: Icon(
+                      Icons.chevron_right_rounded,
+                      color: p.textSubtle,
+                    ),
+                    onTap: () => AppRoutes.push<void>(
+                      context,
+                      HistoryContext(api: widget.api, id: r.message),
+                    ),
+                  ),
+                ),
               ),
             ),
-          ),
-        if (loading)
-          const Center(child: CircularProgressIndicator())
-        else if (failed || cursor != null)
-          TextButton(onPressed: load, child: Text(failed ? '重试' : '加载更多')),
-      ],
-    ),
-  );
+          if (loading)
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: 24),
+              child: Center(child: TalariaWingMark(size: 32, animated: true)),
+            )
+          else if (failed)
+            TalariaFloatingBanner(message: '加载关联消息失败', onRetry: load)
+          else if (rows.isEmpty)
+            const Padding(
+              padding: EdgeInsets.only(top: 48),
+              child: TalariaEmptyState(
+                icon: Icons.link_off_rounded,
+                title: '暂无关联消息',
+                subtitle: '找不到引用该资源的对话记录',
+              ),
+            )
+          else if (cursor != null)
+            Center(
+              child: TextButton(onPressed: load, child: const Text('加载更多')),
+            ),
+        ],
+      ),
+    );
+  }
 }

@@ -1,30 +1,22 @@
 import 'dart:async';
 
-import 'package:flutter/gestures.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
-import '../core/brand.dart';
 import '../core/config.dart';
-import '../core/models.dart'
-    show
-        ProfileInfo,
-        ServerConnectionStatus,
-        ServerHealthStatus,
-        hermesHealthLabel,
-        serverConnectionTitle,
-        serverConnectionAnomalyDetail;
+import '../core/models.dart' show ProfileInfo;
 import '../core/native_bridge.dart';
+import '../core/navigation/app_routes.dart';
 import '../core/providers.dart';
-import '../core/realtime.dart';
-import '../core/theme.dart';
-import '../core/ui_primitives.dart';
+import '../design_system/design_system.dart';
+import '../shell/app_drawer.dart';
+import '../shell/floating_top_bar.dart';
+import '../shell/realtime_coordinator.dart';
 import 'chat/chat_page.dart';
-import 'resources/library.dart';
 import 'chat/message_search.dart';
 import 'feed/feed_page.dart' as feed_page;
 import 'goals/goals_page.dart';
-import 'settings/settings_page.dart';
+import 'resources/library.dart';
 import 'share/share_intake_sheet.dart';
 
 class HomeShell extends ConsumerStatefulWidget {
@@ -34,23 +26,23 @@ class HomeShell extends ConsumerStatefulWidget {
   ConsumerState<HomeShell> createState() => _HomeShellState();
 }
 
-class _HomeShellState extends ConsumerState<HomeShell> with WidgetsBindingObserver {
+class _HomeShellState extends ConsumerState<HomeShell>
+    with WidgetsBindingObserver {
   final _scaffoldKey = GlobalKey<ScaffoldState>();
+  late final RealtimeCoordinator _realtimeCoordinator =
+      RealtimeCoordinator(ref);
   int _index = 0;
-  TalariaRealtime? _realtime;
-  StreamSubscription<Map<String, dynamic>>? _eventSub;
-  StreamSubscription<bool>? _statusSub;
   bool _openingShare = false;
   bool _drawerOpen = false;
-
-  double _drawerSwipeDx = 0.0;
-  bool _drawerOpenedInSwipe = false;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    NativeBridge.setShareHandler(_handleNativeShare, onNotification: _notification);
+    NativeBridge.setShareHandler(
+      _handleNativeShare,
+      onNotification: _notification,
+    );
     unawaited(NativeBridge.setNotificationMode(ref.read(displayPrefs)['notify']));
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       if (!mounted) return;
@@ -59,7 +51,7 @@ class _HomeShellState extends ConsumerState<HomeShell> with WidgetsBindingObserv
       final goals = ref.read(goalsControllerProvider.notifier);
       await Future.wait([chat.initialize(), feed.initialize(), goals.initialize()]);
       if (!mounted) return;
-      _connectRealtime(ref.read(configProvider));
+      _realtimeCoordinator.connect(ref.read(configProvider));
       await _checkPendingShare();
       if (mounted) await _notification();
     });
@@ -69,7 +61,7 @@ class _HomeShellState extends ConsumerState<HomeShell> with WidgetsBindingObserv
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     NativeBridge.setShareHandler(null);
-    _disposeRealtime();
+    _realtimeCoordinator.dispose();
     super.dispose();
   }
 
@@ -78,84 +70,7 @@ class _HomeShellState extends ConsumerState<HomeShell> with WidgetsBindingObserv
     if (state == AppLifecycleState.resumed &&
         mounted &&
         ref.read(configProvider).isConfigured) {
-      _realtime?.resume();
-      ref.invalidate(deletedResourcesProvider);
-      unawaited(ref.read(chatControllerProvider.notifier).refreshOnResume());
-    }
-  }
-
-  void _disposeRealtime() {
-    _eventSub?.cancel();
-    _statusSub?.cancel();
-    _eventSub = null;
-    _statusSub = null;
-    final old = _realtime;
-    _realtime = null;
-    if (old != null) {
-      unawaited(old.dispose());
-    }
-  }
-
-  void _syncNativeConfig(AppConfig config, ProfileInfo? profile, {int? initialCursor}) {
-    final rawAvatar = effectiveAssistantAvatar(config, profile);
-    final resolvedAvatar = config.resolveUrl(rawAvatar) ?? rawAvatar ?? '';
-    unawaited(
-      NativeBridge.syncConfig(
-        config,
-        initialCursor: initialCursor,
-        assistantName: effectiveAssistantName(config, profile),
-        assistantAvatarUrl: resolvedAvatar,
-      ),
-    );
-  }
-
-  void _connectRealtime(AppConfig config) {
-    _disposeRealtime();
-    final profile = ref.read(displayProfileProvider);
-    _syncNativeConfig(
-      config,
-      profile,
-      initialCursor: ref.read(apiProvider)?.cursor,
-    );
-    if (!config.isConfigured) {
-      ref.read(serverHealthProvider.notifier).reset();
-      ref.read(chatControllerProvider.notifier).setOnline(false);
-      return;
-    }
-    final realtime = TalariaRealtime(config, since: ref.read(apiProvider)?.cursor ?? -1);
-    _realtime = realtime;
-    _eventSub = realtime.events.listen(_onRealtimeEvent);
-    _statusSub = realtime.status.listen((online) {
-      if (!mounted) return;
-      ref.read(chatControllerProvider.notifier).setOnline(online);
-      if (online) {
-        ref.read(feedControllerProvider.notifier).clearError();
-        ref.read(goalsControllerProvider.notifier).clearError();
-      }
-    });
-    realtime.connect();
-  }
-
-  void _onRealtimeEvent(Map<String, dynamic> envelope) {
-    if (!mounted) return;
-    final type = '${envelope['type'] ?? ''}';
-    if (type == 'resource.purged') {
-      ref.invalidate(deletedResourcesProvider);
-    } else if (type.startsWith('chat.') || type.startsWith('turn.')) {
-      ref.read(chatControllerProvider.notifier).applyRealtimeEvent(envelope);
-    } else if (type.startsWith('feed.')) {
-      unawaited(ref.read(feedControllerProvider.notifier).refresh());
-    } else if (type.startsWith('goal.')) {
-      ref.read(goalsControllerProvider.notifier).applyRealtimeEvent(envelope);
-    } else if (type == 'profile.updated') {
-      ref.invalidate(profileProvider);
-    } else if (type == 'server.health') {
-      final payload = envelope['payload'];
-      if (payload is Map) {
-        ref
-            .read(serverHealthProvider.notifier)
-            .applyEvent(payload.cast<String, dynamic>());
-      }
+      _realtimeCoordinator.resume();
     }
   }
 
@@ -178,6 +93,13 @@ class _HomeShellState extends ConsumerState<HomeShell> with WidgetsBindingObserv
     FocusManager.instance.primaryFocus?.unfocus();
   }
 
+  void _selectTab(int index) {
+    _dismissKeyboard();
+    if (_index != index) {
+      setState(() => _index = index);
+    }
+  }
+
   void _openDrawer() {
     _dismissKeyboard();
     _scaffoldKey.currentState?.openDrawer();
@@ -196,7 +118,8 @@ class _HomeShellState extends ConsumerState<HomeShell> with WidgetsBindingObserv
         backgroundColor: context.talaria.elevated,
         isDismissible: false,
         enableDrag: false,
-        builder: (_) => ShareIntakeSheet(content: content, onSettings: _openSettings),
+        builder: (_) =>
+            ShareIntakeSheet(content: content, onSettings: _openSettings),
       );
     } finally {
       _openingShare = false;
@@ -226,7 +149,8 @@ class _HomeShellState extends ConsumerState<HomeShell> with WidgetsBindingObserv
     }
     if (id is! int || id <= 0) return;
     final chat = ref.read(chatControllerProvider.notifier);
-    final alreadyLoaded = ref.read(chatControllerProvider).messages.any((m) => m.id == id);
+    final alreadyLoaded =
+        ref.read(chatControllerProvider).messages.any((m) => m.id == id);
     if (!alreadyLoaded) {
       try {
         await chat.refresh();
@@ -261,15 +185,28 @@ class _HomeShellState extends ConsumerState<HomeShell> with WidgetsBindingObserv
   Future<void> _openSettings() async {
     if (!mounted) return;
     _dismissKeyboard();
-    await Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => SettingsPage(onStatus: _openAssistantStatusSheet)));
+    await AppRoutes.openSettings(
+      context,
+      onStatus: _openAssistantStatusSheet,
+    );
+  }
+
+  Future<void> _openAssistantManagement() async {
+    if (!mounted) return;
+    _dismissKeyboard();
+    await AppRoutes.openAssistantManagement(
+      context,
+      onStatus: _openAssistantStatusSheet,
+    );
   }
 
   Future<void> _openLibrary() async {
     _dismissKeyboard();
-    Navigator.pop(context);
     final api = ref.read(apiProvider);
     final selected = await openLibrary(context);
-    if (!mounted || selected.isEmpty || !identical(api, ref.read(apiProvider))) return;
+    if (!mounted || selected.isEmpty || !identical(api, ref.read(apiProvider))) {
+      return;
+    }
     setState(() => _index = 0);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted && identical(api, ref.read(apiProvider))) {
@@ -283,114 +220,8 @@ class _HomeShellState extends ConsumerState<HomeShell> with WidgetsBindingObserv
     showModalBottomSheet<void>(
       context: context,
       useSafeArea: true,
-      builder: (ctx) => Consumer(
-        builder: (ctx, sheetRef, _) {
-          final p = ctx.talaria;
-          final config = sheetRef.watch(configProvider);
-          final chat = sheetRef.watch(chatControllerProvider);
-          final profile = sheetRef.watch(displayProfileProvider);
-          final connection = sheetRef.watch(serverConnectionStatusProvider);
-          final health = sheetRef.watch(serverHealthProvider);
-          final name = effectiveAssistantName(config, profile);
-          final avatar = effectiveAssistantAvatar(config, profile);
-          final statusColor = switch (connection) {
-            ServerConnectionStatus.online => p.success,
-            ServerConnectionStatus.degraded => p.warning,
-            ServerConnectionStatus.offline => p.textSubtle,
-          };
-          final statusText = chat.streaming
-              ? (chat.activity.isNotEmpty ? chat.activity : '思考中…')
-              : serverConnectionAnomalyDetail(connection, health, configured: config.isConfigured) ??
-                    serverConnectionTitle(connection, configured: config.isConfigured);
-          return SingleChildScrollView(
-            padding: const EdgeInsets.fromLTRB(20, 4, 20, 24),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Row(
-                  children: [
-                    AssistantAvatar(
-                      avatarUrl: avatar,
-                      size: 52,
-                      thinking: chat.streaming,
-                      circular: true,
-                    ),
-                    const SizedBox(width: 14),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(name, style: Theme.of(ctx).textTheme.titleLarge),
-                          const SizedBox(height: 2),
-                          Row(
-                            children: [
-                              StatusDot(
-                                color: statusColor,
-                                pulse: chat.streaming ||
-                                    connection == ServerConnectionStatus.online,
-                                useBrandGradient: chat.streaming,
-                              ),
-                              const SizedBox(width: 6),
-                              Flexible(
-                                child: Text(
-                                  statusText,
-                                  style: Theme.of(ctx).textTheme.bodySmall,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 16),
-                Container(
-                  padding: const EdgeInsets.all(14),
-                  decoration: BoxDecoration(
-                    color: p.surfaceSoft,
-                    borderRadius: BorderRadius.circular(18),
-                  ),
-                  child: Column(
-                    children: [
-                      _InfoRow(
-                        label: '服务地址',
-                        value: config.isConfigured ? config.baseUrl : '未配置',
-                      ),
-                      const SizedBox(height: 8),
-                      _InfoRow(
-                        label: '连接状态',
-                        value: serverConnectionTitle(connection, configured: config.isConfigured),
-                      ),
-                      if (profile != null || connection != ServerConnectionStatus.offline) ...[
-                        const SizedBox(height: 8),
-                        _InfoRow(label: '当前模型', value: profile?.model ?? 'hermes-agent'),
-                        const SizedBox(height: 8),
-                        _InfoRow(
-                          label: 'Hermes 状态',
-                          value: connection == ServerConnectionStatus.offline
-                              ? '等待重新连接'
-                              : hermesHealthLabel(health),
-                        ),
-                      ],
-                    ],
-                  ),
-                ),
-                const SizedBox(height: 14),
-                const AssistantDiagnostics(),
-                FilledButton.icon(
-                  onPressed: () {
-                    Navigator.of(ctx).pop();
-                    unawaited(_openSettings());
-                  },
-                  icon: const Icon(Icons.tune_rounded, size: 18),
-                  label: const Text('前往设置'),
-                ),
-              ],
-            ),
-          );
-        },
+      builder: (_) => AssistantStatusSheet(
+        onOpenSettings: () => unawaited(_openSettings()),
       ),
     );
   }
@@ -403,7 +234,9 @@ class _HomeShellState extends ConsumerState<HomeShell> with WidgetsBindingObserv
     showModalBottomSheet<void>(
       isScrollControlled: true,
       useSafeArea: true,
-      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(26))),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(26)),
+      ),
       context: context,
       builder: (_) => MessageSearchSheet(assistantName: assistantName),
     );
@@ -412,7 +245,9 @@ class _HomeShellState extends ConsumerState<HomeShell> with WidgetsBindingObserv
   void _onChatMenu(String value) {
     switch (value) {
       case 'compact':
-        unawaited(ref.read(chatControllerProvider.notifier).executeCommand('/compact'));
+        unawaited(
+          ref.read(chatControllerProvider.notifier).executeCommand('/compact'),
+        );
       case 'search':
         _openSearch();
       case 'settings':
@@ -426,10 +261,14 @@ class _HomeShellState extends ConsumerState<HomeShell> with WidgetsBindingObserv
       unawaited(NativeBridge.setNotificationMode(value));
     });
     final config = ref.watch(configProvider);
-    final chat = ref.watch(chatControllerProvider);
-    final feed = ref.watch(feedControllerProvider);
-    final activeGoalCount = ref.watch(
-      goalsControllerProvider.select((state) => state.activeCount),
+    final chatHeader = ref.watch(
+      chatControllerProvider.select(
+        (s) => (
+          streaming: s.streaming,
+          activity: s.activity,
+          command: s.command,
+        ),
+      ),
     );
     final archivedGoalCount = ref.watch(
       goalsControllerProvider.select((state) => state.archivedCount),
@@ -443,7 +282,10 @@ class _HomeShellState extends ConsumerState<HomeShell> with WidgetsBindingObserv
       if (nextProfile != null &&
           (prevProfile?.assistantName != nextProfile.assistantName ||
               prevProfile?.avatarUrl != nextProfile.avatarUrl)) {
-        _syncNativeConfig(ref.read(configProvider), nextProfile);
+        _realtimeCoordinator.syncNativeConfig(
+          ref.read(configProvider),
+          nextProfile,
+        );
       }
     });
 
@@ -452,7 +294,7 @@ class _HomeShellState extends ConsumerState<HomeShell> with WidgetsBindingObserv
       final connectionChanged =
           previous.baseUrl != next.baseUrl || previous.token != next.token;
       if (connectionChanged) {
-        _disposeRealtime();
+        _realtimeCoordinator.disconnect();
         ref.read(serverHealthProvider.notifier).reset();
         ref.read(pendingQuoteProvider.notifier).clear();
         ref.read(draftProvider.notifier).clear();
@@ -460,23 +302,29 @@ class _HomeShellState extends ConsumerState<HomeShell> with WidgetsBindingObserv
           ref.read(chatControllerProvider.notifier).resetAndLoad().then((_) {
             if (!mounted) return;
             final current = ref.read(configProvider);
-            if (current.baseUrl == next.baseUrl && current.token == next.token) {
-              _connectRealtime(current);
+            if (current.baseUrl == next.baseUrl &&
+                current.token == next.token) {
+              _realtimeCoordinator.connect(current);
             }
           }),
         );
         unawaited(ref.read(feedControllerProvider.notifier).resetAndLoad());
         unawaited(ref.read(goalsControllerProvider.notifier).resetAndLoad());
       } else {
-        _syncNativeConfig(next, profile);
+        _realtimeCoordinator.syncNativeConfig(next, profile);
       }
     });
 
-    final unread = feed.unreadCount;
-    final hasCompact = ref.watch(commandsProvider).value?.any((c) => c.name == 'compact') ?? false;
+    final hasCompact =
+        ref.watch(commandsProvider).value?.any((c) => c.name == 'compact') ??
+            false;
     final hasActiveSelection = ref.watch(activeTextSelectionProvider);
     final statusBarHeight = MediaQuery.paddingOf(context).top;
-    final hasActiveHint = chat.command.isNotEmpty || chat.activity.isNotEmpty || chat.streaming;
+    final isWide =
+        MediaQuery.sizeOf(context).width >= TalariaLayout.wideBreakpoint;
+    final hasActiveHint = chatHeader.command.isNotEmpty ||
+        chatHeader.activity.isNotEmpty ||
+        chatHeader.streaming;
     final chatTopPadding = statusBarHeight + (hasActiveHint ? 140.0 : 122.0);
     final feedTopPadding = statusBarHeight + 66.0;
     final goalsTopPadding = statusBarHeight + 66.0;
@@ -486,22 +334,95 @@ class _HomeShellState extends ConsumerState<HomeShell> with WidgetsBindingObserv
     final solidEnd = _index == 0
         ? ((statusBarHeight + 22.0) / statusBarScrimHeight).clamp(0.28, 0.52)
         : ((statusBarHeight + 28.0) / statusBarScrimHeight).clamp(0.36, 0.68);
-    double fadeStop(double t) => solidEnd + (1.0 - solidEnd) * t;
     final connectionStatus = ref.watch(serverConnectionStatusProvider);
     final health = ref.watch(serverHealthProvider);
+
+    final Widget mainContent = Stack(
+      children: [
+        Positioned.fill(
+          child: RightSwipeDrawerDetector(
+            enabled: !isWide && !hasActiveSelection,
+            onOpenDrawer: isWide ? null : _openDrawer,
+            child: IndexedStack(
+              index: _index,
+              children: [
+                ChatPage(
+                  topContentPadding: chatTopPadding,
+                  onOpenSettings: () => unawaited(_openSettings()),
+                  onOpenDrawer: isWide ? null : _openDrawer,
+                ),
+                feed_page.FeedPage(
+                  active: _index == 1 && !_drawerOpen,
+                  topContentPadding: feedTopPadding,
+                  onOpenChat: () => _selectTab(0),
+                  onOpenSettings: () => unawaited(_openSettings()),
+                ),
+                GoalsPage(
+                  topContentPadding: goalsTopPadding,
+                  onOpenChat: () => _selectTab(0),
+                ),
+              ],
+            ),
+          ),
+        ),
+        Positioned(
+          top: 0,
+          left: 0,
+          right: 0,
+          child: TopFadeScrim(
+            scrimKey: const ValueKey('top-status-bar-fade'),
+            height: statusBarScrimHeight,
+            solidEnd: solidEnd,
+          ),
+        ),
+        Positioned(
+          top: 0,
+          left: 0,
+          right: 0,
+          child: ShellFloatingTopBar(
+            index: _index,
+            config: config,
+            streaming: chatHeader.streaming,
+            activity: chatHeader.activity,
+            command: chatHeader.command,
+            profile: profile,
+            archivedGoalCount: archivedGoalCount,
+            hasCompact: hasCompact,
+            showDrawerButton: !isWide,
+            onOpenDrawer: _openDrawer,
+            onBackToChat: () => _selectTab(0),
+            onTapAssistant: () => unawaited(_openAssistantManagement()),
+            onChatMenu: _onChatMenu,
+            onRefreshFeed: () =>
+                ref.read(feedControllerProvider.notifier).refresh(),
+            onOpenArchivedGoals: () {
+              _dismissKeyboard();
+              unawaited(
+                AppRoutes.openArchivedGoals(
+                  context,
+                  onOpenChat: () => _selectTab(0),
+                ),
+              );
+            },
+            onChatNewGoal: () {
+              startGoalChatCreation(ref, () => _selectTab(0));
+            },
+          ),
+        ),
+      ],
+    );
 
     return PopScope(
       canPop: _index == 0 || _drawerOpen,
       onPopInvokedWithResult: (didPop, _) {
         if (!didPop && _index != 0) {
-          _dismissKeyboard();
-          setState(() => _index = 0);
+          _selectTab(0);
         }
       },
       child: Scaffold(
         key: _scaffoldKey,
         backgroundColor: p.canvas,
-        drawerEnableOpenDragGesture: !hasActiveSelection,
+        drawerEnableOpenDragGesture: !isWide && !hasActiveSelection,
         drawerEdgeDragWidth: 64,
         onDrawerChanged: (opened) {
           if (opened) _dismissKeyboard();
@@ -509,821 +430,52 @@ class _HomeShellState extends ConsumerState<HomeShell> with WidgetsBindingObserv
             setState(() => _drawerOpen = opened);
           }
         },
-        drawer: _buildDrawer(
-          context,
-          config,
-          unread,
-          activeGoalCount,
-          connectionStatus,
-          health,
-        ),
-        body: Stack(
-          children: [
-            Positioned.fill(
-              child: RawGestureDetector(
-                behavior: HitTestBehavior.translucent,
-                gestures: hasActiveSelection
-                    ? const <Type, GestureRecognizerFactory>{}
-                    : <Type, GestureRecognizerFactory>{
-                        _RightOnlyHorizontalDragGestureRecognizer:
-                            GestureRecognizerFactoryWithHandlers<
-                                _RightOnlyHorizontalDragGestureRecognizer>(
-                          () => _RightOnlyHorizontalDragGestureRecognizer(debugOwner: this),
-                          (_RightOnlyHorizontalDragGestureRecognizer instance) {
-                            instance
-                              ..dragStartBehavior = DragStartBehavior.down
-                              ..onlyAcceptDragOnThreshold = true
-                              ..onStart = (_) {
-                                _drawerSwipeDx = 0.0;
-                                _drawerOpenedInSwipe = false;
-                              }
-                              ..onUpdate = (details) {
-                                _drawerSwipeDx += details.delta.dx;
-                                if (!_drawerOpenedInSwipe && _drawerSwipeDx >= 48.0) {
-                                  _drawerOpenedInSwipe = true;
-                                  _openDrawer();
-                                }
-                              }
-                              ..onEnd = (details) {
-                                final velocity = details.primaryVelocity ?? 0.0;
-                                if (!_drawerOpenedInSwipe &&
-                                    _drawerSwipeDx > 16.0 &&
-                                    velocity > 260.0) {
-                                  _drawerOpenedInSwipe = true;
-                                  _openDrawer();
-                                }
-                                _drawerSwipeDx = 0.0;
-                                _drawerOpenedInSwipe = false;
-                              }
-                              ..onCancel = () {
-                                _drawerSwipeDx = 0.0;
-                                _drawerOpenedInSwipe = false;
-                              };
-                          },
-                        ),
-                      },
-                child: IndexedStack(
-                  index: _index,
-                  children: [
-                    ChatPage(
-                      topContentPadding: chatTopPadding,
-                      onOpenSettings: () => unawaited(_openSettings()),
-                      onOpenDrawer: _openDrawer,
-                    ),
-                    feed_page.FeedPage(
-                      active: _index == 1 && !_drawerOpen,
-                      topContentPadding: feedTopPadding,
-                      onOpenChat: () {
-                        _dismissKeyboard();
-                        setState(() => _index = 0);
-                      },
-                      onOpenSettings: () => unawaited(_openSettings()),
-                    ),
-                    GoalsPage(
-                      topContentPadding: goalsTopPadding,
-                      onOpenChat: () {
-                        _dismissKeyboard();
-                        setState(() => _index = 0);
-                      },
-                    ),
-                  ],
-                ),
-              ),
-            ),
-            // Tight solid top band with a multi-stop eased feather below the header.
-            Positioned(
-              top: 0,
-              left: 0,
-              right: 0,
-              height: statusBarScrimHeight,
-              child: IgnorePointer(
-                child: DecoratedBox(
-                  key: const ValueKey('top-status-bar-fade'),
-                  decoration: BoxDecoration(
-                    gradient: LinearGradient(
-                      begin: Alignment.topCenter,
-                      end: Alignment.bottomCenter,
-                      colors: [
-                        p.canvas,
-                        p.canvas,
-                        p.canvas.withValues(alpha: 0.88),
-                        p.canvas.withValues(alpha: 0.52),
-                        p.canvas.withValues(alpha: 0.18),
-                        p.canvas.withValues(alpha: 0.0),
-                      ],
-                      stops: [
-                        0.0,
-                        solidEnd,
-                        fadeStop(0.30),
-                        fadeStop(0.60),
-                        fadeStop(0.83),
-                        1.0,
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-            ),
-            Positioned(
-              top: 0,
-              left: 0,
-              right: 0,
-              child: _FloatingTopBar(
-                index: _index,
+        drawer: isWide
+            ? null
+            : AppDrawer(
+                selectedIndex: _index,
                 config: config,
-                chat: chat,
-                profile: profile,
-                unreadCount: unread,
-                archivedGoalCount: archivedGoalCount,
-                hasCompact: hasCompact,
-                onOpenDrawer: _openDrawer,
-                onBackToChat: () {
-                  _dismissKeyboard();
-                  setState(() => _index = 0);
-                },
-                onTapAssistant: () {
-                  _dismissKeyboard();
-                  Navigator.of(context).push(MaterialPageRoute<void>(
-                    builder: (_) => SettingsPage.assistant(onStatus: _openAssistantStatusSheet),
-                  ));
-                },
-                onChatMenu: _onChatMenu,
-                onRefreshFeed: () => ref.read(feedControllerProvider.notifier).refresh(),
-                onOpenArchivedGoals: () {
-                  _dismissKeyboard();
-                  unawaited(
-                    Navigator.of(context).push(
-                      MaterialPageRoute<void>(
-                        builder: (_) => ArchivedGoalsPage(
-                          onOpenChat: () {
-                            _dismissKeyboard();
-                            setState(() => _index = 0);
-                          },
-                        ),
+                connectionStatus: connectionStatus,
+                health: health,
+                onSelectTab: _selectTab,
+                onOpenLibrary: () => unawaited(_openLibrary()),
+                onOpenAssistantStatus: _openAssistantStatusSheet,
+                onOpenSettings: () => unawaited(_openSettings()),
+              ),
+        body: isWide
+            ? Row(
+                children: [
+                  SizedBox(
+                    width: TalariaLayout.railWidth,
+                    child: Material(
+                      color: p.elevated,
+                      child: AppNavigationContent(
+                        selectedIndex: _index,
+                        config: config,
+                        connectionStatus: connectionStatus,
+                        health: health,
+                        onSelectTab: _selectTab,
+                        onOpenLibrary: () => unawaited(_openLibrary()),
+                        onOpenAssistantStatus: _openAssistantStatusSheet,
+                        onOpenSettings: () => unawaited(_openSettings()),
                       ),
                     ),
-                  );
-                },
-                onChatNewGoal: () {
-                  startGoalChatCreation(ref, () {
-                    _dismissKeyboard();
-                    setState(() => _index = 0);
-                  });
-                },
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildDrawer(
-    BuildContext context,
-    AppConfig config,
-    int unread,
-    int activeGoalCount,
-    ServerConnectionStatus connectionStatus,
-    ServerHealthStatus health,
-  ) {
-    final p = context.talaria;
-    final textTheme = Theme.of(context).textTheme;
-    final statusColor = switch (connectionStatus) {
-      ServerConnectionStatus.online => p.success,
-      ServerConnectionStatus.degraded => p.warning,
-      ServerConnectionStatus.offline => p.textSubtle,
-    };
-    final statusTitle = serverConnectionTitle(connectionStatus, configured: config.isConfigured);
-    final statusDetail = serverConnectionAnomalyDetail(
-      connectionStatus,
-      health,
-      configured: config.isConfigured,
-    );
-    void go(int index) {
-      _dismissKeyboard();
-      Navigator.of(context).pop();
-      setState(() => _index = index);
-    }
-
-    return Drawer(
-      width: 300,
-      backgroundColor: p.elevated,
-      surfaceTintColor: Colors.transparent,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.horizontal(right: Radius.circular(30)),
-      ),
-      child: SafeArea(
-        child: Column(
-          children: [
-            Expanded(
-              child: ListView(
-                padding: const EdgeInsets.fromLTRB(14, 18, 14, 12),
-                children: [
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(8, 2, 8, 20),
-                    child: Row(
-                      children: [
-                        const TalariaAppBadge(size: 44),
-                        const SizedBox(width: 13),
-                        Expanded(
-                          child: Text(
-                            'Talaria',
-                            style: textTheme.titleLarge?.copyWith(
-                              fontWeight: FontWeight.w800,
-                              letterSpacing: -0.4,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
                   ),
-                  _DrawerItem(
-                    icon: Icons.chat_bubble_rounded,
-                    inactiveIcon: Icons.chat_bubble_outline_rounded,
-                    label: '对话',
-                    selected: _index == 0,
-                    onTap: () => go(0),
-                  ),
-                  _DrawerItem(
-                    icon: Icons.dynamic_feed_rounded,
-                    inactiveIcon: Icons.dynamic_feed_outlined,
-                    label: '动态',
-                    badge: unread,
-                    selected: _index == 1,
-                    onTap: () => go(1),
-                  ),
-                  _DrawerItem(
-                    icon: Icons.flag_rounded,
-                    inactiveIcon: Icons.flag_outlined,
-                    label: '目标',
-                    badge: activeGoalCount,
-                    selected: _index == 2,
-                    onTap: () => go(2),
-                  ),
-                  _DrawerItem(
-                    icon: Icons.folder_rounded,
-                    inactiveIcon: Icons.folder_outlined,
-                    label: '资源库',
-                    enabled: config.isConfigured,
-                    onTap: _openLibrary,
-                  ),
-                ],
-              ),
-            ),
-            InkWell(onTap: () {
-              Navigator.pop(context);
-              _openAssistantStatusSheet();
-            }, child: Padding(
-              padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
-              child: Row(
-                children: [
+                  VerticalDivider(width: 1, thickness: 1, color: p.hairline),
                   Expanded(
-                    child: Row(
-                      children: [
-                        StatusDot(
-                          color: statusColor,
-                          size: 8,
-                          pulse: connectionStatus == ServerConnectionStatus.online,
+                    child: Center(
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(
+                          maxWidth: TalariaLayout.contentMaxWidth + 60,
                         ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Text(
-                                statusTitle,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: textTheme.labelMedium?.copyWith(
-                                  color: p.textPrimary,
-                                  fontWeight: FontWeight.w700,
-                                ),
-                              ),
-                              if (statusDetail != null) Text(statusDetail,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: textTheme.labelSmall?.copyWith(
-                                  color: p.textSubtle,
-                                  fontSize: 10.5,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ],
+                        child: mainContent,
+                      ),
                     ),
-                  ),
-                  const SizedBox(width: 8),
-                  FloatingCircleButton(
-                    tooltip: '设置',
-                    size: 44,
-                    icon: const Icon(Icons.settings_outlined),
-                    onPressed: () {
-                      Navigator.of(context).pop();
-                      unawaited(_openSettings());
-                    },
                   ),
                 ],
-              ),
-            )),
-          ],
-        ),
+              )
+            : mainContent,
       ),
     );
-  }
-}
-
-class _FloatingTopBar extends StatelessWidget {
-  const _FloatingTopBar({
-    required this.index,
-    required this.config,
-    required this.chat,
-    required this.profile,
-    required this.unreadCount,
-    required this.archivedGoalCount,
-    required this.hasCompact,
-    required this.onOpenDrawer,
-    required this.onBackToChat,
-    required this.onTapAssistant,
-    required this.onChatMenu,
-    required this.onRefreshFeed,
-    required this.onOpenArchivedGoals,
-    required this.onChatNewGoal,
-  });
-
-  final int index;
-  final AppConfig config;
-  final ChatState chat;
-  final ProfileInfo? profile;
-  final int unreadCount;
-  final int archivedGoalCount;
-  final bool hasCompact;
-  final VoidCallback onOpenDrawer;
-  final VoidCallback onBackToChat;
-  final VoidCallback onTapAssistant;
-  final ValueChanged<String> onChatMenu;
-  final VoidCallback onRefreshFeed;
-  final VoidCallback onOpenArchivedGoals;
-  final VoidCallback onChatNewGoal;
-
-  static const double _avatarSize = 82.0;
-  static const double _chatButtonSize = 46.0;
-  // FloatingCircleButton has a 48px hit box centered around a 46px visible circle,
-  // leaving a 1px vertical inset above the visible circle edge.
-  static const double _visibleButtonTopInset = (48.0 - _chatButtonSize) / 2;
-
-  @override
-  Widget build(BuildContext context) {
-    final textTheme = Theme.of(context).textTheme;
-    final isChat = index == 0;
-
-    return SafeArea(
-      bottom: false,
-      child: Padding(
-        padding: EdgeInsets.fromLTRB(16, 8, 16, isChat ? 4 : 8),
-        child: Row(
-          crossAxisAlignment: isChat ? CrossAxisAlignment.start : CrossAxisAlignment.center,
-          children: [
-            isChat
-                ? FloatingCircleButton(
-                    tooltip: '打开导航',
-                    size: _chatButtonSize,
-                    showBadge: unreadCount > 0,
-                    onPressed: onOpenDrawer,
-                    icon: const MinimalMenuIcon(),
-                  )
-                : FloatingCircleButton(
-                    tooltip: '返回',
-                    onPressed: onBackToChat,
-                    icon: const Icon(Icons.arrow_back_ios_new_rounded, size: 18),
-                  ),
-            Expanded(
-              child: Center(
-                child: switch (index) {
-                  0 => _AssistantHeroIdentity(
-                      config: config,
-                      chat: chat,
-                      profile: profile,
-                      avatarSize: _avatarSize,
-                      topInset: _visibleButtonTopInset,
-                      onTap: onTapAssistant,
-                    ),
-                  1 => Text(
-                      '动态',
-                      style: textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
-                    ),
-                  _ => Text(
-                      '目标',
-                      style: textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
-                    ),
-                },
-              ),
-            ),
-            isChat
-                ? _FloatingMenuButton(
-                    size: _chatButtonSize,
-                    hasCompact: hasCompact,
-                    onSelected: onChatMenu,
-                  )
-                : index == 1
-                    ? FloatingCircleButton(
-                        tooltip: '刷新动态',
-                        onPressed: onRefreshFeed,
-                        icon: const Icon(Icons.refresh_rounded),
-                      )
-                    : _GoalsTopMenuButton(
-                        archivedCount: archivedGoalCount,
-                        onOpenArchived: onOpenArchivedGoals,
-                        onChatNewGoal: onChatNewGoal,
-                      ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _GoalsTopMenuButton extends StatelessWidget {
-  const _GoalsTopMenuButton({
-    required this.archivedCount,
-    required this.onOpenArchived,
-    required this.onChatNewGoal,
-  });
-
-  final int archivedCount;
-  final VoidCallback onOpenArchived;
-  final VoidCallback onChatNewGoal;
-
-  @override
-  Widget build(BuildContext context) {
-    final p = context.talaria;
-    final dark = Theme.of(context).brightness == Brightness.dark;
-    return SizedBox(
-      width: 48,
-      height: 48,
-      child: PopupMenuButton<String>(
-        key: const ValueKey('goals-top-menu'),
-        tooltip: '目标操作',
-        padding: EdgeInsets.zero,
-        onSelected: (value) {
-          if (value == 'archived') {
-            onOpenArchived();
-          } else if (value == 'chat_new') {
-            onChatNewGoal();
-          }
-        },
-        child: Center(
-          child: Container(
-            width: 42,
-            height: 42,
-            decoration: BoxDecoration(
-              color: p.elevated,
-              shape: BoxShape.circle,
-              border: dark
-                  ? Border.all(
-                      color: Colors.white.withValues(alpha: 0.09),
-                      width: 0.75,
-                    )
-                  : null,
-              boxShadow: p.pillShadow,
-            ),
-            child: Icon(Icons.more_horiz_rounded, color: p.textPrimary, size: 20),
-          ),
-        ),
-        itemBuilder: (_) => [
-          PopupMenuItem(
-            value: 'archived',
-            child: Row(
-              children: [
-                const Icon(Icons.archive_outlined, size: 19),
-                const SizedBox(width: 10),
-                Text('已归档目标 ($archivedCount)'),
-              ],
-            ),
-          ),
-          const PopupMenuItem(
-            value: 'chat_new',
-            child: Row(
-              children: [
-                Icon(Icons.auto_awesome_outlined, size: 19),
-                SizedBox(width: 10),
-                Text('和助手聊新目标'),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _FloatingMenuButton extends StatelessWidget {
-  const _FloatingMenuButton({
-    required this.hasCompact,
-    required this.onSelected,
-    this.size = 46.0,
-  });
-
-  final bool hasCompact;
-  final ValueChanged<String> onSelected;
-  final double size;
-
-  @override
-  Widget build(BuildContext context) {
-    final p = context.talaria;
-    final dark = Theme.of(context).brightness == Brightness.dark;
-    final hitSize = size < 48 ? 48.0 : size;
-    return SizedBox(
-      width: hitSize,
-      height: hitSize,
-      child: PopupMenuButton<String>(
-        tooltip: '会话操作',
-        padding: EdgeInsets.zero,
-        onSelected: onSelected,
-        child: Center(
-          child: Container(
-            width: size,
-            height: size,
-            decoration: BoxDecoration(
-              color: p.elevated,
-              shape: BoxShape.circle,
-              border: dark
-                  ? Border.all(
-                      color: Colors.white.withValues(alpha: 0.09),
-                      width: 0.75,
-                    )
-                  : null,
-              boxShadow: p.pillShadow,
-            ),
-            child: Icon(Icons.more_horiz_rounded, color: p.textPrimary, size: 20),
-          ),
-        ),
-        itemBuilder: (_) => [
-          if (hasCompact)
-            const PopupMenuItem(
-              value: 'compact',
-              child: Row(
-                children: [Icon(Icons.compress_rounded, size: 19), SizedBox(width: 10), Text('压缩上下文')],
-              ),
-            ),
-          const PopupMenuItem(
-            value: 'search',
-            child: Row(
-              children: [Icon(Icons.manage_search_rounded, size: 19), SizedBox(width: 10), Text('搜索历史消息')],
-            ),
-          ),
-          const PopupMenuDivider(),
-          const PopupMenuItem(
-            value: 'settings',
-            child: Row(children: [Icon(Icons.tune_rounded, size: 19), SizedBox(width: 10), Text('设置')]),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-/// Centered circular assistant avatar with a tucked badge-style name pill below.
-class _AssistantHeroIdentity extends StatelessWidget {
-  const _AssistantHeroIdentity({
-    required this.config,
-    required this.chat,
-    required this.profile,
-    required this.avatarSize,
-    required this.topInset,
-    required this.onTap,
-  });
-
-  final AppConfig config;
-  final ChatState chat;
-  final ProfileInfo? profile;
-  final double avatarSize;
-  final double topInset;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final p = context.talaria;
-    final textTheme = Theme.of(context).textTheme;
-    final name = effectiveAssistantName(config, profile);
-    final avatar = effectiveAssistantAvatar(config, profile);
-
-    final activeHint = chat.command.isNotEmpty
-        ? '执行 ${chat.command}'
-        : chat.activity.isNotEmpty
-            ? chat.activity
-            : chat.streaming
-                ? '思考中…'
-                : null;
-
-    return Semantics(
-      button: true,
-      label: '管理助手 $name',
-      child: Material(
-        color: Colors.transparent,
-        borderRadius: BorderRadius.circular(24),
-        child: InkWell(
-          borderRadius: BorderRadius.circular(24),
-          onTap: onTap,
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 216, minHeight: 48),
-            child: Padding(
-              padding: EdgeInsets.fromLTRB(6, topInset, 6, 2),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Stack(
-                    alignment: Alignment.topCenter,
-                    children: [
-                      AssistantAvatar(
-                        avatarUrl: avatar,
-                        size: avatarSize,
-                        thinking: chat.streaming,
-                        elevated: true,
-                        circular: true,
-                      ),
-                      Padding(
-                        padding: EdgeInsets.only(top: avatarSize - 10),
-                        child: Container(
-                          key: const ValueKey('hero-name-pill'),
-                          constraints: const BoxConstraints(maxWidth: 200),
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 16,
-                            vertical: 5.5,
-                          ),
-                          decoration: BoxDecoration(
-                            color: p.elevated,
-                            border: Theme.of(context).brightness == Brightness.dark
-                                ? Border.all(color: p.hairline)
-                                : null,
-                            borderRadius: BorderRadius.circular(999),
-                            boxShadow: p.pillShadow,
-                          ),
-                          child: Text(
-                            name,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: textTheme.titleSmall?.copyWith(
-                              fontSize: 14,
-                              color: p.textPrimary,
-                              fontWeight: FontWeight.w700,
-                              height: 1.15,
-                              letterSpacing: -0.1,
-                            ),
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                  if (activeHint != null)
-                    Padding(
-                      padding: const EdgeInsets.only(top: 3),
-                      child: Text(
-                        activeHint,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: textTheme.labelSmall?.copyWith(
-                          color: p.accent,
-                          fontSize: 11,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                    ),
-                ],
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _InfoRow extends StatelessWidget {
-  const _InfoRow({required this.label, required this.value});
-
-  final String label;
-  final String value;
-
-  @override
-  Widget build(BuildContext context) {
-    final p = context.talaria;
-    return Row(
-      children: [
-        Text(label, style: Theme.of(context).textTheme.bodySmall?.copyWith(color: p.textMuted)),
-        const SizedBox(width: 12),
-        Expanded(
-          child: Text(
-            value,
-            textAlign: TextAlign.right,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                  color: p.textPrimary,
-                  fontWeight: FontWeight.w600,
-                ),
-          ),
-        ),
-      ],
-    );
-  }
-}
-
-class _DrawerItem extends StatelessWidget {
-  const _DrawerItem({
-    required this.icon,
-    required this.inactiveIcon,
-    required this.label,
-    this.badge = 0,
-    this.selected = false,
-    this.enabled = true,
-    this.onTap,
-  });
-
-  final IconData icon;
-  final IconData inactiveIcon;
-  final String label;
-  final int badge;
-  final bool selected;
-  final bool enabled;
-  final VoidCallback? onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final p = context.talaria;
-    final textTheme = Theme.of(context).textTheme;
-    final fg = !enabled
-        ? p.textSubtle.withValues(alpha: 0.72)
-        : selected
-            ? p.accent
-            : p.textPrimary;
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 2),
-      child: Material(
-        color: selected ? p.accentSoft : Colors.transparent,
-        borderRadius: BorderRadius.circular(16),
-        child: InkWell(
-          borderRadius: BorderRadius.circular(16),
-          onTap: enabled ? onTap : null,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
-            child: Row(
-              children: [
-                Icon(selected ? icon : inactiveIcon, size: 20, color: fg),
-                const SizedBox(width: 13),
-                Expanded(
-                  child: Text(
-                    label,
-                    style: textTheme.labelLarge?.copyWith(
-                      color: fg,
-                      fontWeight: selected ? FontWeight.w700 : FontWeight.w600,
-                    ),
-                  ),
-                ),
-                if (badge > 0)
-                  Container(
-                    constraints: const BoxConstraints(minWidth: 22),
-                    padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                    decoration: BoxDecoration(
-                      gradient: TalariaBrandColors.wingActionGradient,
-                      borderRadius: BorderRadius.circular(999),
-                    ),
-                    child: Text(
-                      badge > 99 ? '99+' : '$badge',
-                      textAlign: TextAlign.center,
-                      style: textTheme.labelSmall?.copyWith(
-                        color: Colors.white,
-                        fontWeight: FontWeight.w700,
-                        fontFeatures: const [FontFeature.tabularFigures()],
-                      ),
-                    ),
-                  ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-/// Accepts only rightward horizontal drags so users can swipe right anywhere
-/// on the main screen (outside Android's edge back-gesture zone) to open the
-/// navigation drawer without competing with leftward swipe-to-quote gestures.
-class _RightOnlyHorizontalDragGestureRecognizer extends HorizontalDragGestureRecognizer {
-  _RightOnlyHorizontalDragGestureRecognizer({super.debugOwner});
-
-  @override
-  bool hasSufficientGlobalDistanceToAccept(
-    PointerDeviceKind pointerDeviceKind,
-    double? deviceTouchSlop,
-  ) {
-    final slop = computeHitSlop(pointerDeviceKind, gestureSettings);
-    if (globalDistanceMoved < -slop * 0.5) {
-      resolve(GestureDisposition.rejected);
-      return false;
-    }
-    return globalDistanceMoved > slop;
   }
 }

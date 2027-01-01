@@ -370,7 +370,7 @@ void main() {
     });
   }
 
-  testWidgets('module summaries load before slow models', (tester) async {
+  testWidgets('module lists load independently of slow models without eager entry fetches', (tester) async {
     SharedPreferences.setMockInitialValues({});
     final prefs = await SharedPreferences.getInstance();
     final api = _ModelApi()..slowModel = Completer<void>();
@@ -382,9 +382,12 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
     await tester.tap(find.text('Hermes').first);
     await tester.pumpAndSettle();
-    expect(find.text('1 个外部服务'), findsOneWidget);
-    expect(find.text('已启用 1'), findsOneWidget);
-    expect(find.text('已启用 0'), findsOneWidget);
+    // Assistant settings entry rows omit live current-option values and open cleanly.
+    expect(find.text('1 个外部服务'), findsNothing);
+    expect(find.text('已启用 1'), findsNothing);
+    await tester.tap(find.text('技能'));
+    await tester.pumpAndSettle();
+    expect(find.text('Demo'), findsOneWidget);
     api.slowModel!.complete();
     await tester.pumpAndSettle();
   });

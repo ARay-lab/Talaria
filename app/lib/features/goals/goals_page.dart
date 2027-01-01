@@ -4,30 +4,14 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/error_format.dart';
-import '../../core/brand.dart';
+import '../../core/formatting/formatters.dart';
 import '../../core/models.dart';
+import '../../core/navigation/app_routes.dart';
 import '../../core/providers.dart';
-import '../../core/theme.dart';
-import '../../core/ui_primitives.dart';
-import 'goal_detail_page.dart';
+import '../../design_system/design_system.dart';
 
-String formatGoalRelativeTime(String? raw) {
-  if (raw == null || raw.trim().isEmpty) return '';
-  final parsed = DateTime.tryParse(raw);
-  if (parsed == null) return '';
-  final local = parsed.toLocal();
-  final diff = DateTime.now().difference(local);
-  if (diff.isNegative && diff.inMinutes > -2) return '刚刚';
-  if (diff.inSeconds < 60) return '刚刚';
-  if (diff.inMinutes < 60) return '${diff.inMinutes} 分钟前';
-  if (diff.inHours < 24) return '${diff.inHours} 小时前';
-  if (diff.inDays < 7) return '${diff.inDays} 天前';
-  String two(int n) => n.toString().padLeft(2, '0');
-  if (local.year == DateTime.now().year) {
-    return '${local.month}月${local.day}日';
-  }
-  return '${local.year}-${two(local.month)}-${two(local.day)}';
-}
+String formatGoalRelativeTime(String? raw) =>
+    formatRelativeTimestamp(raw, spaced: true);
 
 String goalMarkdownPreview(String raw, {int maxLength = 120}) {
   final cleaned = raw
@@ -68,31 +52,14 @@ void quoteGoalToChat(WidgetRef ref, GoalItem item, VoidCallback? onOpenChat) {
 Future<bool> confirmDeleteGoalDialog(
   BuildContext context, {
   required String title,
-}) async {
-  final result = await showDialog<bool>(
-    context: context,
-    builder: (ctx) {
-      final p = ctx.talaria;
-      return AlertDialog(
-        backgroundColor: p.elevated,
-        title: Text('删除「$title」？'),
-        content: const Text('目标下的所有时间线动态都会一并删除，无法恢复。'),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(false),
-            child: const Text('取消'),
-          ),
-          TextButton(
-            style: TextButton.styleFrom(foregroundColor: p.danger),
-            onPressed: () => Navigator.of(ctx).pop(true),
-            child: const Text('删除'),
-          ),
-        ],
-      );
-    },
-  );
-  return result == true;
-}
+}) =>
+    showTalariaConfirmDialog(
+      context,
+      title: '删除「$title」？',
+      content: '目标下的所有时间线动态都会一并删除，无法恢复。',
+      confirmLabel: '删除',
+      destructive: true,
+    );
 
 class GoalsPage extends ConsumerStatefulWidget {
   const GoalsPage({
@@ -111,14 +78,11 @@ class GoalsPage extends ConsumerStatefulWidget {
 class _GoalsPageState extends ConsumerState<GoalsPage> {
   Future<void> _openDetail(GoalItem item) async {
     ScaffoldMessenger.maybeOf(context)?.hideCurrentSnackBar();
-    await Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        builder: (_) => GoalDetailPage(
-          goalId: item.id,
-          initial: item,
-          onOpenChat: widget.onOpenChat,
-        ),
-      ),
+    await AppRoutes.openGoalDetail(
+      context,
+      goalId: item.id,
+      initial: item,
+      onOpenChat: widget.onOpenChat,
     );
   }
 
@@ -217,7 +181,8 @@ class _GoalsPageState extends ConsumerState<GoalsPage> {
                       return _GoalCard(
                         key: ValueKey('goal-card-${item.id}'),
                         item: item,
-                        onTap: () => quoteGoalToChat(ref, item, widget.onOpenChat),
+                        onTap: () => unawaited(_openDetail(item)),
+                        onChat: () => quoteGoalToChat(ref, item, widget.onOpenChat),
                         onViewDetail: () => unawaited(_openDetail(item)),
                         onToggleMute: () => unawaited(_toggleMute(item)),
                         onArchiveOrRestore: () => unawaited(_archiveGoal(item)),
@@ -259,14 +224,11 @@ class _ArchivedGoalsPageState extends ConsumerState<ArchivedGoalsPage> {
   }
 
   Future<void> _openDetail(GoalItem item) async {
-    await Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        builder: (_) => GoalDetailPage(
-          goalId: item.id,
-          initial: item,
-          onOpenChat: widget.onOpenChat,
-        ),
-      ),
+    await AppRoutes.openGoalDetail(
+      context,
+      goalId: item.id,
+      initial: item,
+      onOpenChat: widget.onOpenChat,
     );
   }
 
@@ -295,58 +257,17 @@ class _ArchivedGoalsPageState extends ConsumerState<ArchivedGoalsPage> {
   @override
   Widget build(BuildContext context) {
     final state = ref.watch(goalsControllerProvider);
-    final p = context.talaria;
-    final textTheme = Theme.of(context).textTheme;
     final items = state.archivedItems;
     final bottomInset = MediaQuery.viewPaddingOf(context).bottom;
 
-    return Scaffold(
-      backgroundColor: p.canvas,
+    return TalariaSubpageScaffold(
+      title: '已归档目标',
       body: Column(
         children: [
-          SafeArea(
-            bottom: false,
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(16, 8, 16, 10),
-              child: Row(
-                children: [
-                  FloatingCircleButton(
-                    tooltip: '返回',
-                    onPressed: () => Navigator.of(context).maybePop(),
-                    icon: const Icon(Icons.arrow_back_ios_new_rounded, size: 18),
-                  ),
-                  Expanded(
-                    child: Center(
-                      child: Text(
-                        '已归档目标',
-                        style: textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 48),
-                ],
-              ),
-            ),
-          ),
           if (state.archivedError != null)
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      '归档加载失败：${state.archivedError}',
-                      maxLines: 3,
-                      overflow: TextOverflow.ellipsis,
-                      style: textTheme.bodySmall?.copyWith(color: p.danger),
-                    ),
-                  ),
-                  TextButton(
-                    onPressed: () => ref.read(goalsControllerProvider.notifier).loadArchived(),
-                    child: const Text('重试'),
-                  ),
-                ],
-              ),
+            TalariaFloatingBanner(
+              message: '归档加载失败：${state.archivedError}',
+              onRetry: () => ref.read(goalsControllerProvider.notifier).loadArchived(),
             ),
           Expanded(
             child: RefreshIndicator(
@@ -361,40 +282,12 @@ class _ArchivedGoalsPageState extends ConsumerState<ArchivedGoalsPage> {
                           const Center(
                             child: TalariaWingMark(size: 36, animated: true),
                           )
-                        else if (state.archivedError == null) ...[
-                          Center(
-                            child: Container(
-                              width: 56,
-                              height: 56,
-                              decoration: BoxDecoration(
-                                color: p.surfaceSoft,
-                                shape: BoxShape.circle,
-                              ),
-                              child: Icon(
-                                Icons.archive_outlined,
-                                size: 26,
-                                color: p.textSubtle,
-                              ),
-                            ),
+                        else if (state.archivedError == null)
+                          const TalariaEmptyState(
+                            icon: Icons.archive_outlined,
+                            title: '还没有归档的目标',
+                            subtitle: '告一段落或长期封存的目标会安静地留在这里。',
                           ),
-                          const SizedBox(height: 16),
-                          Text(
-                            '还没有归档的目标',
-                            textAlign: TextAlign.center,
-                            style: textTheme.titleMedium?.copyWith(
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                          const SizedBox(height: 6),
-                          Text(
-                            '告一段落或长期封存的目标会安静地留在这里。',
-                            textAlign: TextAlign.center,
-                            style: textTheme.bodySmall?.copyWith(
-                              color: p.textMuted,
-                              height: 1.55,
-                            ),
-                          ),
-                        ],
                       ],
                     )
                   : ListView.builder(
@@ -429,46 +322,16 @@ class _GoalsEmptyState extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final p = context.talaria;
-    final textTheme = Theme.of(context).textTheme;
-    return Column(
-      children: [
-        Container(
-          width: 58,
-          height: 58,
-          decoration: BoxDecoration(
-            color: p.surfaceSoft,
-            shape: BoxShape.circle,
-          ),
-          child: Icon(
-            Icons.flag_outlined,
-            size: 27,
-            color: p.textSubtle,
-          ),
-        ),
-        const SizedBox(height: 16),
-        Text(
-          '还没有进行中的目标',
-          textAlign: TextAlign.center,
-          style: textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
-        ),
-        const SizedBox(height: 6),
-        Text(
-          '不用填表单，和助手自然聊起一个长期想坚持的方向就好。',
-          textAlign: TextAlign.center,
-          style: textTheme.bodySmall?.copyWith(
-            color: p.textMuted,
-            height: 1.6,
-          ),
-        ),
-        const SizedBox(height: 22),
-        FilledButton.icon(
-          key: const ValueKey('goals-empty-chat-button'),
-          onPressed: onChatCreate,
-          icon: const Icon(Icons.auto_awesome_rounded, size: 17),
-          label: const Text('和助手聊着建立新目标'),
-        ),
-      ],
+    return TalariaEmptyState(
+      icon: Icons.flag_outlined,
+      title: '还没有进行中的目标',
+      subtitle: '不用填表单，和助手自然聊起一个长期想坚持的方向就好。',
+      action: FilledButton.icon(
+        key: const ValueKey('goals-empty-chat-button'),
+        onPressed: onChatCreate,
+        icon: const Icon(Icons.auto_awesome_rounded, size: 17),
+        label: const Text('和助手聊着建立新目标'),
+      ),
     );
   }
 }
@@ -481,12 +344,14 @@ class _GoalCard extends StatelessWidget {
     required this.onViewDetail,
     required this.onArchiveOrRestore,
     required this.onDelete,
+    this.onChat,
     this.onToggleMute,
     this.archived = false,
   });
 
   final GoalItem item;
   final VoidCallback onTap;
+  final VoidCallback? onChat;
   final VoidCallback onViewDetail;
   final VoidCallback? onToggleMute;
   final VoidCallback onArchiveOrRestore;
@@ -499,19 +364,11 @@ class _GoalCard extends StatelessWidget {
     final textTheme = Theme.of(context).textTheme;
     final timelineLogs = item.recentLogs.take(2).toList(growable: false);
 
-    return Container(
+    return TalariaSurfaceCard(
       margin: const EdgeInsets.only(bottom: 12),
-      decoration: BoxDecoration(
-        color: p.elevated,
-        borderRadius: BorderRadius.circular(22),
-        border: Border.all(color: p.hairline),
-        boxShadow: p.cardShadow,
-      ),
       child: Material(
         color: Colors.transparent,
-        borderRadius: BorderRadius.circular(22),
         child: InkWell(
-          borderRadius: BorderRadius.circular(22),
           onTap: onTap,
           child: Padding(
             padding: const EdgeInsets.fromLTRB(16, 14, 8, 14),
@@ -558,6 +415,23 @@ class _GoalCard extends StatelessWidget {
                         ],
                       ),
                     ),
+                    if (!archived && onChat != null)
+                      SizedBox(
+                        width: 34,
+                        height: 32,
+                        child: IconButton(
+                          key: ValueKey('goal-card-chat-${item.id}'),
+                          tooltip: '和助手聊聊',
+                          padding: EdgeInsets.zero,
+                          visualDensity: VisualDensity.compact,
+                          onPressed: onChat,
+                          icon: Icon(
+                            Icons.chat_bubble_outline_rounded,
+                            size: 17,
+                            color: p.accent,
+                          ),
+                        ),
+                      ),
                     SizedBox(
                       width: 36,
                       height: 32,
@@ -636,7 +510,7 @@ class _GoalCard extends StatelessWidget {
                   Padding(
                     padding: const EdgeInsets.only(left: 16, right: 8),
                     child: Text(
-                      archived ? '暂无动态记录' : '点击即可与助手聊聊进展',
+                      archived ? '暂无动态记录' : '点按查看进展，或右上角与助手聊聊',
                       style: textTheme.bodySmall?.copyWith(
                         color: p.textSubtle,
                         fontSize: 13,

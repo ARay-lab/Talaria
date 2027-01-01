@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../core/media_cache.dart';
@@ -41,7 +42,12 @@ class OpenUIChoiceRow extends StatelessWidget {
         strokeWidth: selected ? 1.5 : 1.3,
         borderColor: selected ? p.accent : p.dashedStroke,
         backgroundColor: selected ? p.accentSoft : Colors.transparent,
-        onTap: enabled ? onTap : null,
+        onTap: enabled
+            ? () {
+                unawaited(HapticFeedback.selectionClick());
+                onTap();
+              }
+            : null,
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 13),
           child: Row(
@@ -295,12 +301,7 @@ class _OpenUIRendererState extends State<OpenUIRenderer> {
   /// Layer-2 surface fill for atomic display blocks (Metric, KeyValue, Table,
   /// Progress, List, LinkCard) so visual depth never exceeds 2 layers.
   Color _atomFillColor(BuildContext context, TalariaPalette p) {
-    if (_isBubbleFused) {
-      return Theme.of(context).brightness == Brightness.dark
-          ? const Color(0xFF232A47)
-          : p.elevated;
-    }
-    return p.surfaceSoft;
+    return _isBubbleFused ? p.atomSurface : p.surfaceSoft;
   }
 
   Border? _atomBorder(BuildContext context, TalariaPalette p) {

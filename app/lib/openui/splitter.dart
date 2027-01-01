@@ -549,7 +549,18 @@ OpenUISplitResult splitOpenUIDocument(
   );
 }
 
+final Expando<ResolvedMessageContent> _splitMessageOpenUICache =
+    Expando<ResolvedMessageContent>('splitMessageOpenUI');
+
 ResolvedMessageContent splitMessageOpenUI(Message message) {
+  final cached = _splitMessageOpenUICache[message];
+  if (cached != null) return cached;
+  final computed = _computeSplitMessageOpenUI(message);
+  _splitMessageOpenUICache[message] = computed;
+  return computed;
+}
+
+ResolvedMessageContent _computeSplitMessageOpenUI(Message message) {
   final blocks = message.contentBlocks;
   if (blocks.any((b) => (b.isMarkdown && b.content.trim().isNotEmpty) ||
       (b.isOpenUI && b.dsl.trim().isNotEmpty))) {

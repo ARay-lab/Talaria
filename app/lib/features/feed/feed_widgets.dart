@@ -6,27 +6,16 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../core/media_cache.dart';
 import '../../core/brand.dart';
+import '../../core/formatting/formatters.dart';
 import '../../core/links.dart';
 import '../../core/models.dart';
 import '../../core/theme.dart';
+import '../../design_system/topic_colors.dart';
 import '../chat/image_preview.dart';
 import '../chat/markdown_view.dart';
 
-String formatFeedRelativeTime(String createdAt, {DateTime? now}) {
-  final parsed = DateTime.tryParse(createdAt);
-  if (parsed == null) return '';
-  final local = parsed.toLocal();
-  final current = (now ?? DateTime.now()).toLocal();
-  final diff = current.difference(local);
-  if (diff.isNegative || diff.inSeconds < 60) return '刚刚';
-  if (diff.inMinutes < 60) return '${diff.inMinutes}分钟前';
-  if (diff.inHours < 24) return '${diff.inHours}小时前';
-  final today = DateTime(current.year, current.month, current.day);
-  final thatDay = DateTime(local.year, local.month, local.day);
-  if (today.difference(thatDay).inDays == 1) return '昨天';
-  String two(int n) => n.toString().padLeft(2, '0');
-  return '${two(local.month)}-${two(local.day)}';
-}
+String formatFeedRelativeTime(String createdAt, {DateTime? now}) =>
+    formatRelativeTimestamp(createdAt, now: now, spaced: false);
 
 enum _TopicCategory {
   health,
@@ -127,31 +116,20 @@ IconData feedTopicIcon(String? topic) {
   TalariaPalette p,
   Brightness brightness,
 ) {
-  final dark = brightness == Brightness.dark;
-  return switch (_classifyFeedTopic(topic)) {
-    _TopicCategory.health || _TopicCategory.sport => dark
-        ? (const Color(0xFF6EE7B7), const Color(0x1E34D399))
-        : (const Color(0xFF1F6E50), const Color(0x161F6E50)),
-    _TopicCategory.ai => dark
-        ? (const Color(0xFFB4A3FF), const Color(0x228466FF))
-        : (const Color(0xFF5340B8), const Color(0x145340B8)),
-    _TopicCategory.tech || _TopicCategory.homelab => dark
-        ? (const Color(0xFF7CC4FA), const Color(0x1E38BDF8))
-        : (const Color(0xFF235D9F), const Color(0x14235D9F)),
-    _TopicCategory.finance => dark
-        ? (const Color(0xFFF3C97A), const Color(0x1EEAB308))
-        : (const Color(0xFF8A5A12), const Color(0x168A5A12)),
-    _TopicCategory.life || _TopicCategory.food || _TopicCategory.travel => dark
-        ? (const Color(0xFFF4A896), const Color(0x1EF97316))
-        : (const Color(0xFF964B38), const Color(0x15964B38)),
-    _TopicCategory.reading || _TopicCategory.learn => dark
-        ? (const Color(0xFF67D5C7), const Color(0x1E14B8A6))
-        : (const Color(0xFF1D6B68), const Color(0x151D6B68)),
-    _TopicCategory.news || _TopicCategory.work => dark
-        ? (const Color(0xFFB6C2DA), const Color(0x1E94A3B8))
-        : (const Color(0xFF475569), const Color(0x14475569)),
-    _TopicCategory.other => (p.textMuted, p.surfaceSoft),
+  final tone = switch (_classifyFeedTopic(topic)) {
+    _TopicCategory.health || _TopicCategory.sport => TalariaTopicTone.emerald,
+    _TopicCategory.ai => TalariaTopicTone.violet,
+    _TopicCategory.tech || _TopicCategory.homelab => TalariaTopicTone.azure,
+    _TopicCategory.finance => TalariaTopicTone.amber,
+    _TopicCategory.life ||
+    _TopicCategory.food ||
+    _TopicCategory.travel =>
+      TalariaTopicTone.coral,
+    _TopicCategory.reading || _TopicCategory.learn => TalariaTopicTone.teal,
+    _TopicCategory.news || _TopicCategory.work => TalariaTopicTone.slate,
+    _TopicCategory.other => TalariaTopicTone.neutral,
   };
+  return tone.resolve(p, brightness);
 }
 
 /// Low-saturation topic capsule (icon + topic label) with an adjacent unread
