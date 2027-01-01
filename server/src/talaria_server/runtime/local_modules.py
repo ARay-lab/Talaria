@@ -1,0 +1,98 @@
+"""Fixed operations executed by model_helper in the verified Hermes environment."""
+import hashlib
+import json
+import re
+
+
+def version(row):
+    return hashlib.sha256(json.dumps(row, sort_keys=True, default=str).encode()).hexdigest()
+
+
+def dispatch(req):
+    if req["module"] == "jobs":
+        return jobs(req)
+    raise ValueError
+
+
+def archives(job_id):
+    from cron.jobs import _job_output_dir
+    from cron.scheduler_prompt import _archive_answer, _PROMPT_FRAME_RE
+    for path in sorted(_job_output_dir(job_id).glob("*.md"), reverse=True):
+        if path.is_symlink() or not re.fullmatch(r"\d{4}-\d\d-\d\d_\d\d-\d\d-\d\d.md", path.name):
+            continue
+        if path.stat().st_size > 2_000_000:
+            continue
+        doc = path.read_text()
+        frame = _PROMPT_FRAME_RE.search(doc)
+        if not frame or "## Prompt" in doc[:frame.start()] or f"**Job ID:** {job_id}\n" not in doc[:frame.start()]:
+            continue
+        answer = _archive_answer(doc)
+        if answer and answer != "(No response generated)":
+            yield dict(id=path.stem, text=answer[:64000])
+
+
+def job_view(row):
+    keys = ("id", "name", "schedule_display", "timezone", "next_run_at", "enabled", "state",
+            "last_status", "last_run_at", "manual_run_at")
+    editable = row.get("deliver") == "local" and not any(row.get(k) for k in (
+        "script", "monitor_script", "monitor_url", "no_agent", "workdir", "failure_deliver", "skills"))
+    return {**{k: row.get(k) for k in keys}, "version": version(row), "editable": editable,
+            "prompt": row.get("prompt") if editable else None,
+            "delivery": "本地" if row.get("deliver") == "local" else "其他投递目标"}
+
+
+def jobs(req):
+    from cron import jobs as store
+    from hermes_cli.cron import _builtin_gateway_liveness
+    op = req["action"]
+    if op == "collect":
+        return {"items": [dict(job=key, **run) for key in req["ids"] for run in archives(key)]}
+    if op == "list":
+        return dict(items=[job_view(j) for j in store.list_jobs(include_disabled=True, include_paused=True)],
+                    scheduler=_builtin_gateway_liveness())
+    fields = {k: req[k] for k in ("name", "prompt", "schedule") if req.get(k)}
+    if op == "create":
+        if len(fields) != 3:
+            raise ValueError
+        row = store.create_job(**fields, deliver="local")
+        return job_view(store.get_job(row["id"]))
+    key = req["id"]
+    row = store.get_job(key)
+    if not row or row["id"] != key:
+        raise ValueError
+    if op == "runs":
+        from hermes_cli.web_routers.cron import _list_cron_job_runs_sync
+        from fastapi import HTTPException
+        try:
+            runs = _list_cron_job_runs_sync(key)["runs"]
+        except HTTPException as exc:
+            if exc.status_code != 503:
+                raise
+            runs = [dict(title=r["id"], preview=r["text"]) for r in archives(key)]
+        return dict(items=[{k: r.get(k) for k in ("started_at", "title", "preview", "status")} for r in runs])
+    if version(row) != req["version"] or not job_view(row)["editable"]:
+        raise ValueError
+    if op == "update" and fields:
+        store.update_job(key, fields)
+    elif op == "pause":
+        store.pause_job(key)
+    elif op == "resume":
+        store.resume_job(key)
+    elif op == "trigger" and not row.get("manual_run_at"):
+        if not store.trigger_job(key):
+            raise ValueError
+    elif op == "cancel":
+        if not store.cancel_job_run(key)["cancelled"]:
+            raise ValueError
+    elif op == "delete":
+        if not store.remove_job(key) or store.get_job(key):
+            raise ValueError
+        return {"deleted": True}
+    else:
+        raise ValueError
+    saved = store.get_job(key)
+    if op in ("pause", "resume") and saved["enabled"] != (op == "resume"):
+        raise ValueError
+    if op == "trigger" and not saved.get("manual_run_at"):
+        raise ValueError
+    return job_view(saved)

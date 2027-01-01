@@ -15,8 +15,6 @@ def main():
     sys.path.insert(0, str(Path(hermes_cli.__file__).resolve().parents[1]))
     from hermes_constants import get_hermes_home
     from hermes_cli.config import get_config_path, is_managed, load_config
-    from hermes_cli.web_models import ModelAssignment
-    from hermes_cli.web_routers.models import set_model_assignment
 
     home = Path(os.environ["HERMES_HOME"])
     if is_managed() or get_hermes_home() != home or get_config_path().resolve() != home.resolve() / "config.yaml":
@@ -27,6 +25,12 @@ def main():
         return model["provider"] + ":" + model["default"]
 
     change = json.load(sys.stdin)
+    if change and "module" in change:
+        sys.path.insert(0, str(Path(__file__).parent))
+        from local_modules import dispatch
+        return dispatch(change)
+    from hermes_cli.web_models import ModelAssignment
+    from hermes_cli.web_routers.models import set_model_assignment
     if change:
         if change["previous"] != read():
             raise ValueError

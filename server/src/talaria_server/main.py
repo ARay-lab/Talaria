@@ -11,6 +11,7 @@ from starlette.responses import JSONResponse
 
 from talaria_server import __version__
 from talaria_server.api import assistant
+from talaria_server.api import management
 from talaria_server.api import attachments as attachments_api
 from talaria_server.api import events as events_api
 from talaria_server.api import feed as feed_api
@@ -152,10 +153,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
         app.state.thumbnail_slots = asyncio.Semaphore(2)
         app.state.resources = services.resources = ResourceLibrary(db, settings.attachments_dir, services.emit)
+        await management.prepare(services)
+        collector = asyncio.create_task(management.poll(services))
         indexer = asyncio.create_task(app.state.resources.run())
         try:
             yield
         finally:
+            collector.cancel()
+            await asyncio.gather(collector, return_exceptions=True)
             indexer.cancel()
             await asyncio.gather(indexer, return_exceptions=True)
             mcp_stop.set()

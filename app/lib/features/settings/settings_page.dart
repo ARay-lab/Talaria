@@ -12,6 +12,7 @@ import 'settings_subpages.dart';
 
 part 'assistant_models.dart';
 part 'settings_menu.dart';
+part 'management.dart';
 
 class SettingsPage extends ConsumerWidget {
   const SettingsPage({super.key}) : onStatus = null;
@@ -211,6 +212,8 @@ class SettingsPage extends ConsumerWidget {
           _SettingsGroupEyebrow(management ? '自动化' : '主动与智能'),
           _SettingsMenuCard(
             items: [
+              if (management)
+                _moduleEntry(context, 'jobs', '定时任务', Icons.schedule_rounded),
               _SettingsMenuEntry(
                 icon: Icons.wb_twilight_rounded,
                 iconColor: p.accent,

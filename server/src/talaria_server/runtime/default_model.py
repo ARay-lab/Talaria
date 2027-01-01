@@ -92,7 +92,7 @@ def binding(runtime):
         return None
 
 
-async def default_model(runtime, change=None):
+async def local_call(runtime, change=None):
     rpc = runtime.rpc
     bound = binding(runtime)
     if not bound:
@@ -112,8 +112,13 @@ async def default_model(runtime, change=None):
                 await proc.wait()
         if proc.returncode == 0 and runtime.rpc is rpc and binding(runtime) == bound:
             value = json.loads(output)
-            if isinstance(value, str) and runtime.clean(value) == value:
+            if isinstance(value, dict) or (isinstance(value, str) and runtime.clean(value) == value):
                 return value
     except (OSError, TimeoutError, ValueError):
         pass
     return None
+
+
+async def default_model(runtime, change=None):
+    value = await local_call(runtime, change)
+    return value if isinstance(value, str) else None

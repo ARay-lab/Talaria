@@ -1,0 +1,114 @@
+import asyncio
+import hashlib
+import json
+from typing import Literal
+
+from fastapi import HTTPException, Request
+from pydantic import BaseModel, ConfigDict, Field
+
+from .assistant import router
+from ..runtime.default_model import binding, local_call
+
+
+class Action(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    instance: str
+    action: Literal["create", "pause", "resume", "trigger", "delete", "cancel", "update", "runs"]
+    id: str | None = Field(None, max_length=256)
+    version: str | None = Field(None, max_length=64)
+    name: str | None = Field(None, min_length=1, max_length=100)
+    prompt: str | None = Field(None, min_length=1, max_length=16000)
+    schedule: str | None = Field(None, min_length=1, max_length=128)
+    chat: bool = False
+
+
+def instance(s):
+    bound = binding(s.acp_runtime)
+    if bound:
+        python, env = bound
+        return hashlib.sha256(json.dumps([env["HERMES_HOME"], env.get("TALARIA_ROOT", python)]).encode()).hexdigest()
+    return None
+
+
+async def invoke(s, key, payload):
+    rt = s.acp_runtime
+    if not key or instance(s) != key:
+        raise HTTPException(409, "无法确认 Hermes 实例，请重新检测")
+    result = await local_call(rt, payload)
+    if not isinstance(result, dict) or instance(s) != key:
+        raise HTTPException(409, "操作结果待确认，请刷新核对。请勿重复提交")
+    return json.loads(rt.clean(json.dumps(result, ensure_ascii=False)))
+
+
+@router.get("/jobs")
+async def list_jobs(request: Request):
+    s = request.app.state.services
+    key = instance(s)
+    async with s.default_model_lock:
+        data = await invoke(s, key, dict(module="jobs", action="list"))
+        ids = await subscriptions(s, key)
+        for row in data["items"]:
+            if row["id"] in ids:
+                row["delivery"] = "Talaria 主对话"
+        return dict(**data, instance=key, readonly=s.settings.assistant_read_only)
+
+
+@router.put("/jobs")
+async def change_job(request: Request, body: Action):
+    s = request.app.state.services
+    if s.settings.assistant_read_only and body.action != "runs":
+        raise HTTPException(403, "服务端已设为只读")
+    if s.default_model_lock.locked():
+        raise HTTPException(409, "管理操作进行中，请稍后重试")
+    async with s.default_model_lock:
+        payload = body.model_dump(exclude_none=True)
+        result = await invoke(s, body.instance, dict(module="jobs", **payload))
+        if body.action == "create" and body.chat:
+            async with s.repo.db.transaction() as conn:
+                await conn.execute("INSERT INTO assistant_jobs VALUES (?,?)", (body.instance, result["id"]))
+        return result
+
+
+async def subscriptions(s, key):
+    return [r[0] for r in await s.repo.db.fetchall(
+        "SELECT job FROM assistant_jobs WHERE instance=?", (key,))]
+
+
+async def prepare(s):
+    async with s.repo.db.transaction() as conn:
+        await conn.execute("CREATE TABLE IF NOT EXISTS assistant_jobs(instance TEXT, job TEXT, PRIMARY KEY(instance,job))")
+        await conn.execute("CREATE TABLE IF NOT EXISTS assistant_runs(instance TEXT, job TEXT, run TEXT, PRIMARY KEY(instance,job,run))")
+
+
+async def collect(s):
+    key = instance(s)
+    if not key or s.default_model_lock.locked():
+        return
+    ids = await subscriptions(s, key)
+    if not ids:
+        return
+    async with s.default_model_lock:
+        data = await invoke(s, key, dict(module="jobs", action="collect", ids=ids))
+    for run in sorted(data["items"], key=lambda row: row["id"]):
+        if run["job"] not in ids:
+            continue
+        async with s.repo.db.transaction() as conn:
+            cur = await conn.execute("INSERT OR IGNORE INTO assistant_runs VALUES (?,?,?)",
+                                     (key, run["job"], run["id"]))
+            if not cur.rowcount:
+                continue
+            segment = await s.repo.get_or_create_active_segment()
+            message = await s.repo.add_message(segment["id"], "assistant", run["text"], source_type="proactive")
+            event = await s.repo.append_event("chat.proactive", {"message_id": message["id"], "message": message},
+                                              notify={"level": "normal", "title": "定时任务", "body": run["text"][:100]})
+        await s.bus.publish(event)
+
+
+async def poll(s):
+    while True:
+        await asyncio.sleep(30)
+        try:
+            await collect(s)
+        except Exception:
+            # Keep the subscription and retry retained archives on the next tick.
+            continue

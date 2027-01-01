@@ -138,7 +138,8 @@ class _MenuLabel extends StatelessWidget {
     );
     return LayoutBuilder(
       builder: (context, constraints) {
-        if (MediaQuery.textScalerOf(context).scale(15) > 18 ||
+        if (entry.title.length > 9 ||
+            MediaQuery.textScalerOf(context).scale(15) > 18 ||
             constraints.maxWidth < 210) {
           return Column(
             crossAxisAlignment: CrossAxisAlignment.start,
