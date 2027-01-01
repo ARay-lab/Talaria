@@ -573,11 +573,7 @@ class _SwipeToQuoteWrapperState extends State<_SwipeToQuoteWrapper>
                       child: Icon(
                         Icons.format_quote_rounded,
                         size: 18,
-                        color: progress >= 1.0
-                            ? (p.accent.computeLuminance() > 0.35
-                                ? const Color(0xFF0F1221)
-                                : Colors.white)
-                            : p.accent,
+                        color: progress >= 1.0 ? p.onAccent : p.accent,
                       ),
                     ),
                   ),

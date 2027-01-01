@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../core/ui_primitives.dart';
 import '../../core/brand.dart';
 import '../../core/config.dart';
+import '../../core/formatting/formatters.dart';
 import '../../core/models.dart';
 import '../../core/providers.dart';
 import '../../core/theme.dart';
@@ -475,21 +476,7 @@ class _ChatPageState extends ConsumerState<ChatPage> with WidgetsBindingObserver
     return curr.role == prev.role;
   }
 
-  String _formatTimestamp(String raw) {
-    final dt = DateTime.tryParse(raw)?.toLocal();
-    if (dt == null) return '';
-    final now = DateTime.now();
-    String two(int n) => n.toString().padLeft(2, '0');
-    final hm = '${two(dt.hour)}:${two(dt.minute)}';
-    if (dt.year == now.year && dt.month == now.month && dt.day == now.day) {
-      return hm;
-    }
-    final yesterday = now.subtract(const Duration(days: 1));
-    if (dt.year == yesterday.year && dt.month == yesterday.month && dt.day == yesterday.day) {
-      return '昨天 $hm';
-    }
-    return '${dt.month}月${dt.day}日 $hm';
-  }
+  String _formatTimestamp(String raw) => formatChatTimestamp(raw);
 
   void _onComposerHeightChanged(double height) {
     if (!mounted || (height - _composerHeight).abs() < 0.5) return;

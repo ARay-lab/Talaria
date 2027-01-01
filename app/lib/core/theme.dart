@@ -17,7 +17,9 @@ class TalariaPalette extends ThemeExtension<TalariaPalette> {
     required this.hairline,
     required this.dashedStroke,
     required this.accent,
+    required this.onAccent,
     required this.accentSoft,
+    required this.atomSurface,
     required this.success,
     required this.successSoft,
     required this.warning,
@@ -44,7 +46,9 @@ class TalariaPalette extends ThemeExtension<TalariaPalette> {
   final Color hairline;
   final Color dashedStroke;
   final Color accent;
+  final Color onAccent;
   final Color accentSoft;
+  final Color atomSurface;
   final Color success;
   final Color successSoft;
   final Color warning;
@@ -87,7 +91,9 @@ class TalariaPalette extends ThemeExtension<TalariaPalette> {
     hairline: Color(0x1415192C),
     dashedStroke: Color(0x3815192C),
     accent: Color(0xFF3D4ED4),
+    onAccent: Color(0xFFFFFFFF),
     accentSoft: Color(0x1A3D4ED4),
+    atomSurface: Color(0xFFFFFFFF),
     success: Color(0xFF096940),
     successSoft: Color(0x18096940),
     warning: Color(0xFF874D00),
@@ -115,7 +121,9 @@ class TalariaPalette extends ThemeExtension<TalariaPalette> {
     hairline: Color(0x32EFF2FA),
     dashedStroke: Color(0x42A7B8F0),
     accent: Color(0xFF9DAFFF),
+    onAccent: Color(0xFF0F1221),
     accentSoft: Color(0x26859BFF),
+    atomSurface: Color(0xFF232A47),
     success: Color(0xFF34D399),
     successSoft: Color(0x2234D399),
     warning: Color(0xFFFBBF24),
@@ -144,7 +152,9 @@ class TalariaPalette extends ThemeExtension<TalariaPalette> {
     Color? hairline,
     Color? dashedStroke,
     Color? accent,
+    Color? onAccent,
     Color? accentSoft,
+    Color? atomSurface,
     Color? success,
     Color? successSoft,
     Color? warning,
@@ -171,7 +181,9 @@ class TalariaPalette extends ThemeExtension<TalariaPalette> {
       hairline: hairline ?? this.hairline,
       dashedStroke: dashedStroke ?? this.dashedStroke,
       accent: accent ?? this.accent,
+      onAccent: onAccent ?? this.onAccent,
       accentSoft: accentSoft ?? this.accentSoft,
+      atomSurface: atomSurface ?? this.atomSurface,
       success: success ?? this.success,
       successSoft: successSoft ?? this.successSoft,
       warning: warning ?? this.warning,
@@ -203,7 +215,9 @@ class TalariaPalette extends ThemeExtension<TalariaPalette> {
       hairline: Color.lerp(hairline, other.hairline, t)!,
       dashedStroke: Color.lerp(dashedStroke, other.dashedStroke, t)!,
       accent: Color.lerp(accent, other.accent, t)!,
+      onAccent: Color.lerp(onAccent, other.onAccent, t)!,
       accentSoft: Color.lerp(accentSoft, other.accentSoft, t)!,
+      atomSurface: Color.lerp(atomSurface, other.atomSurface, t)!,
       success: Color.lerp(success, other.success, t)!,
       successSoft: Color.lerp(successSoft, other.successSoft, t)!,
       warning: Color.lerp(warning, other.warning, t)!,

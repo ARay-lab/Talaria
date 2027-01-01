@@ -3,7 +3,6 @@ import 'dart:async';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
-import '../core/brand.dart';
 import '../core/config.dart';
 import '../core/models.dart'
     show
@@ -16,9 +15,7 @@ import '../core/models.dart'
 import '../core/native_bridge.dart';
 import '../core/providers.dart';
 import '../core/realtime.dart';
-import '../core/theme.dart';
-import '../core/ui_primitives.dart';
-import '../design_system/components/gestures.dart';
+import '../design_system/design_system.dart';
 import 'chat/chat_page.dart';
 import 'resources/library.dart';
 import 'chat/message_search.dart';
@@ -493,7 +490,6 @@ class _HomeShellState extends ConsumerState<HomeShell> with WidgetsBindingObserv
     final solidEnd = _index == 0
         ? ((statusBarHeight + 22.0) / statusBarScrimHeight).clamp(0.28, 0.52)
         : ((statusBarHeight + 28.0) / statusBarScrimHeight).clamp(0.36, 0.68);
-    double fadeStop(double t) => solidEnd + (1.0 - solidEnd) * t;
     final connectionStatus = ref.watch(serverConnectionStatusProvider);
     final health = ref.watch(serverHealthProvider);
 
@@ -563,33 +559,10 @@ class _HomeShellState extends ConsumerState<HomeShell> with WidgetsBindingObserv
               top: 0,
               left: 0,
               right: 0,
-              height: statusBarScrimHeight,
-              child: IgnorePointer(
-                child: DecoratedBox(
-                  key: const ValueKey('top-status-bar-fade'),
-                  decoration: BoxDecoration(
-                    gradient: LinearGradient(
-                      begin: Alignment.topCenter,
-                      end: Alignment.bottomCenter,
-                      colors: [
-                        p.canvas,
-                        p.canvas,
-                        p.canvas.withValues(alpha: 0.88),
-                        p.canvas.withValues(alpha: 0.52),
-                        p.canvas.withValues(alpha: 0.18),
-                        p.canvas.withValues(alpha: 0.0),
-                      ],
-                      stops: [
-                        0.0,
-                        solidEnd,
-                        fadeStop(0.30),
-                        fadeStop(0.60),
-                        fadeStop(0.83),
-                        1.0,
-                      ],
-                    ),
-                  ),
-                ),
+              child: TopFadeScrim(
+                scrimKey: const ValueKey('top-status-bar-fade'),
+                height: statusBarScrimHeight,
+                solidEnd: solidEnd,
               ),
             ),
             Positioned(
@@ -933,63 +906,38 @@ class _GoalsTopMenuButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final p = context.talaria;
-    final dark = Theme.of(context).brightness == Brightness.dark;
-    return SizedBox(
-      width: 48,
-      height: 48,
-      child: PopupMenuButton<String>(
-        key: const ValueKey('goals-top-menu'),
-        tooltip: '目标操作',
-        padding: EdgeInsets.zero,
-        onSelected: (value) {
-          if (value == 'archived') {
-            onOpenArchived();
-          } else if (value == 'chat_new') {
-            onChatNewGoal();
-          }
-        },
-        child: Center(
-          child: Container(
-            width: 42,
-            height: 42,
-            decoration: BoxDecoration(
-              color: p.elevated,
-              shape: BoxShape.circle,
-              border: dark
-                  ? Border.all(
-                      color: Colors.white.withValues(alpha: 0.09),
-                      width: 0.75,
-                    )
-                  : null,
-              boxShadow: p.pillShadow,
-            ),
-            child: Icon(Icons.more_horiz_rounded, color: p.textPrimary, size: 20),
+    return FloatingCircleMenuButton<String>(
+      menuKey: const ValueKey('goals-top-menu'),
+      tooltip: '目标操作',
+      onSelected: (value) {
+        if (value == 'archived') {
+          onOpenArchived();
+        } else if (value == 'chat_new') {
+          onChatNewGoal();
+        }
+      },
+      itemBuilder: (_) => [
+        PopupMenuItem(
+          value: 'archived',
+          child: Row(
+            children: [
+              const Icon(Icons.archive_outlined, size: 19),
+              const SizedBox(width: 10),
+              Text('已归档目标 ($archivedCount)'),
+            ],
           ),
         ),
-        itemBuilder: (_) => [
-          PopupMenuItem(
-            value: 'archived',
-            child: Row(
-              children: [
-                const Icon(Icons.archive_outlined, size: 19),
-                const SizedBox(width: 10),
-                Text('已归档目标 ($archivedCount)'),
-              ],
-            ),
+        const PopupMenuItem(
+          value: 'chat_new',
+          child: Row(
+            children: [
+              Icon(Icons.auto_awesome_outlined, size: 19),
+              SizedBox(width: 10),
+              Text('和助手聊新目标'),
+            ],
           ),
-          const PopupMenuItem(
-            value: 'chat_new',
-            child: Row(
-              children: [
-                Icon(Icons.auto_awesome_outlined, size: 19),
-                SizedBox(width: 10),
-                Text('和助手聊新目标'),
-              ],
-            ),
-          ),
-        ],
-      ),
+        ),
+      ],
     );
   }
 }
@@ -1007,55 +955,30 @@ class _FloatingMenuButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final p = context.talaria;
-    final dark = Theme.of(context).brightness == Brightness.dark;
-    final hitSize = size < 48 ? 48.0 : size;
-    return SizedBox(
-      width: hitSize,
-      height: hitSize,
-      child: PopupMenuButton<String>(
-        tooltip: '会话操作',
-        padding: EdgeInsets.zero,
-        onSelected: onSelected,
-        child: Center(
-          child: Container(
-            width: size,
-            height: size,
-            decoration: BoxDecoration(
-              color: p.elevated,
-              shape: BoxShape.circle,
-              border: dark
-                  ? Border.all(
-                      color: Colors.white.withValues(alpha: 0.09),
-                      width: 0.75,
-                    )
-                  : null,
-              boxShadow: p.pillShadow,
+    return FloatingCircleMenuButton<String>(
+      size: size,
+      tooltip: '会话操作',
+      onSelected: onSelected,
+      itemBuilder: (_) => [
+        if (hasCompact)
+          const PopupMenuItem(
+            value: 'compact',
+            child: Row(
+              children: [Icon(Icons.compress_rounded, size: 19), SizedBox(width: 10), Text('压缩上下文')],
             ),
-            child: Icon(Icons.more_horiz_rounded, color: p.textPrimary, size: 20),
+          ),
+        const PopupMenuItem(
+          value: 'search',
+          child: Row(
+            children: [Icon(Icons.manage_search_rounded, size: 19), SizedBox(width: 10), Text('搜索历史消息')],
           ),
         ),
-        itemBuilder: (_) => [
-          if (hasCompact)
-            const PopupMenuItem(
-              value: 'compact',
-              child: Row(
-                children: [Icon(Icons.compress_rounded, size: 19), SizedBox(width: 10), Text('压缩上下文')],
-              ),
-            ),
-          const PopupMenuItem(
-            value: 'search',
-            child: Row(
-              children: [Icon(Icons.manage_search_rounded, size: 19), SizedBox(width: 10), Text('搜索历史消息')],
-            ),
-          ),
-          const PopupMenuDivider(),
-          const PopupMenuItem(
-            value: 'settings',
-            child: Row(children: [Icon(Icons.tune_rounded, size: 19), SizedBox(width: 10), Text('设置')]),
-          ),
-        ],
-      ),
+        const PopupMenuDivider(),
+        const PopupMenuItem(
+          value: 'settings',
+          child: Row(children: [Icon(Icons.tune_rounded, size: 19), SizedBox(width: 10), Text('设置')]),
+        ),
+      ],
     );
   }
 }

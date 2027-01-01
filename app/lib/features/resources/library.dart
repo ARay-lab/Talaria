@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/api_client.dart';
+import '../../core/formatting/formatters.dart';
 import '../../core/models.dart';
 import '../../core/providers.dart';
 import '../../core/theme.dart';
@@ -54,12 +55,8 @@ class Resource {
       '$sender · ${_stamp(date)} · ${_fileSize(attachment.size)}';
 }
 
-String _stamp(DateTime d) => d.toString().substring(0, 16);
-String _fileSize(int n) => n < 1024
-    ? '$n B'
-    : n < 1048576
-    ? '${(n / 1024).toStringAsFixed(1)} KB'
-    : '${(n / 1048576).toStringAsFixed(1)} MB';
+String _stamp(DateTime d) => formatDateTimeStamp(d);
+String _fileSize(int n) => formatFileSize(n);
 
 class LibraryPage extends ConsumerStatefulWidget {
   const LibraryPage({super.key, this.picking = false, this.trash = false});
@@ -385,51 +382,26 @@ class _LibraryState extends ConsumerState<LibraryPage> {
   }
 
   Widget emptyState() {
-    final p = context.talaria;
-    final text = Theme.of(context).textTheme;
     final filtered =
         query.isNotEmpty || sender != null || range != null || kind != null;
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 28),
-      child: Column(
-        children: [
-          Container(
-            width: 56,
-            height: 56,
-            decoration: BoxDecoration(
-              color: p.surfaceSoft,
-              shape: BoxShape.circle,
-            ),
-            child: Icon(
-              filtered
-                  ? Icons.search_off_rounded
-                  : widget.trash
-                  ? Icons.delete_outline
-                  : Icons.folder_outlined,
-              size: 26,
-              color: p.textSubtle,
-            ),
-          ),
-          const SizedBox(height: 16),
-          Text(
-            filtered
-                ? '暂无匹配的资源'
-                : widget.trash
-                ? '回收站为空'
-                : '暂无资源',
-            style: text.titleMedium?.copyWith(fontWeight: FontWeight.w700),
-          ),
-          const SizedBox(height: 6),
-          Text(
-            filtered
-                ? '试试其他关键词或筛选条件'
-                : widget.trash
-                ? '删除的资源会在这里保留 30 天'
-                : '对话中收发的图片和文件会自动出现在这里',
-            textAlign: TextAlign.center,
-            style: text.bodySmall?.copyWith(color: p.textMuted, height: 1.5),
-          ),
-        ],
+      child: TalariaEmptyState(
+        icon: filtered
+            ? Icons.search_off_rounded
+            : widget.trash
+            ? Icons.delete_outline
+            : Icons.folder_outlined,
+        title: filtered
+            ? '暂无匹配的资源'
+            : widget.trash
+            ? '回收站为空'
+            : '暂无资源',
+        subtitle: filtered
+            ? '试试其他关键词或筛选条件'
+            : widget.trash
+            ? '删除的资源会在这里保留 30 天'
+            : '对话中收发的图片和文件会自动出现在这里',
       ),
     );
   }
@@ -590,65 +562,40 @@ class _LibraryState extends ConsumerState<LibraryPage> {
                   if (widget.trash || widget.picking)
                     const SizedBox.square(dimension: 48)
                   else
-                    SizedBox.square(
-                      dimension: 48,
-                      child: PopupMenuButton<String>(
-                        tooltip: '资源库选项',
-                        padding: EdgeInsets.zero,
-                        onSelected: (v) => guard(() async {
-                          if (v == 'stats') return stats();
-                          await Navigator.push<void>(
-                            context,
-                            MaterialPageRoute(
-                              builder: (_) => const LibraryPage(trash: true),
-                            ),
-                          );
-                          if (mounted) await load();
-                        }),
-                        itemBuilder: (_) => const [
-                          PopupMenuItem(
-                            value: 'stats',
-                            child: Row(
-                              children: [
-                                Icon(Icons.storage_rounded, size: 19),
-                                SizedBox(width: 10),
-                                Text('存储空间'),
-                              ],
-                            ),
+                    FloatingCircleMenuButton<String>(
+                      tooltip: '资源库选项',
+                      onSelected: (v) => guard(() async {
+                        if (v == 'stats') return stats();
+                        await Navigator.push<void>(
+                          context,
+                          MaterialPageRoute(
+                            builder: (_) => const LibraryPage(trash: true),
                           ),
-                          PopupMenuItem(
-                            value: 'trash',
-                            child: Row(
-                              children: [
-                                Icon(Icons.delete_outline_rounded, size: 19),
-                                SizedBox(width: 10),
-                                Text('回收站'),
-                              ],
-                            ),
-                          ),
-                        ],
-                        child: Center(
-                          child: Container(
-                            width: 42,
-                            height: 42,
-                            decoration: BoxDecoration(
-                              color: p.elevated,
-                              shape: BoxShape.circle,
-                              boxShadow: p.pillShadow,
-                              border:
-                                  Theme.of(context).brightness ==
-                                      Brightness.dark
-                                  ? Border.all(color: p.hairline, width: .75)
-                                  : null,
-                            ),
-                            child: Icon(
-                              Icons.more_horiz_rounded,
-                              color: p.textPrimary,
-                              size: 20,
-                            ),
+                        );
+                        if (mounted) await load();
+                      }),
+                      itemBuilder: (_) => const [
+                        PopupMenuItem(
+                          value: 'stats',
+                          child: Row(
+                            children: [
+                              Icon(Icons.storage_rounded, size: 19),
+                              SizedBox(width: 10),
+                              Text('存储空间'),
+                            ],
                           ),
                         ),
-                      ),
+                        PopupMenuItem(
+                          value: 'trash',
+                          child: Row(
+                            children: [
+                              Icon(Icons.delete_outline_rounded, size: 19),
+                              SizedBox(width: 10),
+                              Text('回收站'),
+                            ],
+                          ),
+                        ),
+                      ],
                     ),
                 ],
               ),

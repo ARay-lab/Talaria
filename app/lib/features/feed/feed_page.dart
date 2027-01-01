@@ -110,7 +110,6 @@ class _FeedPageState extends ConsumerState<FeedPage> {
   Widget build(BuildContext context) {
     final state = ref.watch(feedControllerProvider);
     final p = context.talaria;
-    final textTheme = Theme.of(context).textTheme;
     final items = state.items;
     final trackDwell = widget.active && ModalRoute.isCurrentOf(context) == true;
     final bottomInset = MediaQuery.viewPaddingOf(context).bottom;
@@ -145,35 +144,12 @@ class _FeedPageState extends ConsumerState<FeedPage> {
                         Center(
                           child: TextButton(onPressed: widget.onOpenSettings, child: const Text('去设置')),
                         )
-                      else ...[
-                        Center(
-                          child: Container(
-                            width: 56,
-                            height: 56,
-                            decoration: BoxDecoration(
-                              color: p.surfaceSoft,
-                              shape: BoxShape.circle,
-                            ),
-                            child: Icon(
-                              Icons.dynamic_feed_outlined,
-                              size: 26,
-                              color: p.textSubtle,
-                            ),
-                          ),
+                      else
+                        const TalariaEmptyState(
+                          icon: Icons.dynamic_feed_outlined,
+                          title: '暂无动态',
+                          subtitle: '新动态会出现在这里',
                         ),
-                        const SizedBox(height: 16),
-                        Text(
-                          '暂无动态',
-                          textAlign: TextAlign.center,
-                          style: textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
-                        ),
-                        const SizedBox(height: 6),
-                        Text(
-                          '新动态会出现在这里',
-                          textAlign: TextAlign.center,
-                          style: textTheme.bodySmall?.copyWith(color: p.textMuted, height: 1.5),
-                        ),
-                      ],
                     ],
                   )
                 : ListView.separated(

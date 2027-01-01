@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../core/error_format.dart';
 import '../../core/brand.dart';
+import '../../core/formatting/formatters.dart';
 import '../../core/models.dart';
 import '../../core/providers.dart';
 import '../../core/theme.dart';
@@ -20,27 +21,9 @@ String _logDateKey(String raw) {
   return '${local.year}-${local.month}-${local.day}';
 }
 
-String _logDateLabel(String raw) {
-  final parsed = DateTime.tryParse(raw);
-  if (parsed == null) return '';
-  final local = parsed.toLocal();
-  final now = DateTime.now();
-  final today = DateTime(now.year, now.month, now.day);
-  final day = DateTime(local.year, local.month, local.day);
-  final diff = today.difference(day).inDays;
-  if (diff == 0) return '今天';
-  if (diff == 1) return '昨天';
-  if (local.year == now.year) return '${local.month}月${local.day}日';
-  return '${local.year}年${local.month}月${local.day}日';
-}
+String _logDateLabel(String raw) => formatDaySectionLabel(raw);
 
-String _logTimeLabel(String raw) {
-  final parsed = DateTime.tryParse(raw);
-  if (parsed == null) return '';
-  final local = parsed.toLocal();
-  String two(int n) => n.toString().padLeft(2, '0');
-  return '${two(local.hour)}:${two(local.minute)}';
-}
+String _logTimeLabel(String raw) => formatClockTime(raw);
 
 List<(String, List<GoalLog>)> _groupLogsByDate(List<GoalLog> logs) {
   final groups = <(String, List<GoalLog>)>[];

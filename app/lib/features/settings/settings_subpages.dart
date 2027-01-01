@@ -9,13 +9,11 @@ import 'package:path_provider/path_provider.dart';
 
 import '../../core/api_client.dart';
 import '../../core/error_format.dart';
-import '../../core/brand.dart';
 import '../../core/config.dart';
 import '../../core/models.dart';
 import '../../core/native_bridge.dart';
 import '../../core/providers.dart';
-import '../../core/theme.dart';
-import '../../core/ui_primitives.dart';
+import '../../design_system/design_system.dart';
 
 /// Shared Muse-style scaffold for Settings home and its detail subpages.
 class SettingsScaffold extends StatelessWidget {
@@ -34,257 +32,19 @@ class SettingsScaffold extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final p = context.talaria;
-    final textTheme = Theme.of(context).textTheme;
-    return PopScope(
-      canPop: !dirty,
-      onPopInvokedWithResult: (didPop, _) async {
-        if (didPop || !dirty) return;
-        final discard = await showDialog<bool>(
-          context: context,
-          builder: (context) => AlertDialog(
-            title: const Text('放弃未保存的更改？'),
-            actions: [
-              TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('继续编辑')),
-              TextButton(onPressed: () => Navigator.pop(context, true), child: const Text('放弃更改')),
-            ],
-          ),
-        );
-        if (context.mounted && discard == true) Navigator.pop(context);
-      },
-      child: Scaffold(
-        backgroundColor: p.canvas,
-        bottomNavigationBar: bottomBar,
-        body: Column(
-          children: [
-            SafeArea(
-              bottom: false,
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(16, 8, 16, 10),
-                child: Row(
-                  children: [
-                    FloatingCircleButton(
-                      tooltip: '返回',
-                      onPressed: () => Navigator.of(context).maybePop(),
-                      icon: const Icon(Icons.arrow_back_ios_new_rounded, size: 18),
-                    ),
-                    Expanded(
-                      child: Center(
-                        child: Text(
-                          title,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 48),
-                  ],
-                ),
-              ),
-            ),
-            Expanded(child: body),
-          ],
-        ),
-      ),
+    return TalariaSubpageScaffold(
+      title: title,
+      body: body,
+      bottomBar: bottomBar,
+      dirty: dirty,
+      constrainContent: true,
     );
   }
 }
 
-class _SettingsSection extends StatelessWidget {
-  const _SettingsSection({
-    this.title,
-    required this.children,
-  });
-
-  final String? title;
-  final List<Widget> children;
-
-  @override
-  Widget build(BuildContext context) {
-    final p = context.talaria;
-    final textTheme = Theme.of(context).textTheme;
-    final eyebrow = title?.trim() ?? '';
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        if (eyebrow.isNotEmpty)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(10, 0, 10, 7),
-            child: Text(
-              eyebrow,
-              style: textTheme.labelSmall?.copyWith(
-                fontSize: 12,
-                color: p.textSubtle,
-                fontWeight: FontWeight.w600,
-                letterSpacing: 0.4,
-              ),
-            ),
-          ),
-        Container(
-          padding: const EdgeInsets.all(16),
-          decoration: BoxDecoration(
-            color: p.elevated,
-            borderRadius: BorderRadius.circular(22),
-            border: Border.all(color: p.hairline),
-            boxShadow: p.cardShadow,
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: children,
-          ),
-        ),
-      ],
-    );
-  }
-}
-
-class _CollapsibleSettingsCard extends StatelessWidget {
-  const _CollapsibleSettingsCard({
-    this.toggleKey,
-    required this.icon,
-    required this.title,
-    this.subtitle,
-    required this.expanded,
-    required this.onToggle,
-    required this.children,
-  });
-
-  final Key? toggleKey;
-  final IconData icon;
-  final String title;
-  final String? subtitle;
-  final bool expanded;
-  final VoidCallback onToggle;
-  final List<Widget> children;
-
-  @override
-  Widget build(BuildContext context) {
-    final p = context.talaria;
-    final textTheme = Theme.of(context).textTheme;
-    return Container(
-      decoration: BoxDecoration(
-        color: p.elevated,
-        borderRadius: BorderRadius.circular(22),
-        border: Border.all(color: p.hairline),
-        boxShadow: p.cardShadow,
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Material(
-            color: Colors.transparent,
-            child: InkWell(
-              key: toggleKey,
-              onTap: onToggle,
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-                child: Row(
-                  children: [
-                    Container(
-                      width: 30,
-                      height: 30,
-                      decoration: BoxDecoration(
-                        color: p.surfaceSoft,
-                        borderRadius: BorderRadius.circular(9),
-                      ),
-                      alignment: Alignment.center,
-                      child: Icon(icon, size: 17, color: p.textMuted),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            title,
-                            style: textTheme.bodyMedium?.copyWith(
-                              fontSize: 14.5,
-                              color: p.textPrimary,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                          if (subtitle != null && subtitle!.isNotEmpty) ...[
-                            const SizedBox(height: 1),
-                            Text(
-                              subtitle!,
-                              style: textTheme.labelSmall?.copyWith(color: p.textSubtle),
-                            ),
-                          ],
-                        ],
-                      ),
-                    ),
-                    Icon(
-                      expanded ? Icons.expand_less_rounded : Icons.expand_more_rounded,
-                      color: p.textSubtle,
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ),
-          if (expanded)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Divider(height: 1, color: p.hairline),
-                  const SizedBox(height: 14),
-                  ...children,
-                ],
-              ),
-            ),
-        ],
-      ),
-    );
-  }
-}
-
-class _SegmentedSettingRow<T> extends StatelessWidget {
-  const _SegmentedSettingRow({
-    required this.label,
-    required this.value,
-    required this.options,
-    required this.onChanged,
-  });
-
-  final String label;
-  final T value;
-  final List<(T, String)> options;
-  final ValueChanged<T> onChanged;
-
-  @override
-  Widget build(BuildContext context) {
-    final p = context.talaria;
-    return Wrap(
-      alignment: WrapAlignment.spaceBetween,
-      crossAxisAlignment: WrapCrossAlignment.center,
-      runSpacing: 8,
-      spacing: 10,
-      children: [
-        Text(
-          label,
-          style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                fontSize: 14.5,
-                color: p.textPrimary,
-                fontWeight: FontWeight.w600,
-              ),
-        ),
-        SingleChildScrollView(
-          scrollDirection: Axis.horizontal,
-          child: SegmentedPill<T>(
-            options: options,
-            value: value,
-            onChanged: onChanged,
-            compact: true,
-          ),
-        ),
-      ],
-    );
-  }
-}
+typedef _SettingsSection = TalariaSectionCard;
+typedef _CollapsibleSettingsCard = TalariaCollapsibleCard;
+typedef _SegmentedSettingRow<T> = TalariaSegmentedRow<T>;
 
 /// Subpage 1: Server connection settings.
 class ConnectionSettingsPage extends ConsumerStatefulWidget {

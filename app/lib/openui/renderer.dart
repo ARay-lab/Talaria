@@ -295,12 +295,7 @@ class _OpenUIRendererState extends State<OpenUIRenderer> {
   /// Layer-2 surface fill for atomic display blocks (Metric, KeyValue, Table,
   /// Progress, List, LinkCard) so visual depth never exceeds 2 layers.
   Color _atomFillColor(BuildContext context, TalariaPalette p) {
-    if (_isBubbleFused) {
-      return Theme.of(context).brightness == Brightness.dark
-          ? const Color(0xFF232A47)
-          : p.elevated;
-    }
-    return p.surfaceSoft;
+    return _isBubbleFused ? p.atomSurface : p.surfaceSoft;
   }
 
   Border? _atomBorder(BuildContext context, TalariaPalette p) {
