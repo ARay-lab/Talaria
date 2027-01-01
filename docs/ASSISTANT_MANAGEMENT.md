@@ -140,18 +140,18 @@ Linux Bubblewrap 新 PID 和网络命名空间，清空继承环境，宿主文�
 
 ### M6 加载与刷新
 
-打开配置后才请求模型，首页与详情共享 models（含实例标识）和各模块列表，省去重复 capabilities 查询。Riverpod 按 API 客户端（地址和登录令牌）、实例和模块管理数据，离页最多保留 30 秒，返回后台刷新。写入校验客户端、实例和行版本，写后重新读取。服务端仍按配置锁串行执行本地操作。
+打开配置后并行请求模型和三个模块，模型检测使用独立锁。首页与详情共享 models（含实例标识）和各模块列表，省去重复 capabilities 查询。Riverpod 按 API 客户端（地址和登录令牌）、实例和模块管理数据，离页最多保留 30 秒，返回后台刷新。写入校验客户端、实例和行版本，写后重新读取。服务端仍按配置锁串行执行本地操作。
 
 ### M8 HTTP MCP
 
-- 沿用认证的 PUT /api/v1/assistant/connectors。操作为 create、update、toggle、test、delete。已有服务带实例、ID 和版本，新增用唯一名称，默认停用。详情只显示主机、认证存在性与超时，不回传路径、请求头、令牌、命令或环境。原名称固定。
+- 沿用认证的 PUT /api/v1/assistant/connectors。操作为 create、update、toggle、test、delete。已有服务带实例、ID 和版本，新增用唯一名称，默认停用。详情显示协议、主机、端口、脱敏路径、认证存在性、可编辑的请求头名称与超时。隐藏用户信息、查询内容、片段、疑似敏感路径段及请求头值。原名称固定。
 - 本地适配要求 Hermes 提供 user_config_edit 与原始配置写入函数。在文件锁内重新识别来源、核对目标完整配置版本，原子写入后核对服务表。保留其他服务和工具过滤规则。插件和系统项只读，stdio 可启停、确认后启动测试或删除，不能创建或编辑命令。
-- 仅接受公网 HTTP(S) 直连，无用户信息、查询参数或片段。Bearer 和 X- 自定义请求头要求 HTTPS，值沿用 Hermes headers 存入本机配置，按敏感文件保护。使用可信的加密 Talaria 连接。更换地址不沿用旧凭证。工具超时 1–300 秒。OAuth、SSE 专用配置及无法安全迁移的高级配置不支持编辑。
-- 草稿测试不写入，保存和启用时也会发出初始化请求。网络探测检查所有 DNS 结果、固定目标 IP、验证 TLS，拒绝重定向。测试成功要求收到 MCP 初始化结果。地址不可达时可能无法保存。运行时由 Hermes 自行建连，携带请求头的配置开启 strict_redirect_headers。最近测试仅按已保存版本保留于服务进程内存。
+- 仅接受公网 HTTP(S) 直连，无用户信息、查询参数或片段。Bearer 和 X- 自定义请求头要求 HTTPS，Bearer 通过 Hermes 写入当前 Profile 的 .env，配置仅存唯一变量引用。仅解析已有 MCP_ 前缀的 Bearer 绑定，不回退到宿主环境。轮换时保留旧变量，配置写入失败后可能留下未引用变量，避免误删共享凭证。自定义头按行增删，同名覆盖，未改的值保留在本机配置中，按敏感文件保护。使用可信的加密 Talaria 连接。更换地址不沿用旧凭证。工具超时 1–300 秒。OAuth、SSE 专用配置及无法安全迁移的高级配置不支持编辑。
+- 草稿测试不写入，保存和启用时也会发出初始化请求。网络探测检查所有 DNS 结果、固定目标 IP、验证 TLS，拒绝重定向。测试成功要求收到 MCP 初始化结果。探测失败时拒绝新增、更新与启用。运行时由 Hermes 自行建连，携带请求头的配置开启 strict_redirect_headers。最近测试仅按已保存版本保留于服务进程内存。
 
 ### M9 自动验证和真机验收
 
-2027-01-01 基于 0a63c94。服务端 pytest 330 项、Flutter test 282 项通过，flutter analyze 无问题。禁网 Bubblewrap 只读挂载安装目录，在临时 HERMES_HOME 验证配置增改、旧版本冲突、启停和删除，探测用模拟结果。另用本地 socketpair 验证初始化成功和拒绝 307。未连接真实外部 MCP，未验证真实令牌、运行时重连和真机表现。
+初次验收基于 0a63c94。服务端 pytest 330 项、Flutter test 282 项通过，flutter analyze 无问题。禁网 Bubblewrap 只读挂载安装目录，在临时 HERMES_HOME 验证配置增改、旧版本冲突、启停和删除，探测用模拟结果。另用本地 socketpair 验证初始化成功和拒绝 307。未连接真实外部 MCP，未验证真实令牌、运行时重连和真机表现。
 
 真机请在独立测试 Profile 使用测试服务与临时凭证，避免影响生产任务。
 
@@ -162,4 +162,6 @@ Linux Bubblewrap 新 PID 和网络命名空间，清空继承环境，宿主文�
 - [ ] 新增无认证和 HTTPS Bearer 服务，试填自定义请求头和超时，先测试后保存。验证错误凭证、重定向、内网地址、换址清除凭证和删除取消。
 - [ ] 检查系统和插件只读、外部计数、stdio 启停和测试确认。核对其他配置、工具过滤规则及会话内实际可用服务。
 
-构建命令为 flutter build apk --release，产物在 app/build/app/outputs/flutter-apk/app-release.apk。沿用项目 Android Debug 签名，apksigner 校验通过，仅供测试。SHA-256 为 fd5db2617123e40a85a550eb0d8d1ced80baee5a27e8ee3d2137d1a79049d41d。
+构建命令为 flutter build apk --release，产物在 app/build/app/outputs/flutter-apk/app-release.apk。沿用项目 Android Debug 签名，apksigner 校验通过，仅供测试。SHA-256 为 f1fe9b7e0760ef48491277085f7482da81058566c90255f5069d7ab211e2ff7d。
+
+审查修复后基于 d97aca3 重跑，服务端 334 项、Flutter 283 项通过，analyze 无问题。禁网临时 Profile 另验证了 .env 引用、修改超时、启用和轮换。上方 APK 校验值已更新。
