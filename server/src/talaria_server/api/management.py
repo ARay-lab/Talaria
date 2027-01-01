@@ -67,7 +67,7 @@ async def create_once(s, body, payload):
         raise HTTPException(409, "实例已变化，请刷新")
     digest = hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
     async with s.repo.db.transaction() as conn:
-        await conn.execute("INSERT OR IGNORE INTO assistant_creates VALUES (?,?,?,?,?,NULL)",
+        await conn.execute("INSERT OR IGNORE INTO assistant_creates(instance,request,digest,marker,chat,job) VALUES (?,?,?,?,?,NULL)",
                            (key, body.request_id, digest, secrets.token_hex(24), body.chat))
         entry = await s.repo.db.fetchone(
             "SELECT digest,marker,job FROM assistant_creates WHERE instance=? AND request=?",
@@ -76,6 +76,8 @@ async def create_once(s, body, payload):
         raise HTTPException(409, "请求标识已用于其他任务")
     if entry["job"]:
         return dict(id=entry["job"], replayed=True)
+    async with s.repo.db.transaction() as conn:
+        await conn.execute("UPDATE assistant_creates SET misses=0 WHERE marker=? AND job IS NULL", (entry["marker"],))
     result = await invoke(s, key, dict(module="jobs", marker=entry["marker"], **payload))
     await finish_create(s, key, entry["marker"], result["id"])
     return result
@@ -83,9 +85,13 @@ async def create_once(s, body, payload):
 
 async def recover(s, key):
     markers = [r[0] for r in await s.repo.db.fetchall(
-        "SELECT marker FROM assistant_creates WHERE instance=? AND job IS NULL", (key,))]
+        """SELECT marker FROM assistant_creates WHERE instance=? AND job IS NULL
+           AND misses<48 ORDER BY misses,marker LIMIT 64""", (key,))]
     if markers:
         data = await invoke(s, key, dict(module="jobs", action="recover", markers=markers))
+        async with s.repo.db.transaction() as conn:
+            await conn.executemany("UPDATE assistant_creates SET misses=misses+1 WHERE marker=? AND job IS NULL",
+                                   [(m,) for m in markers if m not in data["matches"]])
         for marker, job in data["matches"].items():
             if marker in markers:
                 await finish_create(s, key, marker, job)
@@ -97,6 +103,12 @@ async def list_jobs(request: Request):
     key = instance(s)
     async with s.default_model_lock:
         data = await invoke(s, key, dict(module="jobs", action="list"))
+        # A late success can surface after automatic reconciliation has stopped.
+        for marker, job in data.pop("stamps", {}).items():
+            pending = await s.repo.db.fetchone(
+                "SELECT 1 FROM assistant_creates WHERE marker=? AND instance=? AND job IS NULL", (marker, key))
+            if pending:
+                await finish_create(s, key, marker, job)
         ids = await subscriptions(s, key)
         for row in data["items"]:
             if row["id"] in ids:
@@ -132,6 +144,11 @@ async def prepare(s):
         await conn.execute("""CREATE TABLE IF NOT EXISTS assistant_creates(
             instance TEXT, request TEXT, digest TEXT, marker TEXT UNIQUE, chat INTEGER, job TEXT,
             PRIMARY KEY(instance,request))""")
+        columns = await s.repo.db.fetchall("PRAGMA table_info(assistant_creates)")
+        if not any(c["name"] == "misses" for c in columns):
+            await conn.execute("ALTER TABLE assistant_creates ADD COLUMN misses INTEGER NOT NULL DEFAULT 0")
+        await conn.execute("""CREATE INDEX IF NOT EXISTS pending_creates
+                            ON assistant_creates(instance,misses,marker) WHERE job IS NULL AND misses<48""")
         await conn.execute("CREATE TABLE IF NOT EXISTS assistant_jobs(instance TEXT, job TEXT, PRIMARY KEY(instance,job))")
         await conn.execute("CREATE TABLE IF NOT EXISTS assistant_runs(instance TEXT, job TEXT, run TEXT, PRIMARY KEY(instance,job,run))")
 
@@ -157,18 +174,21 @@ async def collect(s):
     if not ids:
         return
     async with s.default_model_lock:
-        seen = {}
-        for job, run_id in await s.repo.db.fetchall(
-            "SELECT job,run FROM assistant_runs WHERE instance=?", (key,)
-        ):
-            seen.setdefault(job, []).append(run_id)
         cursors = vars(s).setdefault("_archive_cursors", {})
-        data = await invoke(s, key, dict(module="jobs", action="collect", ids=ids,
-                                         seen=seen, cursor=cursors.get(key)))
-        if data.get("failures"):
+        page = await invoke(s, key, dict(module="jobs", action="candidates", ids=ids, cursor=cursors.get(key)))
+        selected = {}
+        for candidate in page["items"]:
+            job, run_id = candidate["job"], candidate["id"]
+            if job in ids and not await s.repo.db.fetchone(
+                "SELECT 1 FROM assistant_runs WHERE instance=? AND job=? AND run=?", (key, job, run_id)
+            ):
+                selected.setdefault(job, []).append(run_id)
+        data = await invoke(s, key, dict(module="jobs", action="collect", ids=list(selected),
+                                         selected=selected)) if selected else {"items": []}
+        if page.get("failures") or data.get("failures"):
             warn(s, "archive unavailable")
     for run in sorted(data["items"], key=lambda row: row["id"]):
-        if run["job"] not in ids:
+        if run["id"] not in selected.get(run["job"], ()):
             continue
         async with s.repo.db.transaction() as conn:
             cur = await conn.execute("INSERT OR IGNORE INTO assistant_runs VALUES (?,?,?)",
@@ -180,7 +200,7 @@ async def collect(s):
             event = await s.repo.append_event("chat.proactive", {"message_id": message["id"], "message": message},
                                               notify={"level": "normal", "title": "定时任务", "body": run["text"][:100]})
         await s.bus.publish(event)
-    cursors[key] = data.get("cursor")
+    cursors[key] = page.get("cursor")
 
 
 async def poll(s):

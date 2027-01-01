@@ -168,3 +168,90 @@ async def test_create_interrupted_before_registration(app, client, auth_headers,
     assert (await client.put(url, headers=auth_headers, json=body)).json()["id"] == "original"
     assert len(rows) == 3
     assert (await client.put(url, headers=auth_headers, json={**body, "name": "other"})).status_code == 409
+
+
+async def test_old_intents_expire_and_late_success_recovers(app, monkeypatch):
+    s = app.state.services
+    db = s.repo.db
+    async with db.transaction() as conn:
+        await conn.execute("DROP TABLE assistant_creates")
+        await conn.execute("""CREATE TABLE assistant_creates(instance TEXT, request TEXT, digest TEXT,
+            marker TEXT UNIQUE, chat INTEGER, job TEXT, PRIMARY KEY(instance,request))""")
+        await conn.execute("INSERT INTO assistant_creates VALUES ('p','old','d','marker',1,NULL)")
+        await conn.execute("INSERT INTO assistant_creates VALUES ('p','done','d','saved',1,'ok')")
+    await management.prepare(s)
+    await management.prepare(s)
+    monkeypatch.setattr(management, "instance", lambda _: "p")
+    probe = AsyncMock(return_value={"matches": {}})
+    monkeypatch.setattr(management, "invoke", probe)
+    for _ in range(50):
+        await management.recover(s, "p")
+    assert probe.await_count == 48
+    probe.return_value = {"items": [{"id": "late"}], "stamps": {"marker": "late", "saved": "wrong"}}
+    from types import SimpleNamespace
+    listing = await management.list_jobs(SimpleNamespace(app=app))
+    assert "stamps" not in listing
+    assert await management.subscriptions(s, "p") == ["late"]
+    assert (await db.fetchone("SELECT job FROM assistant_creates WHERE request='done'"))[0] == "ok"
+
+
+async def test_candidate_queries_ignore_large_history(app, monkeypatch):
+    s = app.state.services
+    async with s.repo.db.transaction() as conn:
+        await conn.execute("INSERT INTO assistant_jobs VALUES ('p','job')")
+        await conn.executemany("INSERT INTO assistant_runs VALUES ('p','job',?)",
+                               [(str(i),) for i in range(20000)])
+    monkeypatch.setattr(management, "instance", lambda _: "p")
+    calls = []
+
+    async def probe(s, key, payload):
+        calls.append(payload)
+        assert len(str(payload)) < 500
+        if payload["action"] == "candidates":
+            return {"items": [dict(job="job", id=i) for i in ("19999", "late")]}
+        assert payload["selected"] == {"job": ["late"]}
+        return {"items": [dict(job="job", id="late", text="delivered")]}
+
+    monkeypatch.setattr(management, "invoke", probe)
+    await management.collect(s)
+    await management.collect(s)
+    assert [p["action"] for p in calls] == ["candidates", "collect", "candidates"]
+    assert len(await s.repo.db.fetchall("SELECT id FROM messages WHERE role='assistant'")) == 1
+
+
+def test_archive_size_boundaries_and_silent_results(tmp_path, monkeypatch):
+    import re
+    import sys
+    from types import SimpleNamespace
+    from talaria_server.runtime.local_modules import collect_archives, MAX_INLINE
+
+    prompt = re.compile(r"(?m)^\*\*Prompt Characters:\*\* (\d+)\n## Prompt\n\n")
+    response = re.compile(r"\*\*Response Characters:\*\* (\d+)\n## Response\n\n")
+    monkeypatch.setitem(sys.modules, "cron.jobs", SimpleNamespace(_job_output_dir=lambda _: tmp_path))
+    monkeypatch.setitem(sys.modules, "cron.scheduler_prompt", SimpleNamespace(
+        _archive_answer=lambda d: d.split("## Response\n\n")[-1].strip(),
+        _PROMPT_FRAME_RE=prompt, _RESPONSE_FRAME_RE=response))
+    monkeypatch.setitem(sys.modules, "cron.scheduler", SimpleNamespace(
+        _is_cron_silence_response=lambda s: s.strip().endswith("[SILENT]")))
+    path = tmp_path / "2027-01-01_10-00-00.md"
+
+    def read(body, answer):
+        doc = (f"**Job ID:** job\n**Prompt Characters:** {len(body)}\n## Prompt\n\n{body}\n\n"
+               f"**Response Characters:** {len(answer)}\n## Response\n\n{answer}\n")
+        path.write_text(doc)
+        page = collect_archives(dict(action="candidates", ids=["job"]))
+        assert page["items"] == [{"job": "job", "id": path.stem}]
+        return collect_archives(dict(action="collect", ids=["job"], selected={"job": [path.stem]}))["items"]
+
+    for size in (2_000_000, 2_000_001):
+        read("x"*size, "answer")
+        padding = size - (path.stat().st_size - size)
+        assert read("x"*padding, "answer")[0]["text"] == "answer"
+        assert path.stat().st_size == size
+    secret = "private\n## Response\n\n" + "x"*MAX_INLINE
+    assert read(secret, "safe")[0]["text"] == "safe"
+    assert not read(secret, "[SILENT]")
+    huge = "z"*(MAX_INLINE+1)
+    notice = read("private", huge)[0]["text"]
+    assert "private" not in notice and "结果过大" in notice and path.name in notice
+    assert not read("private", huge+"\n[SILENT]")

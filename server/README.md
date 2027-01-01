@@ -179,8 +179,10 @@ Talaria scans subscribed archives every 30 seconds while it can verify the
 profile. It accepts framed, non-silent responses and stores the run identity,
 assistant message and replayable event in one SQLite transaction. A restart
 can recover retained archives. Deletion, upstream pruning and same-second
-filename collisions can prevent recovery. The archive reader skips files
-over 2 MB and limits each answer to 64,000 characters. The destination is
+filename collisions can prevent recovery. For files over 4,000,000 bytes the reader
+streams past the counted prompt, validates the response frame and checks
+silence markers. Answers over 4,000,000 characters produce a deduplicated
+archive notice. Other answers are capped at 64,000 characters in chat. The destination is
 the main chat segment active at import time. No running Talaria client is
 needed. Saving the Hermes job and its Talaria subscription spans two stores.
 Create requests require a stable `request_id`. The app retains it for an
@@ -190,8 +192,13 @@ at creation. Recovery only adopts exact matches and never creates a job
 on its own. If Hermes never saved the task, retry with the same request ID.
 Reusing an ID with changed fields returns a conflict.
 
-Each scan enumerates filenames, skips committed runs and examines up to
-64 remaining candidates, delivering up to 32 responses. The cursor wraps
+After 48 successful lookups without a match, background creation recovery
+stops for that request. Failures do not count. Listing jobs can still adopt a
+late exact match. Retrying the request reuses the marker and resets the budget.
+The database retains the request digest and identity for idempotency.
+
+Each scan enumerates filenames, checks at most 32 candidate identities
+against the SQLite primary key and requests only missing archives. The cursor wraps
 to include late files and transient read failures. Warnings omit paths and
 contents and are rate limited per category to once every five minutes.
 Truncated messages identify the original Hermes archive. Wrapper verification

@@ -1,4 +1,5 @@
 """Fixed operations executed by model_helper in the verified Hermes environment."""
+import heapq
 import hashlib
 import json
 import re
@@ -18,7 +19,57 @@ def dispatch(req):
     raise ValueError
 
 
-def archives(job_id, seen=(), failures=None, page=None):
+MAX_INLINE = 4_000_000
+
+
+def large_answer(path, job_id):
+    """Skip the counted prompt, never searching it for response-like headings."""
+    from cron.scheduler_prompt import _PROMPT_FRAME_RE, _RESPONSE_FRAME_RE
+    from cron.scheduler import _is_cron_silence_response
+
+    with path.open(encoding="utf-8") as stream:
+        header = stream.read(65536)
+        frame = _PROMPT_FRAME_RE.search(header)
+        if not frame or "## Prompt" in header[:frame.start()] or f"**Job ID:** {job_id}\n" not in header[:frame.start()]:
+            raise ValueError
+        stream.seek(0)
+        remaining = frame.end() + int(frame.group(1))
+        while remaining:
+            chunk = stream.read(min(remaining, 65536))
+            if not chunk:
+                raise ValueError
+            remaining -= len(chunk)
+        if stream.read(2) != "\n\n":
+            raise ValueError
+        stamp = stream.readline(128) + stream.read(len("## Response\n\n"))
+        response = _RESPONSE_FRAME_RE.fullmatch(stamp)
+        if not response:
+            raise ValueError
+        length = int(response.group(1))
+        if length <= MAX_INLINE:
+            answer = stream.read(length).strip()
+        else:
+            # Only retain the edges for Hermes' first/last-line silence check.
+            first = last = ""
+            remaining = length
+            while remaining:
+                chunk = stream.read(min(remaining, 65536))
+                if not chunk:
+                    raise ValueError
+                remaining -= len(chunk)
+                first = (first + chunk).lstrip()[:65536]
+                last = (last + chunk).rstrip()[-65536:]
+            answer = first + "\n" + last
+        if stream.read(2) != "\n":
+            raise ValueError
+        if not answer.strip() or _is_cron_silence_response(answer):
+            return None
+        if length > MAX_INLINE:
+            return f"【结果过大，完整内容请查看 Hermes 本地任务归档 {job_id}/{path.name}】"
+        return answer
+
+
+def archives(job_id, seen=(), failures=None, page=None, selected=None):
     from cron.jobs import _job_output_dir
     from cron.scheduler_prompt import _archive_answer, _PROMPT_FRAME_RE
 
@@ -28,7 +79,17 @@ def archives(job_id, seen=(), failures=None, page=None):
 
     try:
         directory = _job_output_dir(job_id)
-        paths = sorted(directory.iterdir())
+        if selected is not None:
+            paths = [directory / (name + ".md") for name in selected
+                     if re.fullmatch(r"\d{4}-\d\d-\d\d_\d\d-\d\d-\d\d", name)]
+        elif page and page["names_only"]:
+            paths = heapq.nsmallest(page["remaining"], (
+                path for path in directory.iterdir()
+                if re.fullmatch(r"\d{4}-\d\d-\d\d_\d\d-\d\d-\d\d\.md", path.name)
+                and [job_id, path.stem] > page["after"]
+            ))
+        else:
+            paths = sorted(directory.iterdir())
     except FileNotFoundError:
         return  # No output yet.
     except (OSError, ValueError):
@@ -45,14 +106,20 @@ def archives(job_id, seen=(), failures=None, page=None):
                 return
             page["remaining"] -= 1
             page["last"] = position
+            if page["names_only"]:
+                yield dict(id=path.stem)
+                continue
         try:
-            if path.is_symlink() or not path.is_file() or path.stat().st_size > 2_000_000:
+            if path.is_symlink() or not path.is_file():
                 continue
-            doc = path.read_text(encoding="utf-8")
-            frame = _PROMPT_FRAME_RE.search(doc)
-            if not frame or "## Prompt" in doc[:frame.start()] or f"**Job ID:** {job_id}\n" not in doc[:frame.start()]:
-                continue
-            answer = _archive_answer(doc)
+            if path.stat().st_size > MAX_INLINE:
+                answer = large_answer(path, job_id)
+            else:
+                doc = path.read_text(encoding="utf-8")
+                frame = _PROMPT_FRAME_RE.search(doc)
+                if not frame or "## Prompt" in doc[:frame.start()] or f"**Job ID:** {job_id}\n" not in doc[:frame.start()]:
+                    continue
+                answer = _archive_answer(doc)
         except (OSError, ValueError, OverflowError):
             failed()
             continue
@@ -65,12 +132,13 @@ def archives(job_id, seen=(), failures=None, page=None):
 def collect_archives(req):
     items, failures = [], []
     known = req.get("seen", {})
-    page = dict(after=req.get("cursor") or [], remaining=64)
+    names_only = req.get("action") == "candidates"
+    page = dict(after=req.get("cursor") or [], remaining=32 if names_only else 64, names_only=names_only)
     for key in sorted(req["ids"]):
         if page["after"] and key < page["after"][0]:
             continue
         try:
-            for run in archives(key, set(known.get(key, ())), failures, page):
+            for run in archives(key, set(known.get(key, ())), failures, page, req.get("selected", {}).get(key)):
                 items.append(dict(job=key, **run))
                 if len(items) >= 32:
                     return dict(items=items, failures=len(failures), cursor=page["last"])
@@ -136,11 +204,16 @@ def jobs(req):
     if op == "recover":
         found = matched_jobs(store, set(req["markers"]))
         return dict(matches={m: j for m, j in found.items() if j})
-    if op == "collect":
+    if op in ("collect", "candidates"):
         return collect_archives(req)
     if op == "list":
-        return dict(items=[job_view(j) for j in store.list_jobs(include_disabled=True, include_paused=True)],
-                    scheduler=_builtin_gateway_liveness())
+        rows = store.list_jobs(include_disabled=True, include_paused=True)
+        stamps = {}
+        for row in rows:
+            stamp = row.get("talaria_request")
+            if isinstance(stamp, dict) and stamp.get("job") == row["id"] and isinstance(stamp.get("marker"), str):
+                stamps[stamp["marker"]] = row["id"]
+        return dict(items=[job_view(j) for j in rows], stamps=stamps, scheduler=_builtin_gateway_liveness())
     fields = {k: req[k] for k in ("name", "prompt", "schedule") if req.get(k)}
     if op == "preview":
         existing = store.get_job(req["id"]) if req.get("id") else None
