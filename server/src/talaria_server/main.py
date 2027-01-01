@@ -117,6 +117,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if settings.feed_autonomy_scheduler_enabled:
             services.feed_autonomy.start_scheduler()
         services.start_health_monitor()
+        if settings.acp_warmup_enabled:
+            services.start_acp_warmup()
 
         mcp_started = asyncio.Event()
         mcp_stop = asyncio.Event()

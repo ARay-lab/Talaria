@@ -62,10 +62,18 @@ def discover(command: str | None) -> list[str]:
 class StdioRPC:
     """One process generation. Callbacks never write into a replacement process."""
 
-    def __init__(self, process: asyncio.subprocess.Process, handlers: dict[str, Handler]):
+    def __init__(
+        self,
+        process: asyncio.subprocess.Process,
+        handlers: dict[str, Handler],
+        *,
+        on_disconnect: Callable[[], None] | None = None,
+    ):
         self.process = process
         self.connection_generation = uuid.uuid4().hex
         self.handlers = handlers
+        self._on_disconnect = on_disconnect
+        self._closing = False
         self.pending: dict[int, asyncio.Future] = {}
         self.serial = 0
         self.replaying: set[str] = set()
@@ -181,8 +189,12 @@ class StdioRPC:
             if self.process.returncode is None:
                 with suppress(ProcessLookupError):
                     self.process.terminate()
+            if not self._closing and self._on_disconnect is not None:
+                with suppress(Exception):
+                    self._on_disconnect()
 
     async def close(self):
+        self._closing = True
         proc = self.process
         if proc.returncode is None:
             with suppress(ProcessLookupError):
@@ -232,6 +244,22 @@ class HermesACPBackend:
         self._seen = False
         self.reason = None
         self.mcp_degraded = None
+        self.on_disconnect: Callable[[], None] | None = None
+
+    def _notify_disconnect(self) -> None:
+        if self.on_disconnect is not None:
+            with suppress(Exception):
+                self.on_disconnect()
+
+    def is_session_ready(self, segment_id: int) -> bool:
+        current = self._sessions.get(segment_id)
+        return bool(
+            current
+            and not current.mcp_degraded
+            and self.rpc
+            and self.rpc.running
+            and self._initialized
+        )
 
     def observe_tools(self, marker: str):
         for worker in self._workers:
@@ -286,7 +314,7 @@ class HermesACPBackend:
             )
         except (OSError, ValueError):
             raise ACPError("ACP 启动失败，请检查命令和工作目录") from None
-        self.rpc = StdioRPC(proc, self.handlers)
+        self.rpc = StdioRPC(proc, self.handlers, on_disconnect=self._notify_disconnect)
         result = await self.rpc.request("initialize", {
             "protocolVersion": 1, "clientCapabilities": {},
             "clientInfo": {"name": "talaria", "version": "0.1.0"},
@@ -555,9 +583,13 @@ class HermesACPBackend:
             await asyncio.gather(task, return_exceptions=True)
             # Late chunks cannot be attributed to the next turn on this observer.
             if not confirmed:
+                disconnected = False
                 async with self._lock:
                     if self.rpc is rpc:
                         await self._shutdown()
+                        disconnected = True
+                if disconnected:
+                    self._notify_disconnect()
         yield event
 
     async def wakeup_turn(self, prompt, *, conversation, instructions=None):

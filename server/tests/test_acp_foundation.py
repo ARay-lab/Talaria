@@ -182,9 +182,86 @@ async def test_rpc_multiplex_timeout_and_restart(foundation, tmp_path):
 
 async def test_first_segment_requires_authenticated_tools(foundation):
     services, _ = foundation
-    with pytest.raises(Conflict, match="MCP"):
-        await services.chat.submit("hello")
-    assert not await services.repo.list_messages()
+    submitted = await services.chat.submit("hello")
+    assert submitted["status"] == "queued"
+    turn = services.chat._active.get(submitted["turn_id"])
+    if turn is not None and turn.task is not None:
+        await asyncio.wait_for(turn.task, timeout=5)
+    status = await services.chat.status(submitted["turn_id"])
+    assert status["status"] == "failed"
+    assert "outcome" not in status
+    assert "MCP" in status["result"]["content_md"]
+
+
+async def test_acp_warmup_startup_auto_reconnect_and_new_segment(foundation, tmp_path):
+    services, _ = foundation
+    backend = services.acp_runtime
+
+    async def ack(params, replay):
+        return {"ack": True}
+
+    backend.handlers["session/request_permission"] = ack
+    (tmp_path / "online").touch()
+    services.settings.acp_warmup_enabled = True
+    services.acp_warmup_initial_delay = 0.0
+    services.acp_warmup_backoff_base = 0.02
+    services.acp_warmup_backoff_max = 0.1
+
+    services.start_acp_warmup()
+    async with asyncio.timeout(5):
+        while True:
+            active = await services.repo.get_or_create_active_segment()
+            if backend.is_session_ready(active["id"]):
+                break
+            await asyncio.sleep(0.01)
+
+    first_rpc = backend.rpc
+    assert first_rpc is not None and (await backend.health())["status"] == "ready"
+
+    # Simulate an idle ACP process exit -> on_disconnect must auto-reconnect.
+    with pytest.raises(ACPError, match="lost"):
+        await first_rpc.request("exit", {})
+    async with asyncio.timeout(5):
+        while backend.rpc is None or backend.rpc is first_rpc or not backend.is_session_ready(active["id"]):
+            await asyncio.sleep(0.01)
+    assert backend.rpc is not first_rpc and backend.is_session_ready(active["id"])
+
+    # /new closes the old session and warms up the new segment in the background.
+    (tmp_path / "created").unlink()
+    created = await services.execute_command("/new")
+    new_seg_id = created["segment_id"]
+    async with asyncio.timeout(5):
+        while not backend.is_session_ready(new_seg_id):
+            await asyncio.sleep(0.01)
+    assert backend.is_session_ready(new_seg_id)
+
+
+async def test_acp_warmup_retries_after_degraded_mcp_mount(foundation, tmp_path):
+    services, _ = foundation
+    backend = services.acp_runtime
+
+    async def ack(params, replay):
+        return {"ack": True}
+
+    backend.handlers["session/request_permission"] = ack
+    services.settings.acp_warmup_enabled = True
+    services.acp_warmup_initial_delay = 0.0
+    services.acp_warmup_backoff_base = 0.02
+    services.acp_warmup_backoff_max = 0.05
+
+    services.start_acp_warmup()
+    # First attempt happens before /mcp is reachable ("online" missing) -> degraded.
+    async with asyncio.timeout(5):
+        while backend.mcp_degraded is not True:
+            await asyncio.sleep(0.01)
+
+    # Once /mcp becomes reachable, background retry recovers automatically.
+    (tmp_path / "online").touch()
+    active = await services.repo.get_or_create_active_segment()
+    async with asyncio.timeout(5):
+        while not backend.is_session_ready(active["id"]):
+            await asyncio.sleep(0.01)
+    assert backend.mcp_degraded is False
 
 
 def test_config(monkeypatch):
