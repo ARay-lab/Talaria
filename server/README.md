@@ -197,9 +197,13 @@ stops for that request. Failures do not count. Listing jobs can still adopt a
 late exact match. Retrying the request reuses the marker and resets the budget.
 The database retains the request digest and identity for idempotency.
 
-Each scan enumerates filenames, checks at most 32 candidate identities
-against the SQLite primary key and requests only missing archives. The cursor wraps
-to include late files and transient read failures. Warnings omit paths and
+Each scan checks at most 32 candidate identities against the SQLite primary
+key and requests only missing archives. Up to 24 rotating jobs get a slot
+for their newest filename. A separate rotation shares the remaining slots
+among older files, one per job before reusing spare capacity. Each history
+cursor moves backwards and wraps to include late files and transient read
+failures. A restart resets the rotations and keeps SQLite deduplication.
+Directory enumeration costs still depend on the selected jobs' archive counts. Warnings omit paths and
 contents and are rate limited per category to once every five minutes.
 Truncated messages identify the original Hermes archive. Wrapper verification
 ignores comments and formatting while preserving executable tokens, observed

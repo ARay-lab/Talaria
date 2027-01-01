@@ -255,3 +255,66 @@ def test_archive_size_boundaries_and_silent_results(tmp_path, monkeypatch):
     notice = read("private", huge)[0]["text"]
     assert "private" not in notice and "结果过大" in notice and path.name in notice
     assert not read("private", huge+"\n[SILENT]")
+
+
+def test_real_candidate_rounds_and_continuous_arrivals(tmp_path, monkeypatch):
+    from datetime import datetime, timedelta
+    import sys
+    from types import SimpleNamespace
+    from talaria_server.runtime.local_modules import collect_archives
+
+    monkeypatch.setitem(sys.modules, "cron.jobs", SimpleNamespace(_job_output_dir=lambda key: tmp_path / key))
+
+    def add(job, index):
+        stamp = (datetime(2026, 1, 1) + timedelta(seconds=index)).strftime("%Y-%m-%d_%H-%M-%S")
+        (tmp_path / job).mkdir(exist_ok=True)
+        (tmp_path / job / (stamp + ".md")).touch()
+        return job, stamp
+
+    def scan(ids, cursor=None):
+        page = collect_archives(dict(action="candidates", ids=ids, cursor=cursor))
+        assert not page["failures"]
+        found = {(r["job"], r["id"]) for r in page["items"]}
+        assert len(found) == len(page["items"]) <= 32
+        return found, page["cursor"]
+
+    ids = [f"job{i:02}" for i in range(20)]
+    backlog = {add(job, i) for job in ids for i in range(50)}
+    found, cursor = scan(ids)
+    assert {add(job, 49) for job in ids} <= found
+    backlog -= found
+    # Even under a new result per job per tick, history has a reserved budget.
+    for tick in range(50, 140):
+        latest = {add(job, tick) for job in ids}
+        found, cursor = scan(ids, cursor)
+        assert latest <= found
+        backlog -= found
+        if not backlog:
+            break
+    assert not backlog
+
+    for i in range(3200):
+        add("a", i)
+    newest = add("z", 1)
+    found, cursor = scan(["a", "z"])
+    assert newest in found
+    assert len(found) == 32
+    late = add("a", 3190)
+    assert late in found
+    # A timestamp inside an already scanned range must return after wrap.
+    (tmp_path / "a" / (late[1] + ".md")).unlink()
+    found, cursor = scan(["a", "z"], cursor)
+    add("a", 3190)
+    for _ in range(110):
+        found, cursor = scan(["a", "z"], cursor)
+        if late in found:
+            break
+    assert late in found
+
+    many = [f"wide{i:02}" for i in range(60)]
+    pending = {add(job, 1) for job in many}
+    cursor = None
+    for _ in range(3):
+        found, cursor = scan(many, cursor)
+        pending -= found
+    assert not pending

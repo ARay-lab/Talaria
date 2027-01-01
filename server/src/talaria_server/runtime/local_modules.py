@@ -82,12 +82,6 @@ def archives(job_id, seen=(), failures=None, page=None, selected=None):
         if selected is not None:
             paths = [directory / (name + ".md") for name in selected
                      if re.fullmatch(r"\d{4}-\d\d-\d\d_\d\d-\d\d-\d\d", name)]
-        elif page and page["names_only"]:
-            paths = heapq.nsmallest(page["remaining"], (
-                path for path in directory.iterdir()
-                if re.fullmatch(r"\d{4}-\d\d-\d\d_\d\d-\d\d-\d\d\.md", path.name)
-                and [job_id, path.stem] > page["after"]
-            ))
         else:
             paths = sorted(directory.iterdir())
     except FileNotFoundError:
@@ -106,9 +100,6 @@ def archives(job_id, seen=(), failures=None, page=None, selected=None):
                 return
             page["remaining"] -= 1
             page["last"] = position
-            if page["names_only"]:
-                yield dict(id=path.stem)
-                continue
         try:
             if path.is_symlink() or not path.is_file():
                 continue
@@ -129,11 +120,84 @@ def archives(job_id, seen=(), failures=None, page=None, selected=None):
             yield dict(id=path.stem, text=answer)
 
 
+def archive_candidates(req):
+    """Round-robin heads and backfill independently, without opening archives."""
+    from bisect import bisect_right
+    from cron.jobs import _job_output_dir
+
+    keys = sorted(set(req["ids"]))
+    state = req.get("cursor") or {}
+    before = {k: state["before"][k] for k in keys if k in state.get("before", {})}
+
+    def rotate(lane):
+        start = bisect_right(keys, state.get(lane, ""))
+        return keys[start:] + keys[:start]
+
+    heads = rotate("head")[:24]
+    history = rotate("history")[:32]
+    items, queues = [], {}
+    failures = 0
+    for key in dict.fromkeys(heads + history):
+        latest = None
+
+        def eligible():
+            nonlocal latest
+            for path in _job_output_dir(key).iterdir():
+                if not re.fullmatch(r"\d{4}-\d\d-\d\d_\d\d-\d\d-\d\d\.md", path.name):
+                    continue
+                name = path.stem
+                if latest is None or name > latest:
+                    latest = name
+                if key not in before or name < before[key]:
+                    yield name
+
+        try:
+            # One spare entry because the head may also lead the history page.
+            names = heapq.nlargest(33, eligible())
+        except FileNotFoundError:
+            continue
+        except Exception:
+            failures += 1
+            continue
+        if latest and key in heads:
+            items.append(dict(job=key, id=latest))
+            if names and names[0] == latest:
+                names.pop(0)
+        if key in history:
+            if names:
+                queues[key] = iter(names)
+            else:
+                before.pop(key, None)
+
+    # Give every eligible job one turn before allocating spare slots. Older
+    # names sort below the exclusive cursor even while new results arrive.
+    last = history[-1] if history else ""
+    while queues and len(items) < 32:
+        for key in history:
+            if key not in queues:
+                continue
+            name = next(queues[key], None)
+            if name is None:
+                del queues[key]
+                before.pop(key, None)
+                continue
+            items.append(dict(job=key, id=name))
+            before[key] = name
+            last = key
+            if len(items) == 32:
+                break
+    if not queues and history:
+        last = history[-1]
+    return dict(items=items, failures=failures,
+                cursor=dict(head=heads[-1] if heads else "", history=last, before=before))
+
+
 def collect_archives(req):
+    if req.get("action") == "candidates":
+        return archive_candidates(req)
     items, failures = [], []
     known = req.get("seen", {})
-    names_only = req.get("action") == "candidates"
-    page = dict(after=req.get("cursor") or [], remaining=32 if names_only else 64, names_only=names_only)
+    page = dict(after=req.get("cursor") or [], remaining=64)
     for key in sorted(req["ids"]):
         if page["after"] and key < page["after"][0]:
             continue
