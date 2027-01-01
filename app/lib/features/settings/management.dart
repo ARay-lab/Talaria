@@ -1,23 +1,59 @@
 part of 'settings_page.dart';
 
 _SettingsMenuEntry _moduleEntry(
+  WidgetRef ref,
   BuildContext context,
   String path,
   String label,
   IconData icon,
-) => _SettingsMenuEntry(
-  icon: icon,
-  iconColor: context.talaria.accent,
-  iconBackground: context.talaria.accentSoft,
-  title: label,
-  onTap: () => Navigator.push(
-    context,
-    MaterialPageRoute<void>(builder: (_) => _ModulePage(path, label)),
-  ),
-);
+) {
+  final state = ref.watch(_moduleData(path));
+  final rows = state.value?['items'] as List?;
+  final count = rows
+      ?.where(
+        (r) => path == 'connectors'
+            ? r['kind'] == 'external'
+            : r['enabled'] == true,
+      )
+      .length;
+  return _SettingsMenuEntry(
+    value: state.hasError
+        ? '点击重试'
+        : count == null
+        ? '…'
+        : path == 'connectors'
+        ? '$count 个外部服务'
+        : '已启用 $count',
+    icon: icon,
+    iconColor: context.talaria.accent,
+    iconBackground: context.talaria.accentSoft,
+    title: label,
+    onTap: () {
+      if (state.hasError) ref.invalidate(_moduleData(path));
+      Navigator.push(
+        context,
+        MaterialPageRoute<void>(builder: (_) => _ModulePage(path, label)),
+      );
+    },
+  );
+}
 
 final _moduleData = FutureProvider.autoDispose
-    .family<Map<String, dynamic>, String>((ref, path) => _load(ref, path));
+    .family<Map<String, dynamic>, String>((ref, path) async {
+      final scope = ref.watch(
+        _models.select(
+          (s) => (s.isLoading && !s.hasValue, s.value?['instance']),
+        ),
+      );
+      if (scope.$1) {
+        await ref.watch(_models.future);
+        if (!ref.mounted) throw StateError('disposed');
+      }
+      final result = await _load(ref, path);
+      if (scope.$2 != null && result['instance'] != scope.$2)
+        throw StateError('instance changed');
+      return result;
+    });
 
 class _ModulePage extends ConsumerStatefulWidget {
   const _ModulePage(this.path, this.title);
@@ -27,7 +63,7 @@ class _ModulePage extends ConsumerStatefulWidget {
 }
 
 class _ModuleState extends ConsumerState<_ModulePage> {
-  bool busy = false;
+  final busy = <String>{};
   String filter = '';
   String get path => widget.path;
   void reload() => ref.invalidate(_moduleData(path));
@@ -41,7 +77,8 @@ class _ModuleState extends ConsumerState<_ModulePage> {
     Map<String, dynamic> fields = const {},
     String? confirm,
   }) async {
-    if (busy) return null;
+    final id = row?['id'] as String? ?? 'new';
+    if (busy.contains(id)) return null;
     if (confirm != null &&
         await showDialog<bool>(
               context: context,
@@ -63,17 +100,23 @@ class _ModuleState extends ConsumerState<_ModulePage> {
             true) {
       return null;
     }
-    if (!mounted || busy) return null;
+    if (!mounted || busy.contains(id)) return null;
     final api = ref.read(apiProvider);
     final latest = ref.read(_moduleData(path));
     if (api == null ||
         latest.hasError ||
-        latest.isLoading ||
-        !identical(latest.value, data)) {
+        data['_owner'] != api ||
+        latest.value?['instance'] != data['instance'] ||
+        ref.read(serverConnectionStatusProvider) ==
+            ServerConnectionStatus.offline ||
+        (row != null &&
+            !(latest.value!['items'] as List).any(
+              (r) => r['id'] == id && r['version'] == row['version'],
+            ))) {
       notice('连接已变化，请重新加载');
       return null;
     }
-    setState(() => busy = true);
+    setState(() => busy.add(id));
     try {
       final prefs = ref.read(sharedPreferencesProvider);
       String? pending;
@@ -104,7 +147,7 @@ class _ModuleState extends ConsumerState<_ModulePage> {
         },
       );
       if (pending != null) await prefs.remove(pending);
-      if (!mounted) return null;
+      if (!mounted || api != ref.read(apiProvider)) return null;
       if (!['runs', 'detail', 'test', 'preview'].contains(op)) {
         reload();
         notice(
@@ -127,7 +170,7 @@ class _ModuleState extends ConsumerState<_ModulePage> {
       }
       return null;
     } finally {
-      if (mounted) setState(() => busy = false);
+      if (mounted) setState(() => busy.remove(id));
     }
   }
 
@@ -383,6 +426,12 @@ class _ModuleState extends ConsumerState<_ModulePage> {
   }
 
   Widget item(Map data, Map row) {
+    if (busy.contains(row['id'])) {
+      return ListTile(
+        title: Text(row['name'] ?? row['id']),
+        trailing: const Text('处理中…'),
+      );
+    }
     if (path == 'connectors') {
       final p = context.talaria;
       return _SettingsMenuCard(
@@ -452,7 +501,7 @@ class _ModuleState extends ConsumerState<_ModulePage> {
           36 + MediaQuery.viewPaddingOf(context).bottom,
         ),
         children: [
-          if (busy || state.isLoading) const LinearProgressIndicator(),
+          if (data == null && state.isLoading) const Text('读取中…'),
           if (state.hasError)
             Text(
               state.error is TalariaApiException &&
@@ -461,59 +510,56 @@ class _ModuleState extends ConsumerState<_ModulePage> {
                   : _failure(state.error),
             ),
           if (data != null)
-            AbsorbPointer(
-              absorbing: busy || state.isLoading || state.hasError,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  if (path == 'jobs') ...[
-                    if (data['scheduler'] != true)
-                      Text(
-                        data['scheduler'] == false
-                            ? '调度器未就绪，任务暂时无法执行'
-                            : '调度器状态未知',
-                      ),
-                    if (data['readonly'] == false)
-                      TextButton.icon(
-                        onPressed: () => edit(data),
-                        icon: const Icon(Icons.add),
-                        label: const Text('新建定时任务'),
-                      ),
-                  ],
-                  if (data['items'].isEmpty) const Center(child: Text('暂无记录')),
-                  if (path == 'skills')
-                    TextField(
-                      decoration: const InputDecoration(hintText: '搜索技能名称或说明'),
-                      onChanged: (v) =>
-                          setState(() => filter = v.trim().toLowerCase()),
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (path == 'jobs') ...[
+                  if (data['scheduler'] != true)
+                    Text(
+                      data['scheduler'] == false
+                          ? '调度器未就绪，任务暂时无法执行'
+                          : '调度器状态未知',
                     ),
-                  if (path == 'connectors') ...[
-                    for (final builtin in [false, true]) ...[
-                      _SettingsGroupEyebrow(builtin ? '内置工具' : '外部服务'),
-                      if (builtin && data['builtinUnavailable'] == true)
-                        const Text('无法读取内置工具'),
-                      for (final row in data['items'])
-                        if ((row['kind'] == 'builtin') == builtin)
-                          Padding(
-                            padding: const EdgeInsets.only(bottom: 10),
-                            child: item(data, row),
-                          ),
-                    ],
-                  ] else
+                  if (data['readonly'] == false)
+                    TextButton.icon(
+                      onPressed: busy.contains('new') ? null : () => edit(data),
+                      icon: const Icon(Icons.add),
+                      label: Text(busy.contains('new') ? '正在保存…' : '新建定时任务'),
+                    ),
+                ],
+                if (data['items'].isEmpty) const Center(child: Text('暂无记录')),
+                if (path == 'skills')
+                  TextField(
+                    decoration: const InputDecoration(hintText: '搜索技能名称或说明'),
+                    onChanged: (v) =>
+                        setState(() => filter = v.trim().toLowerCase()),
+                  ),
+                if (path == 'connectors') ...[
+                  for (final builtin in [false, true]) ...[
+                    _SettingsGroupEyebrow(builtin ? '内置工具' : '外部服务'),
+                    if (builtin && data['builtinUnavailable'] == true)
+                      const Text('无法读取内置工具'),
                     for (final row in data['items'])
-                      if (filter.isEmpty ||
-                          '${row["name"]} ${row["description"]}'
-                              .toLowerCase()
-                              .contains(filter))
+                      if ((row['kind'] == 'builtin') == builtin)
                         Padding(
                           padding: const EdgeInsets.only(bottom: 10),
                           child: item(data, row),
                         ),
-                ],
-              ),
+                  ],
+                ] else
+                  for (final row in data['items'])
+                    if (filter.isEmpty ||
+                        '${row["name"]} ${row["description"]}'
+                            .toLowerCase()
+                            .contains(filter))
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 10),
+                        child: item(data, row),
+                      ),
+              ],
             ),
           TextButton(
-            onPressed: busy ? null : reload,
+            onPressed: state.isLoading ? null : reload,
             child: const Text('重新检测'),
           ),
         ],
@@ -601,7 +647,7 @@ class _JobFormState extends State<_JobForm> {
                 padding: const EdgeInsets.all(16),
                 child: FilledButton(
                   onPressed: checking ? null : submit,
-                  child: const Text('保存'),
+                  child: Text(checking ? '正在核对…' : '保存'),
                 ),
               ),
             ),

@@ -328,10 +328,8 @@ void main() {
     await tester.pumpAndSettle();
     await tester.drag(find.text('模型与推理'), const Offset(0, -460));
     await tester.pumpAndSettle();
-    await tester.ensureVisible(find.text('服务连接'));
-    await tester.tap(find.text('服务连接'));
-    await tester.pumpAndSettle();
-    expect(find.byType(TextField), findsWidgets);
+    expect(find.text('服务连接'), findsNothing);
+    expect(find.text('运行状态'), findsOneWidget);
   });
 
   for (final label in ['定时任务', '技能', '连接器']) {

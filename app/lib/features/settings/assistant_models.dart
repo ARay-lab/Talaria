@@ -6,17 +6,24 @@ Future<Map<String, dynamic>> _load(Ref ref, String path) async {
   if (api == null || status == ServerConnectionStatus.offline) {
     throw StateError('offline');
   }
-  return api.assistant(path);
+  final link = ref.keepAlive();
+  Timer? expiry;
+  ref.onCancel(() => expiry = Timer(const Duration(seconds: 30), link.close));
+  ref.onResume(() {
+    expiry?.cancel();
+    ref.invalidateSelf();
+  });
+  ref.onDispose(() => expiry?.cancel());
+  final result = await api.assistant(path);
+  return {...result, '_owner': api};
 }
 
-final _capabilities = FutureProvider.autoDispose(
-  (ref) =>
-      _load(ref, ref.isRefresh ? 'capabilities?refresh=true' : 'capabilities'),
-);
 final _models = FutureProvider.autoDispose((ref) {
   ref.watch(chatControllerProvider.select((chat) => chat.streaming));
   return _load(ref, 'models');
 });
+
+final _capabilities = _models;
 
 String _failure(Object? e) => e is TalariaApiException && e.statusCode == 404
     ? '请升级 Talaria 服务端以使用助手配置'
@@ -151,7 +158,6 @@ class _ModelsState extends ConsumerState<_ModelsPage> {
     if (!mounted) return;
     setState(() => saving = false);
     ref.invalidate(_models);
-    ref.invalidate(_capabilities);
     ref.invalidate(profileProvider);
     ScaffoldMessenger.of(context)
         .showSnackBar(SnackBar(content: Text(message)));
@@ -173,9 +179,9 @@ class _ModelsState extends ConsumerState<_ModelsPage> {
           36 + MediaQuery.viewPaddingOf(context).bottom,
         ),
         children: [
-          if (state.isLoading || saving) const LinearProgressIndicator(),
+          if (saving) const Text('正在保存…'),
           if (state.hasError) Text(_failure(state.error)),
-          if (data != null) ...[
+          if (data != null || state.isLoading) ...[
             const _SettingsGroupEyebrow('当前对话'),
             for (final item in _labels.entries) ...[
               if (item.key == 'default') const _SettingsGroupEyebrow('新会话'),
@@ -190,7 +196,7 @@ class _ModelsState extends ConsumerState<_ModelsPage> {
                     title: item.value,
                     onTap: () {
                       if (!saving &&
-                          !state.isLoading &&
+                          data != null &&
                           !state.hasError &&
                           actions[item.key]['choices'].isNotEmpty) {
                         choose(item.key, data);
@@ -203,9 +209,10 @@ class _ModelsState extends ConsumerState<_ModelsPage> {
                 padding: const EdgeInsets.fromLTRB(12, 6, 12, 18),
                 child: Text(
                   [
-                    if (actions[item.key]['current'] != null)
+                    if (actions == null) '读取中…',
+                    if (actions?[item.key]['current'] != null)
                       actions[item.key]['current'],
-                    if (actions[item.key]['reason'] != null)
+                    if (actions?[item.key]['reason'] != null)
                       actions[item.key]['reason'],
                   ].join('\n'),
                   style: Theme.of(context).textTheme.bodySmall,

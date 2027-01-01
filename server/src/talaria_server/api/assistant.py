@@ -87,7 +87,10 @@ async def capabilities(request: Request, refresh: bool = False):
 
 @router.get("/models")
 async def models(request: Request):
-    return await inspect_models(request.app.state.services, refresh=True)
+    from .management import instance
+    services = request.app.state.services
+    data = await inspect_models(services, refresh=True)
+    return dict(**data, instance=instance(services))
 
 
 def validate(data, change, key):

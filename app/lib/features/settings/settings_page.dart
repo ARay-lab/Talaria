@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:math' show Random;
 
@@ -190,12 +191,19 @@ class SettingsPage extends ConsumerWidget {
                   onTap: () => _open(context, const _ModelsPage()),
                 ),
                 _moduleEntry(
+                  ref,
                   context,
                   'skills',
                   '技能',
                   Icons.auto_awesome_outlined,
                 ),
-                _moduleEntry(context, 'connectors', '连接器', Icons.hub_outlined),
+                _moduleEntry(
+                  ref,
+                  context,
+                  'connectors',
+                  '连接器',
+                  Icons.hub_outlined,
+                ),
               ],
             ),
           ] else ...[
@@ -237,7 +245,13 @@ class SettingsPage extends ConsumerWidget {
             const _SettingsGroupEyebrow('自动化'),
             _SettingsMenuCard(
               items: [
-                _moduleEntry(context, 'jobs', '定时任务', Icons.schedule_rounded),
+                _moduleEntry(
+                  ref,
+                  context,
+                  'jobs',
+                  '定时任务',
+                  Icons.schedule_rounded,
+                ),
                 _SettingsMenuEntry(
                   icon: Icons.wb_twilight_rounded,
                   iconColor: p.accent,
