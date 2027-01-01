@@ -79,3 +79,54 @@ async def test_restart_between_subscription_and_delivery(settings, monkeypatch):
             assert [r[0] for r in messages] == ["offline result"]
             events = await s.repo.db.fetchall("SELECT payload_json FROM events WHERE type='chat.proactive'")
             assert len(events) == 1 and "offline result" in events[0][0]
+
+
+def test_archive_isolation_late_arrival_and_truncation(tmp_path, monkeypatch):
+    import re
+    import sys
+    from pathlib import Path
+    from types import SimpleNamespace
+    from talaria_server.runtime.local_modules import collect_archives
+
+    monkeypatch.setitem(sys.modules, "cron.jobs", SimpleNamespace(_job_output_dir=lambda key: tmp_path / key))
+    monkeypatch.setitem(sys.modules, "cron.scheduler_prompt", SimpleNamespace(
+        _archive_answer=lambda doc: doc.split("FRAME")[1], _PROMPT_FRAME_RE=re.compile("FRAME")))
+    for key in ("bad", "good"):
+        (tmp_path / key).mkdir()
+    bad = tmp_path / "bad/2027-01-01_10-00-00.md"
+    bad.write_bytes(b"\xff")
+    good = tmp_path / "good" / bad.name
+    good.write_text("**Job ID:** good\nFRAME" + "a" * 64001)
+    req = dict(ids=["bad", "good"])
+    result = collect_archives(req)
+    assert result["failures"] == 1
+    answer, = result["items"]
+    assert "已截断" in answer["text"] and good.name in answer["text"]
+    req["seen"] = {"good": [good.stem]}
+    original = Path.read_text
+
+    def read(path, **kwargs):
+        assert path != good
+        if path == bad:
+            raise PermissionError
+        return original(path, **kwargs)
+
+    late = good.with_name("2026-12-01_10-00-00.md")
+    late.write_text("**Job ID:** good\nFRAMElate")
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "read_text", read)
+        assert collect_archives(req)["items"][0]["text"] == "late"
+    bad.write_text("**Job ID:** bad\nFRAMErecovered")
+    assert collect_archives(req)["items"][0]["text"] == "recovered"
+
+
+def test_warning_throttle(app, caplog, monkeypatch):
+    from types import SimpleNamespace
+    clock = SimpleNamespace(monotonic=lambda: 1)
+    monkeypatch.setattr(management, "time", clock)
+    s = app.state.services
+    management.warn(s, "scan failed")
+    management.warn(s, "scan failed")
+    clock.monotonic = lambda: 302
+    management.warn(s, "scan failed")
+    assert caplog.text.count("Assistant Cron recovery") == 2

@@ -18,21 +18,55 @@ def dispatch(req):
     raise ValueError
 
 
-def archives(job_id):
+def archives(job_id, seen=(), failures=None):
     from cron.jobs import _job_output_dir
     from cron.scheduler_prompt import _archive_answer, _PROMPT_FRAME_RE
-    for path in sorted(_job_output_dir(job_id).glob("*.md"), reverse=True):
-        if path.is_symlink() or not re.fullmatch(r"\d{4}-\d\d-\d\d_\d\d-\d\d-\d\d.md", path.name):
+
+    def failed():
+        if failures is not None:
+            failures.append(1)
+
+    try:
+        directory = _job_output_dir(job_id)
+        paths = sorted(directory.iterdir())
+    except FileNotFoundError:
+        return  # No output yet.
+    except (OSError, ValueError):
+        failed()
+        return
+    for path in paths:
+        if not re.fullmatch(r"\d{4}-\d\d-\d\d_\d\d-\d\d-\d\d\.md", path.name) or path.stem in seen:
             continue
-        if path.stat().st_size > 2_000_000:
+        try:
+            if path.is_symlink() or not path.is_file() or path.stat().st_size > 2_000_000:
+                continue
+            doc = path.read_text(encoding="utf-8")
+            frame = _PROMPT_FRAME_RE.search(doc)
+            if not frame or "## Prompt" in doc[:frame.start()] or f"**Job ID:** {job_id}\n" not in doc[:frame.start()]:
+                continue
+            answer = _archive_answer(doc)
+        except (OSError, ValueError, OverflowError):
+            failed()
             continue
-        doc = path.read_text()
-        frame = _PROMPT_FRAME_RE.search(doc)
-        if not frame or "## Prompt" in doc[:frame.start()] or f"**Job ID:** {job_id}\n" not in doc[:frame.start()]:
-            continue
-        answer = _archive_answer(doc)
         if answer and answer != "(No response generated)":
-            yield dict(id=path.stem, text=answer[:64000])
+            if len(answer) > 64000:
+                answer = answer[:64000] + f"\n\n【内容已截断，完整结果请查看 Hermes 本地任务归档 {job_id}/{path.name}】"
+            yield dict(id=path.stem, text=answer)
+
+
+def collect_archives(req):
+    items, failures = [], []
+    known = req.get("seen", {})
+    for key in req["ids"]:
+        try:
+            for run in archives(key, set(known.get(key, ())), failures):
+                items.append(dict(job=key, **run))
+                if len(items) >= 32:
+                    return dict(items=items, failures=len(failures))
+        except Exception:
+            # A provider-specific resolution or parser failure must stay job-local.
+            failures.append(1)
+    return dict(items=items, failures=len(failures))
 
 
 def job_view(row):
@@ -53,7 +87,7 @@ def jobs(req):
     from hermes_cli.cron import _builtin_gateway_liveness
     op = req["action"]
     if op == "collect":
-        return {"items": [dict(job=key, **run) for key in req["ids"] for run in archives(key)]}
+        return collect_archives(req)
     if op == "list":
         return dict(items=[job_view(j) for j in store.list_jobs(include_disabled=True, include_paused=True)],
                     scheduler=_builtin_gateway_liveness())

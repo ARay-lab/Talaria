@@ -1,4 +1,6 @@
 import asyncio
+import logging
+import time
 import hashlib
 import json
 from typing import Literal
@@ -90,6 +92,14 @@ async def prepare(s):
         await conn.execute("CREATE TABLE IF NOT EXISTS assistant_runs(instance TEXT, job TEXT, run TEXT, PRIMARY KEY(instance,job,run))")
 
 
+def warn(s, category):
+    now = time.monotonic()
+    times = vars(s).setdefault("_collector_warnings", {})
+    if now >= times.get(category, 0):
+        times[category] = now + 300
+        logging.getLogger(__name__).warning("Assistant Cron recovery: %s; retry on next scan", category)
+
+
 async def collect(s):
     key = instance(s)
     if not key or s.default_model_lock.locked():
@@ -98,7 +108,14 @@ async def collect(s):
     if not ids:
         return
     async with s.default_model_lock:
-        data = await invoke(s, key, dict(module="jobs", action="collect", ids=ids))
+        seen = {}
+        for job, run_id in await s.repo.db.fetchall(
+            "SELECT job,run FROM assistant_runs WHERE instance=?", (key,)
+        ):
+            seen.setdefault(job, []).append(run_id)
+        data = await invoke(s, key, dict(module="jobs", action="collect", ids=ids, seen=seen))
+        if data.get("failures"):
+            warn(s, "archive unavailable")
     for run in sorted(data["items"], key=lambda row: row["id"]):
         if run["job"] not in ids:
             continue
@@ -120,8 +137,7 @@ async def poll(s):
         try:
             await collect(s)
         except Exception:
-            # Keep the subscription and retry retained archives on the next tick.
-            continue
+            warn(s, "scan failed")
 
 
 class ResourceAction(BaseModel):
