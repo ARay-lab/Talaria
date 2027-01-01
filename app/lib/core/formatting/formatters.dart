@@ -86,6 +86,16 @@ String formatClockTime(String raw) {
 /// Formats `YYYY-MM-DD HH:mm` for local timestamps.
 String formatDateTimeStamp(DateTime d) => d.toString().substring(0, 16);
 
+/// Formats an ISO timestamp as `MM-dd HH:mm` (or `暂无` when empty).
+String formatShortIsoTime(String? raw) {
+  if (raw == null || raw.trim().isEmpty) return '暂无';
+  final parsed = DateTime.tryParse(raw);
+  if (parsed == null) return raw;
+  final local = parsed.toLocal();
+  return '${_twoDigits(local.month)}-${_twoDigits(local.day)} '
+      '${_twoDigits(local.hour)}:${_twoDigits(local.minute)}';
+}
+
 /// Formats byte sizes (`B` / `KB` / `MB`).
 String formatFileSize(int bytes) {
   if (bytes < 1024) return '$bytes B';

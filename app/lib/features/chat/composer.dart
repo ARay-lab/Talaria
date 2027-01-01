@@ -3,7 +3,6 @@ import 'dart:ui' show FlutterView;
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/rendering.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -15,6 +14,7 @@ import '../../core/models.dart';
 import '../../core/providers.dart';
 import '../../core/theme.dart';
 import 'composer_action_dock.dart';
+import 'composer_overlays.dart';
 import '../resources/library.dart';
 
 class Composer extends ConsumerStatefulWidget {
@@ -248,16 +248,6 @@ class _ComposerState extends ConsumerState<Composer> with WidgetsBindingObserver
     setState(() {});
   }
 
-  String _previewForQueued(Message? msg, int turnId) {
-    if (msg == null) return '等待发送 #$turnId';
-    final text = msg.contentMd.trim().replaceAll(RegExp(r'\s+'), ' ');
-    if (text.isNotEmpty) return text;
-    if (msg.attachments.isNotEmpty) {
-      return '[${msg.attachments.length} 个附件]';
-    }
-    return '等待发送';
-  }
-
   static const _compactPadding = EdgeInsets.fromLTRB(4, 2, 4, 2);
   static const _fieldPadding = EdgeInsets.symmetric(horizontal: 6, vertical: 13);
   static const _borderWidth = 1.0;
@@ -466,387 +456,77 @@ class _ComposerState extends ConsumerState<Composer> with WidgetsBindingObserver
         minimum: const EdgeInsets.fromLTRB(14, 6, 14, 12),
         child: LayoutBuilder(
           builder: (context, constraints) {
+            final keyboardOpen = MediaQuery.viewInsetsOf(context).bottom > 0;
+            final isSecurityDock =
+                pendingDockItem is ToolApprovalDockItem;
             final dockBodyMaxHeight = constraints.maxHeight.isFinite
-                ? (constraints.maxHeight * 0.42).clamp(110.0, 320.0)
+                ? (constraints.maxHeight * (isSecurityDock ? 0.50 : 0.42))
+                    .clamp(110.0, 340.0)
                 : 280.0;
             final extras = <Widget>[
-            ComposerActionDock(
-              key: ValueKey(chat.generation),
-              item: pendingDockItem,
-              maxBodyHeight: dockBodyMaxHeight,
-            ),
-            if (queuedTurnIds.isNotEmpty)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 8),
-                child: Container(
-                  decoration: BoxDecoration(
-                    color: p.elevated,
-                    borderRadius: BorderRadius.circular(18),
-                    border: Border.all(color: p.hairline),
-                    boxShadow: p.pillShadow,
+              ComposerActionDock(
+                key: ValueKey(chat.generation),
+                item: pendingDockItem,
+                maxBodyHeight: dockBodyMaxHeight,
+              ),
+              if (queuedTurnIds.isNotEmpty && !isSecurityDock)
+                ComposerQueuePanel(
+                  queuedTurnIds: queuedTurnIds,
+                  queuedMessages: chat.queuedMessages,
+                  expanded: _queueExpanded && pendingDockItem == null,
+                  queueControls: queueControls,
+                  onToggleExpanded: () =>
+                      setState(() => _queueExpanded = !_queueExpanded),
+                  onSendNow: (turnId) => unawaited(
+                    ref
+                        .read(chatControllerProvider.notifier)
+                        .sendQueuedTurnNow(turnId),
                   ),
-                  clipBehavior: Clip.antiAlias,
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      InkWell(
-                        onTap: () => setState(() => _queueExpanded = !_queueExpanded),
-                        child: Padding(
-                          padding: const EdgeInsets.fromLTRB(14, 8, 8, 8),
-                          child: Row(
-                            children: [
-                              Icon(Icons.schedule_rounded, size: 15, color: p.accent),
-                              const SizedBox(width: 7),
-                              Expanded(
-                                child: queueControls && _queueExpanded && queuedTurnIds.length >= 2
-                                    ? Row(
-                                        children: [
-                                          Text(
-                                            '已排队 ${queuedTurnIds.length} 条',
-                                            style: textTheme.labelMedium?.copyWith(
-                                              color: p.textPrimary,
-                                              fontWeight: FontWeight.w600,
-                                            ),
-                                          ),
-                                          const SizedBox(width: 8),
-                                          Flexible(
-                                            child: Text(
-                                              '长按拖动排序',
-                                              maxLines: 1,
-                                              overflow: TextOverflow.ellipsis,
-                                              style: textTheme.labelSmall?.copyWith(
-                                                color: p.textSubtle,
-                                                fontSize: 11,
-                                                fontWeight: FontWeight.w400,
-                                              ),
-                                            ),
-                                          ),
-                                        ],
-                                      )
-                                    : Text(
-                                        '已排队 ${queuedTurnIds.length} 条 · ${_previewForQueued(chat.queuedMessages[queuedTurnIds.first], queuedTurnIds.first)}',
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: textTheme.labelMedium?.copyWith(
-                                          color: p.textPrimary,
-                                          fontWeight: FontWeight.w600,
-                                        ),
-                                      ),
-                              ),
-                              Icon(
-                                _queueExpanded
-                                    ? Icons.keyboard_arrow_down_rounded
-                                    : Icons.keyboard_arrow_up_rounded,
-                                size: 18,
-                                color: p.textSubtle,
-                              ),
-                              if (queueControls && !_queueExpanded && queuedTurnIds.length == 1) ...[
-                                const SizedBox(width: 2),
-                                IconButton(
-                                  key: ValueKey('queue-collapsed-send-now-${queuedTurnIds.first}'),
-                                  tooltip: '立即发送',
-                                  visualDensity: VisualDensity.compact,
-                                  constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
-                                  padding: EdgeInsets.zero,
-                                  onPressed: () => unawaited(
-                                    ref
-                                        .read(chatControllerProvider.notifier)
-                                        .sendQueuedTurnNow(queuedTurnIds.first),
-                                  ),
-                                  icon: Icon(
-                                    Icons.keyboard_return_rounded,
-                                    size: 17,
-                                    color: p.accent,
-                                  ),
-                                ),
-                              ] else
-                                const SizedBox(width: 2),
-                              TextButton(
-                                style: TextButton.styleFrom(
-                                  visualDensity: VisualDensity.compact,
-                                  foregroundColor: p.danger,
-                                ),
-                                onPressed: () => ref
-                                    .read(chatControllerProvider.notifier)
-                                    .stop(queuedTurnIds.first),
-                                child: Text(queuedTurnIds.length == 1 ? '取消' : '取消首条'),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                      if (_queueExpanded) ...[
-                        Divider(height: 1, color: p.hairline),
-                        ConstrainedBox(
-                          constraints: const BoxConstraints(maxHeight: 190),
-                          child: ReorderableListView.builder(
-                            shrinkWrap: true,
-                            primary: false,
-                            buildDefaultDragHandles: queueControls,
-                            padding: const EdgeInsets.symmetric(vertical: 4),
-                            itemCount: queuedTurnIds.length,
-                            onReorderStart: (_) => unawaited(HapticFeedback.lightImpact()),
-                            proxyDecorator: (child, index, animation) => Material(
-                              elevation: 4,
-                              color: p.elevated,
-                              borderRadius: BorderRadius.circular(12),
-                              clipBehavior: Clip.antiAlias,
-                              child: child,
-                            ),
-                            onReorderItem: (oldIndex, newIndex) {
-                              if (oldIndex == newIndex) return;
-                              final next = [...queuedTurnIds];
-                              final moved = next.removeAt(oldIndex);
-                              next.insert(newIndex, moved);
-                              unawaited(
-                                ref
-                                    .read(chatControllerProvider.notifier)
-                                    .reorderQueuedTurns(next),
-                              );
-                            },
-                            itemBuilder: (context, idx) {
-                              final turnId = queuedTurnIds[idx];
-                              final queuedMsg = chat.queuedMessages[turnId];
-                              final preview = _previewForQueued(queuedMsg, turnId);
-                              final attachCount = queuedMsg?.attachments.length ?? 0;
-                              final isLast = idx == queuedTurnIds.length - 1;
-                              return Container(
-                                key: ValueKey('queued-turn-$turnId'),
-                                decoration: isLast
-                                    ? null
-                                    : BoxDecoration(
-                                        border: Border(
-                                          bottom: BorderSide(color: p.hairline),
-                                        ),
-                                      ),
-                                padding: const EdgeInsets.fromLTRB(14, 6, 6, 6),
-                                child: Row(
-                                  children: [
-                                    Container(
-                                      width: 20,
-                                      height: 20,
-                                      decoration: BoxDecoration(
-                                        color: p.accentSoft,
-                                        shape: BoxShape.circle,
-                                      ),
-                                      alignment: Alignment.center,
-                                      child: Text(
-                                        '${idx + 1}',
-                                        style: textTheme.labelSmall?.copyWith(
-                                          color: p.accent,
-                                          fontWeight: FontWeight.w700,
-                                          fontSize: 11,
-                                        ),
-                                      ),
-                                    ),
-                                    const SizedBox(width: 10),
-                                    Expanded(
-                                      child: Column(
-                                        crossAxisAlignment: CrossAxisAlignment.start,
-                                        mainAxisSize: MainAxisSize.min,
-                                        children: [
-                                          Text(
-                                            preview,
-                                            maxLines: 2,
-                                            overflow: TextOverflow.ellipsis,
-                                            style: textTheme.bodySmall?.copyWith(
-                                              color: p.textPrimary,
-                                              height: 1.35,
-                                            ),
-                                          ),
-                                          if (attachCount > 0)
-                                            Text(
-                                              '含 $attachCount 个附件',
-                                              style: textTheme.labelSmall?.copyWith(
-                                                color: p.textSubtle,
-                                                fontSize: 11,
-                                              ),
-                                            ),
-                                        ],
-                                      ),
-                                    ),
-                                    if (queueControls) IconButton(
-                                      key: ValueKey('queue-send-now-$turnId'),
-                                      tooltip: '立即发送',
-                                      visualDensity: VisualDensity.compact,
-                                      onPressed: () => unawaited(
-                                        ref
-                                            .read(chatControllerProvider.notifier)
-                                            .sendQueuedTurnNow(turnId),
-                                      ),
-                                      icon: Icon(
-                                        Icons.keyboard_return_rounded,
-                                        size: 17,
-                                        color: p.accent,
-                                      ),
-                                    ),
-                                    IconButton(
-                                      key: ValueKey('queue-cancel-$turnId'),
-                                      tooltip: '取消此条排队消息',
-                                      visualDensity: VisualDensity.compact,
-                                      onPressed: () =>
-                                          ref.read(chatControllerProvider.notifier).stop(turnId),
-                                      icon: Icon(Icons.close_rounded, size: 17, color: p.danger),
-                                    ),
-                                  ],
-                                ),
-                              );
-                            },
-                          ),
-                        ),
-                      ],
-                    ],
+                  onCancelTurn: (turnId) =>
+                      ref.read(chatControllerProvider.notifier).stop(turnId),
+                  onReorder: (next) => unawaited(
+                    ref
+                        .read(chatControllerProvider.notifier)
+                        .reorderQueuedTurns(next),
                   ),
                 ),
-              ),
-            if (chat.command.isNotEmpty)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 6),
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(99),
-                  child: LinearProgressIndicator(
-                    minHeight: 3,
-                    semanticsLabel: '正在执行 ${chat.command}',
+              if (chat.command.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 6),
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(99),
+                    child: LinearProgressIndicator(
+                      minHeight: 3,
+                      semanticsLabel: '正在执行 ${chat.command}',
+                    ),
                   ),
                 ),
-              ),
-            if (quote != null) ...[
-              Container(
-                padding: const EdgeInsets.fromLTRB(12, 8, 6, 8),
-                decoration: BoxDecoration(
-                  color: p.elevated,
-                  borderRadius: BorderRadius.circular(18),
-                  boxShadow: p.cardShadow,
+              if (quote != null && !isSecurityDock) ...[
+                ComposerQuoteBanner(
+                  quote: quote,
+                  onClear: () => ref.read(pendingQuoteProvider.notifier).clear(),
                 ),
-                child: Row(
-                  children: [
-                    Container(
-                      width: 3,
-                      height: 28,
-                      decoration: BoxDecoration(
-                        gradient: TalariaBrandColors.wingGradient,
-                        borderRadius: BorderRadius.circular(99),
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Text(
-                            quote.title,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: textTheme.labelSmall?.copyWith(
-                              color: p.accent,
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                          if (quote.content.trim().isNotEmpty)
-                            Text(
-                              quote.content.trim(),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: textTheme.labelSmall?.copyWith(color: p.textMuted),
-                            ),
-                        ],
-                      ),
-                    ),
-                    IconButton(
-                      tooltip: '取消引用',
-                      visualDensity: VisualDensity.compact,
-                      onPressed: () => ref.read(pendingQuoteProvider.notifier).clear(),
-                      icon: Icon(Icons.close_rounded, size: 17, color: p.textSubtle),
-                    ),
-                  ],
+                const SizedBox(height: 8),
+              ],
+              if (_attachments.isNotEmpty && !isSecurityDock) ...[
+                ComposerAttachmentStrip(
+                  attachments: _attachments,
+                  disabled: busy,
+                  compactRow: keyboardOpen || pendingDockItem != null,
+                  onRemove: (attachment) => setState(() {
+                    _requestId = null;
+                    _attachments.remove(attachment);
+                  }),
                 ),
-              ),
-              const SizedBox(height: 8),
-            ],
-            if (_attachments.isNotEmpty) ...[
-              Wrap(
-                spacing: 6,
-                runSpacing: 6,
-                children: [
-                  for (final attachment in _attachments)
-                    InputChip(
-                      backgroundColor: p.elevated,
-                      side: BorderSide(color: p.hairline),
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(999)),
-                      avatar: Icon(
-                        attachment.isImage ? Icons.image_outlined : Icons.attach_file_rounded,
-                        size: 16,
-                        color: p.accent,
-                      ),
-                      label: ConstrainedBox(
-                        constraints: const BoxConstraints(maxWidth: 160),
-                        child: Text(attachment.filename, overflow: TextOverflow.ellipsis),
-                      ),
-                      onDeleted: busy
-                          ? null
-                          : () => setState(() {
-                                _requestId = null;
-                                _attachments.remove(attachment);
-                              }),
-                    ),
-                ],
-              ),
-              const SizedBox(height: 8),
-            ],
-            if (suggestions.isNotEmpty) ...[
-              Container(
-                clipBehavior: Clip.antiAlias,
-                constraints: const BoxConstraints(maxHeight: 220),
-                decoration: BoxDecoration(
-                  color: p.elevated,
-                  borderRadius: BorderRadius.circular(22),
-                  border: Border.all(color: p.hairline),
-                  boxShadow: p.pillShadow,
+                const SizedBox(height: 8),
+              ],
+              if (suggestions.isNotEmpty && !isSecurityDock) ...[
+                ComposerSlashMenu(
+                  suggestions: suggestions,
+                  onPick: _pickCommand,
                 ),
-                child: ListView.builder(
-                  shrinkWrap: true,
-                  padding: const EdgeInsets.symmetric(vertical: 6),
-                  itemCount: suggestions.length,
-                  itemBuilder: (context, index) {
-                    final command = suggestions[index];
-                    return ListTile(
-                      dense: true,
-                      visualDensity: VisualDensity.compact,
-                      leading: Icon(Icons.terminal_rounded, size: 18, color: p.accent),
-                      title: Row(
-                        children: [
-                          Flexible(child: Text(
-                            command.slash, maxLines: 1, overflow: TextOverflow.ellipsis,
-                            style: textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w700),
-                          )),
-                          if (command.args.trim().isNotEmpty) ...[
-                            const SizedBox(width: 6),
-                            Flexible(
-                              child: Text(
-                                command.args,
-                                overflow: TextOverflow.ellipsis,
-                                style: textTheme.labelSmall?.copyWith(color: p.textSubtle),
-                              ),
-                            ),
-                          ],
-                        ],
-                      ),
-                      subtitle: command.description.isEmpty
-                          ? null
-                          : Text(
-                              command.description,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: textTheme.labelSmall?.copyWith(color: p.textMuted),
-                            ),
-                      onTap: () => _pickCommand(command),
-                    );
-                  },
-                ),
-              ),
-              const SizedBox(height: 8),
-            ],
+                const SizedBox(height: 8),
+              ],
             ];
             final multiline = _needsMultilineLayout(
               context,
