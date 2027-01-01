@@ -520,6 +520,8 @@ def display_address(url):
         mask = False
         for segment in parts.path.split("/"):
             safe = re.fullmatch(r"[a-zA-Z0-9._-]{0,24}", segment)
+            if re.search(r"(?:token|secret|password|api[-_]?key|signature)[-_.].+|^(?:sk|ghp|github_pat)[_-]", segment, re.I):
+                safe = False
             path.append(segment if safe and not mask else "…")
             mask = bool(re.search(r"token|secret|auth|key|signature|password", segment, re.I))
         return f"{parts.scheme}://{host}" + "/".join(path) + ("?…" if parts.query else "")

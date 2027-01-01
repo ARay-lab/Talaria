@@ -107,6 +107,15 @@ def test_config_transactions(monkeypatch):
     assert list(env.values()) == ["private-value"]
     call("update", **key("demo"), bearer="rotated")
     assert list(env.values()) == ["private-value", "rotated"]
+    before = deepcopy(raw)
+    with monkeypatch.context() as failed:
+        def fail_write(*args):
+            raise OSError("write failed")
+        failed.setattr(config, "_write_user_config", fail_write)
+        with pytest.raises(OSError):
+            call("update", **key("demo"), bearer="replacement")
+    assert raw == before
+    assert module.probe_config(raw["mcp_servers"]["demo"], config)["headers"]["Authorization"] == "Bearer rotated"
     demo = raw["mcp_servers"]["demo"]
     demo["tools"] = local["tools"]
     old = key("demo")
@@ -138,6 +147,7 @@ def test_native_reference_is_bound_to_existing_profile(monkeypatch):
 
 def test_safe_endpoint_display():
     assert module.display_address("https://example.org:8443/api/v1/mcp") == "https://example.org:8443/api/v1/mcp"
+    assert "sk-private" not in module.display_address("https://example.org/sk-private")
     url = "https://user:pass@example.org/token/private?key=secret#hidden"
     assert module.display_address(url) == "https://example.org/token/…?…"
 

@@ -318,3 +318,15 @@ def test_real_candidate_rounds_and_continuous_arrivals(tmp_path, monkeypatch):
         found, cursor = scan(many, cursor)
         pending -= found
     assert not pending
+
+
+async def test_slow_default_model_does_not_hold_module_reads(app, client, auth_headers, monkeypatch):
+    import asyncio
+
+    monkeypatch.setattr(management, "instance", lambda s: "profile")
+    monkeypatch.setattr(management, "invoke", AsyncMock(side_effect=lambda *args: {"items": []}))
+    async with app.state.services.default_model_lock:
+        async with asyncio.timeout(3):
+            for path in ("skills", "connectors", "jobs"):
+                response = await client.get(f"/api/v1/assistant/{path}", headers=auth_headers)
+                assert response.status_code == 200
